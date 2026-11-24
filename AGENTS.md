@@ -35,6 +35,8 @@ Jishnu Learning Labs is a multi-organization learning platform. Each organizatio
 
 ## Architecture and implementation
 - Keep the layering: route -> controller -> service -> database. Do not put business logic in routes.
+- Internal client navigation must use React Router `Link`, `NavLink`, or `navigate()`. Never open an internal route with `target="_blank"`, `window.open`, or a full-page location change.
+- External links may open a new tab only when genuinely external, and must use `rel="noopener noreferrer"`.
 - Validate every request with Zod and return consistent, explicit error responses.
 - Use strict TypeScript. Avoid `any` unless unavoidable and documented.
 - Enforce role checks and organization ownership on every protected backend route; frontend checks are not authorization.

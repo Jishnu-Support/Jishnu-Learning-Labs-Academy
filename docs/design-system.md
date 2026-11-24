@@ -22,6 +22,10 @@ Text and icons on navy or blue backgrounds must use the shared on-navy tokens; d
 
 ## Typography and components
 
+## Navigation
+
+Internal application routes must use React Router `Link`, `NavLink`, or `navigate()` and open in the current tab. Internal routes must never use `target="_blank"` or `window.open`. External resources may open a new tab only when the destination is genuinely external, and must use `rel="noopener noreferrer"`.
+
 Headings use Merriweather with Georgia/serif fallbacks. Body copy uses Inter, followed by Noto Sans Tamil and system sans-serif fallbacks. The font link uses `display=optional` so a late web-font response does not shift the layout.
 
 Use `PageHeader` with an explicit `backTo` route for every non-login, non-dashboard page. Keep the shared shell logo, the sidebar logo, accessible focus states, and mobile layouts. Cards use white surfaces, rounded corners, and low-contrast shadows. Page-header titles have a navy-to-magenta-to-lime rule.
