@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Menu, X } from 'lucide-react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import type { Role } from '../types';
 import { BrandLogo } from './brand-logo';
 
@@ -22,6 +22,7 @@ const linksByRole: Partial<Record<Role, PortalLink[]>> = {
     { href: '/org-admin/sessions', label: 'Experts Session' },
     { href: '/org-admin/media', label: 'Upload Media' },
     { href: '/org-admin/learning/questions', label: 'Practice Q/A' },
+    { href: '/org-admin/learning/games', label: 'Learning Games' },
     { href: '/org-admin/learning/assessments', label: 'Assessments' },
     { href: '/org-admin/learning/reports', label: 'Assessment Reports' },
   ],
@@ -29,6 +30,7 @@ const linksByRole: Partial<Record<Role, PortalLink[]>> = {
     { href: '/tutor', label: 'Dashboard' },
     { href: '/tutor/courses', label: 'My Course' },
     { href: '/tutor/sessions', label: 'Expert Sessions' },
+    { href: '/tutor/learning/games', label: 'Learning Games' },
     { href: '/my-profile', label: 'My Profile' },
   ],
   STUDENT: [
@@ -50,10 +52,12 @@ const linksByRole: Partial<Record<Role, PortalLink[]>> = {
     { href: '/super-admin/organizations', label: 'Organizations' },
     { href: '/super-admin/opportunities', label: 'Job Openings' },
     { href: '/super-admin/audit', label: 'Audit' },
+    { href: '/super-admin/learning/games', label: 'Learning Games' },
   ],
 };
 
 export function PortalSidebar({ role }: { role: Role }) {
+  const { pathname } = useLocation();
   const links = role === 'STUDENT'
     ? [...(linksByRole[role] ?? [])]
     : role === 'TUTOR'
@@ -64,6 +68,10 @@ export function PortalSidebar({ role }: { role: Role }) {
   useEffect(() => {
     setIsOpen(false);
   }, [role]);
+
+  const linkTo = (href: string) => href === '/student/knowledge' && pathname === '/student/track-my-knowledge'
+    ? '/student/track-my-knowledge'
+    : href;
 
   if (!links) return null;
 
@@ -92,7 +100,7 @@ export function PortalSidebar({ role }: { role: Role }) {
         <p className="eyebrow">WORKSPACE</p>
         <nav>
           {ungroupedLinks.map((link) => (
-            <NavLink key={link.href} end={link.href === '/tutor' || link.href === `/${role.toLowerCase().replace('_', '-')}`} to={link.href} onClick={() => setIsOpen(false)}>
+            <NavLink key={link.href} end={link.href === '/tutor' || link.href === `/${role.toLowerCase().replace('_', '-')}` || link.href === '/student/knowledge'} to={linkTo(link.href)} onClick={() => setIsOpen(false)}>
               <span>{link.label}</span>
             </NavLink>
           ))}
@@ -100,7 +108,7 @@ export function PortalSidebar({ role }: { role: Role }) {
             <div key={group} className="sidebar-group">
               <span className="sidebar-group-label">{group}</span>
               {groupLinks.map((link) => (
-                <NavLink key={link.href} end={link.href === '/tutor' || link.href === `/${role.toLowerCase().replace('_', '-')}`} to={link.href} onClick={() => setIsOpen(false)}>
+                <NavLink key={link.href} end={link.href === '/tutor' || link.href === `/${role.toLowerCase().replace('_', '-')}` || link.href === '/student/knowledge'} to={linkTo(link.href)} onClick={() => setIsOpen(false)}>
                   <span>{link.label}</span>
                 </NavLink>
               ))}

@@ -1238,6 +1238,23 @@ async function seedLibrarySamples(
   }
 }
 
+async function seedLearningGames(database: PrismaClient) {
+  const games = [
+    { title: 'Flexbox Froggy', description: 'Learn CSS flexbox layout by guiding Froggy to the lily pads.', url: 'https://flexboxfroggy.com/', skillTags: ['CSS', 'flexbox'], courseCodes: ['CSS101'], icon: 'Gamepad2', embeddable: true, sortOrder: 10 },
+    { title: 'CSS Grid Garden', description: 'Practice CSS grid layout by helping your garden grow.', url: 'https://cssgridgarden.com/', skillTags: ['CSS', 'grid'], courseCodes: ['CSS101'], icon: 'Grid2X2', embeddable: true, sortOrder: 20 },
+    { title: 'Codepip', description: 'Play coding games for HTML, JavaScript and CSS.', url: 'https://codepip.com/', skillTags: ['HTML', 'JavaScript', 'CSS'], courseCodes: ['HTML101', 'JS101', 'CSS101'], icon: 'Code2', embeddable: true, sortOrder: 30 },
+    { title: 'UX Challenge', description: 'Practice user interface and user experience design challenges.', url: 'https://uxchallenge.co/', skillTags: ['UI', 'UX', 'design'], courseCodes: [], icon: 'Palette', embeddable: false, sortOrder: 40 },
+  ];
+  for (const game of games) {
+    const existing = await database.learningGame.findFirst({ where: { organizationId: null, url: game.url }, select: { id: true, embeddable: true } });
+    if (existing) {
+      if (existing.embeddable !== game.embeddable) await database.learningGame.update({ where: { id: existing.id }, data: { embeddable: game.embeddable } });
+      continue;
+    }
+    await database.learningGame.create({ data: { ...game, organizationId: null, createdById: null } });
+  }
+}
+
 async function main() {
   if (process.env.NODE_ENV === 'production') throw new Error('Refusing to seed development credentials in production');
   const passwordHash = await bcrypt.hash(developmentPassword, 12);
@@ -1327,6 +1344,7 @@ async function main() {
     { studentId: 'NST-2002', email: 'student2@northstar.local', name: 'Northstar Student Two', status: AccountStatus.PENDING },
     ],
   });
+  await seedLearningGames(prisma);
   await seedCourses(prisma, primaryOrganization, primarySeed.admin, primarySeed.tutors, primarySeed.students);
   await seedCourses(prisma, secondOrganization, secondSeed.admin, secondSeed.tutors, secondSeed.students);
   await seedDemoPayments(prisma, { id: primaryOrganization.id, code: primaryOrganization.code }, primarySeed.students);

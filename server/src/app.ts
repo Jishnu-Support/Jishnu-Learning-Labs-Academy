@@ -25,6 +25,11 @@ import {
 } from './modules/opportunities/opportunities.routes.js';
 import { superAdminAuditRouter } from './modules/super-admin/audit.routes.js';
 import { superAdminDirectoriesRouter } from './modules/super-admin/directories.routes.js';
+import {
+  globalLearningGamesRouter,
+  organizationLearningGamesRouter,
+  studentLearningGamesRouter,
+} from './modules/student-portal/learning-games.routes.js';
 
 export const app = express();
 app.disable('x-powered-by');
@@ -61,6 +66,9 @@ app.use('/api/media', mediaRouter);
 app.use('/api/super-admin/organizations/:organizationId/notes', superAdminNotesRouter);
 app.use('/api/super-admin/organizations/:organizationId/media', superAdminMediaRouter);
 app.use('/api/student/media', studentMediaRouter);
+app.use('/api/portal/student/games', studentLearningGamesRouter);
+app.use('/api/portal/manage/games', organizationLearningGamesRouter);
+app.use('/api/super-admin/learning-games', globalLearningGamesRouter);
 app.use('/api/learning', learningRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/portal', studentPortalRouter);

@@ -268,6 +268,8 @@ model Organization {
   tutorReviews             TutorReview[]
   certificates             Certificate[]
   gameRatings              GameRating[]
+  learningGames            LearningGame[]
+  learningGameProgress     LearningGameProgress[]
   tutorCoursePlans         TutorCoursePlan[]
   subscriptions            Subscription[]
   payments                 Payment[]
@@ -336,6 +338,8 @@ model User {
   certificates             Certificate[]            @relation("CertificateStudent")
   issuedCertificates       Certificate[]            @relation("CertificateIssuer")
   gameRatings              GameRating[]
+  createdLearningGames     LearningGame[]           @relation("LearningGameCreator")
+  learningGameProgress     LearningGameProgress[]
   tutorCoursePlans         TutorCoursePlan[]        @relation("TutorCoursePlanTutor")
   changedPaymentPlanPrices TutorCoursePlanHistory[] @relation("PaymentPlanPriceChanger")
   studentSubscriptions     Subscription[]           @relation("SubscriptionStudent")
@@ -1207,6 +1211,45 @@ model GameRating {
 
   @@unique([organizationId, studentId, gameKey])
   @@index([organizationId, studentId, updatedAt])
+}
+
+model LearningGame {
+  id             String                   @id @default(cuid())
+  organizationId String?
+  title          String
+  description    String                   @db.Text
+  url            String
+  skillTags      String[]
+  courseCodes    String[]                 @default([])
+  icon           String
+  embeddable     Boolean                  @default(false)
+  isActive       Boolean                  @default(true)
+  sortOrder      Int                      @default(0)
+  createdById    String?
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+  organization   Organization?            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy      User?                    @relation("LearningGameCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  progress       LearningGameProgress[]
+
+  @@index([organizationId, isActive, sortOrder])
+  @@index([createdById])
+}
+
+model LearningGameProgress {
+  id             String       @id @default(cuid())
+  organizationId String
+  studentId      String
+  gameId         String
+  openedAt       DateTime?
+  completedAt    DateTime?
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  student        User         @relation(fields: [organizationId, studentId], references: [organizationId, id], onDelete: Cascade)
+  game           LearningGame @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, studentId, gameId])
+  @@index([organizationId, gameId])
 }
 
 model TutorCoursePlan {

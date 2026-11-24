@@ -40,6 +40,7 @@ import { PaymentsManagementPage } from './pages/payments-management-page';
 import { StudentsPage } from './pages/students-page';
 import { StudentCompletedCoursesPage } from './pages/student-completed-courses-page';
 import { OpportunitiesPage } from './pages/opportunities-page';
+import { LearningGamesManagementPage } from './pages/learning-games-management-page';
 import { SuperAdminAuditPage } from './pages/super-admin-audit-page';
 import { SuperAdminDirectoriesPage } from './pages/super-admin-directories-page';
 import {
@@ -142,7 +143,7 @@ export function App() {
           <Route path="/student/experts-session" element={<LegacyStudentLearningRedirect tab="sessions" />} />
           <Route path="/student/my-attendance" element={<Navigate to="/student/attendance" replace />} />
           <Route path="/student/my-certificates" element={<Navigate to="/student/certificates" replace />} />
-          <Route path="/student/track-my-knowledge" element={<Navigate to="/student/knowledge" replace />} />
+          <Route path="/student/track-my-knowledge" element={<TrackKnowledgePage />} />
           <Route path="/student/videos-audios" element={<LegacyStudentLearningRedirect tab="media" />} />
         </Route>
         <Route element={<RouteGuard roles={['TUTOR']} />}>
@@ -165,6 +166,7 @@ export function App() {
             <Route path="/tutor/learning/questions" element={<Navigate to="/tutor/courses" replace />} />
             <Route path="/tutor/learning/assessments" element={<Navigate to="/tutor/courses" replace />} />
             <Route path="/tutor/learning/reports" element={<Navigate to="/tutor/courses" replace />} />
+            <Route path="/tutor/learning/games" element={<LearningGamesManagementPage />} />
             <Route path="/tutor/courses/:courseId/assessments/new" element={<TutorCourseAssessmentPage />} />
             <Route path="/tutor/courses" element={<CoursesPage />} />
             <Route path="/tutor/courses/:courseId/edit" element={<CourseFormPage />} />
@@ -190,6 +192,7 @@ export function App() {
           <Route path="/org-admin/sessions/:sessionId/host" element={<SessionHostPage />} />
           <Route path="/org-admin/learning/questions" element={<PracticeQuestionBankPage />} />
           <Route path="/org-admin/learning/assessments" element={<TeacherAssessmentsPage />} />
+          <Route path="/org-admin/learning/games" element={<LearningGamesManagementPage />} />
           <Route path="/org-admin/learning/reports" element={<AssessmentReportsPage />} />
           <Route path="/org-admin/courses" element={<CoursesPage />} />
           <Route path="/org-admin/opportunities" element={<OpportunitiesPage />} />
@@ -210,6 +213,7 @@ export function App() {
           <Route path="/super-admin/organizations" element={<OrganizationApprovalsPage />} />
           <Route path="/super-admin/opportunities" element={<OpportunitiesPage />} />
           <Route path="/super-admin/audit" element={<SuperAdminAuditPage />} />
+          <Route path="/super-admin/learning/games" element={<LearningGamesManagementPage />} />
           <Route path="/super-admin/organizations/:organizationId/directories" element={<SuperAdminDirectoriesPage />} />
           <Route path="/super-admin/organizations/:organizationId/courses" element={<CoursesPage />} />
           <Route path="/super-admin/organizations/:organizationId/courses/new" element={<CourseFormPage />} />

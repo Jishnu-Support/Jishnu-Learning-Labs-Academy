@@ -8,6 +8,7 @@ import { PortalSidebar } from '../components/portal-sidebar';
 import { ProtectedPdfViewer } from '../components/protected-pdf-viewer';
 import { StudentMediaEmbed, type StudentPlayableMedia } from '../components/student-media-embed';
 import { LiveClassRoom } from '../components/live-class-room';
+import { LearningGamesPanel } from '../components/learning-games-panel';
 import { DailyWisdomCards } from '../components/daily-wisdom-cards';
 import { Button } from '../components/ui/button';
 import { ApiError, api, apiBlob, apiUrl } from '../lib/api';
@@ -530,7 +531,7 @@ export function MyAttendancePage() {
 
 export function TrackKnowledgePage() {
   const client = useQueryClient();
-  const [tab, setTab] = useState<'PLAY' | 'PROGRESS'>('PLAY');
+  const [tab, setTab] = useState<'LEARNING_GAMES' | 'PLAY' | 'PROGRESS'>('LEARNING_GAMES');
   const knowledge = useQuery({ queryKey: ['student-knowledge'], queryFn: () => api<Knowledge>('/portal/student/knowledge') });
   const rate = useMutation({
     mutationFn: ({ gameKey, rating }: { gameKey: string; rating: number }) =>
@@ -540,11 +541,12 @@ export function TrackKnowledgePage() {
   const attempts = knowledge.data?.attempts ?? [];
   return <PortalPage><PageHeader title="Track My Knowledge" backTo="/student" breadcrumbs={['Practice', 'Track My Knowledge']} />
     <div className="media-tabs" role="tablist" aria-label="Knowledge tabs">
+      <button className={`tab-button${tab === 'LEARNING_GAMES' ? ' active' : ''}`} role="tab" aria-selected={tab === 'LEARNING_GAMES'} onClick={() => setTab('LEARNING_GAMES')}>Learning Games</button>
       <button className={`tab-button${tab === 'PLAY' ? ' active' : ''}`} role="tab" aria-selected={tab === 'PLAY'} onClick={() => setTab('PLAY')}>Play and Practice</button>
       <button className={`tab-button${tab === 'PROGRESS' ? ' active' : ''}`} role="tab" aria-selected={tab === 'PROGRESS'} onClick={() => setTab('PROGRESS')}>My Progress</button>
     </div>
     {knowledge.isError && <p role="alert" className="notice notice-error">{errorText(knowledge.error)}</p>}
-    {tab === 'PLAY' ? <div className="knowledge-game-grid">{games.map((game) => {
+    {tab === 'LEARNING_GAMES' ? <LearningGamesPanel /> : tab === 'PLAY' ? <div className="knowledge-game-grid">{games.map((game) => {
       const rating = knowledge.data?.ratings.find((item) => item.gameKey === game.key)?.rating ?? 0;
       return <article className="card" key={game.key}><p className="eyebrow">LEARNING GAME</p><h2>{game.title}</h2><p>{game.description}</p>
         <div className="button-row"><Link className="button button-secondary" to="/student/practice">Play / practice</Link><span className="star-rating" aria-label={`Rate ${game.title}`}>{[1, 2, 3, 4, 5].map((value) => <button key={value} type="button" aria-label={`${value} stars`} aria-pressed={rating === value} onClick={() => rate.mutate({ gameKey: game.key, rating: value })}>{value <= rating ? '★' : '☆'}</button>)}</span></div>
