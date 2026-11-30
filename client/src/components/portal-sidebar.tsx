@@ -9,6 +9,7 @@ type PortalLink = { href: string; label: string; group?: string };
 const linksByRole: Partial<Record<Role, PortalLink[]>> = {
   ORG_ADMIN: [
     { href: '/org-admin', label: 'Overview' },
+    { href: '/org-admin/approvals', label: 'My Approvals' },
     { href: '/org-admin/payments', label: 'Payments' },
     { href: '/org-admin/courses', label: 'Courses' },
     { href: '/org-admin/opportunities', label: 'Job Openings' },
@@ -29,6 +30,7 @@ const linksByRole: Partial<Record<Role, PortalLink[]>> = {
   TUTOR: [
     { href: '/tutor', label: 'Dashboard' },
     { href: '/tutor/courses', label: 'My Course' },
+    { href: '/tutor/games', label: 'Games' },
     { href: '/tutor/sessions', label: 'Expert Sessions' },
     { href: '/tutor/learning/games', label: 'Learning Games' },
     { href: '/my-profile', label: 'My Profile' },
@@ -48,6 +50,7 @@ const linksByRole: Partial<Record<Role, PortalLink[]>> = {
   ],
   SUPER_ADMIN: [
     { href: '/super-admin/dashboard', label: 'Overview' },
+    { href: '/super-admin/approvals', label: 'My Approvals' },
     { href: '/super-admin/payments', label: 'Payments' },
     { href: '/super-admin/organizations', label: 'Organizations' },
     { href: '/super-admin/opportunities', label: 'Job Openings' },
@@ -69,10 +72,6 @@ export function PortalSidebar({ role }: { role: Role }) {
     setIsOpen(false);
   }, [role]);
 
-  const linkTo = (href: string) => href === '/student/knowledge' && pathname === '/student/track-my-knowledge'
-    ? '/student/track-my-knowledge'
-    : href;
-
   if (!links) return null;
 
   const ungroupedLinks = links.filter((link) => !link.group);
@@ -83,6 +82,9 @@ export function PortalSidebar({ role }: { role: Role }) {
       groupedLinks.get(link.group)?.push(link);
     }
   }
+  const linkTo = (href: string) => href === '/student/knowledge' && pathname === '/student/track-my-knowledge'
+    ? '/student/track-my-knowledge'
+    : href;
 
   return (
     <>
@@ -98,7 +100,7 @@ export function PortalSidebar({ role }: { role: Role }) {
           </button>
         </div>
         <p className="eyebrow">WORKSPACE</p>
-        <nav>
+        <nav className="sidebar-menu">
           {ungroupedLinks.map((link) => (
             <NavLink key={link.href} end={link.href === '/tutor' || link.href === `/${role.toLowerCase().replace('_', '-')}` || link.href === '/student/knowledge'} to={linkTo(link.href)} onClick={() => setIsOpen(false)}>
               <span>{link.label}</span>

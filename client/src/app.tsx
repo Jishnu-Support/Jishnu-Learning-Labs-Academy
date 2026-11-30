@@ -20,6 +20,7 @@ import { TutorApprovalsPage } from './pages/tutor-approvals-page';
 import { LoginPage } from './pages/login-page';
 import { NotificationsPage } from './pages/notifications-page';
 import { MyProfilePage } from './pages/my-profile-page';
+import { MyApprovalsPage } from './pages/my-approvals-page';
 import { MediaPage } from './pages/media-page';
 import { AssessmentReportsPage } from './pages/assessment-reports-page';
 import { NotesPage } from './pages/notes-page';
@@ -41,6 +42,8 @@ import { StudentsPage } from './pages/students-page';
 import { StudentCompletedCoursesPage } from './pages/student-completed-courses-page';
 import { OpportunitiesPage } from './pages/opportunities-page';
 import { LearningGamesManagementPage } from './pages/learning-games-management-page';
+import { TutorGamesPage } from './pages/tutor-games-page';
+import { StudentTutorGamePage } from './components/tutor-games';
 import { SuperAdminAuditPage } from './pages/super-admin-audit-page';
 import { SuperAdminDirectoriesPage } from './pages/super-admin-directories-page';
 import {
@@ -137,6 +140,7 @@ export function App() {
           <Route path="/student/library/:itemId" element={<LibraryPage />} />
           <Route path="/student/attendance" element={<MyAttendancePage />} />
           <Route path="/student/knowledge" element={<TrackKnowledgePage />} />
+          <Route path="/student/tutor-games/:gameId" element={<StudentTutorGamePage />} />
           <Route path="/student/certificates" element={<MyCertificatesPage />} />
           <Route path="/student/certificates/:certificateId" element={<CertificateDetailPage />} />
           <Route path="/student/online-classes" element={<LegacyStudentLearningRedirect tab="sessions" />} />
@@ -169,12 +173,14 @@ export function App() {
             <Route path="/tutor/learning/games" element={<LearningGamesManagementPage />} />
             <Route path="/tutor/courses/:courseId/assessments/new" element={<TutorCourseAssessmentPage />} />
             <Route path="/tutor/courses" element={<CoursesPage />} />
+            <Route path="/tutor/games" element={<TutorGamesPage />} />
             <Route path="/tutor/courses/:courseId/edit" element={<CourseFormPage />} />
             <Route path="/tutor/courses/:courseId" element={<CourseDetailPage />} />
           </Route>
         </Route>
         <Route element={<RouteGuard roles={['ORG_ADMIN']} />}>
           <Route path="/org-admin" element={<Dashboard role="ORG_ADMIN" />} />
+          <Route path="/org-admin/approvals" element={<MyApprovalsPage role="ORG_ADMIN" />} />
           <Route path="/org-admin/payments" element={<PaymentsManagementPage />} />
           <Route path="/org-admin/tutors/pending" element={<TutorApprovalsPage />} />
           <Route path="/org-admin/students/pending" element={<Navigate to="/org-admin" replace />} />
@@ -191,8 +197,8 @@ export function App() {
           <Route path="/org-admin/sessions/:sessionId/attendees" element={<SessionAttendeesPage />} />
           <Route path="/org-admin/sessions/:sessionId/host" element={<SessionHostPage />} />
           <Route path="/org-admin/learning/questions" element={<PracticeQuestionBankPage />} />
-          <Route path="/org-admin/learning/assessments" element={<TeacherAssessmentsPage />} />
           <Route path="/org-admin/learning/games" element={<LearningGamesManagementPage />} />
+          <Route path="/org-admin/learning/assessments" element={<TeacherAssessmentsPage />} />
           <Route path="/org-admin/learning/reports" element={<AssessmentReportsPage />} />
           <Route path="/org-admin/courses" element={<CoursesPage />} />
           <Route path="/org-admin/opportunities" element={<OpportunitiesPage />} />
@@ -209,6 +215,7 @@ export function App() {
         <Route element={<RouteGuard roles={['SUPER_ADMIN']} />}>
           <Route path="/super-admin" element={<Navigate to="/super-admin/dashboard" replace />} />
           <Route path="/super-admin/dashboard" element={<Dashboard role="SUPER_ADMIN" />} />
+          <Route path="/super-admin/approvals" element={<MyApprovalsPage role="SUPER_ADMIN" />} />
           <Route path="/super-admin/payments" element={<PaymentsManagementPage />} />
           <Route path="/super-admin/organizations" element={<OrganizationApprovalsPage />} />
           <Route path="/super-admin/opportunities" element={<OpportunitiesPage />} />

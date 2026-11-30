@@ -1,4 +1,4 @@
-import { Link, Outlet, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
+import { Outlet, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { useEffect } from 'react';
 import { useAuth } from '../auth/auth-context';
 import { recordAppLocation } from '../lib/app-navigation';
@@ -8,6 +8,7 @@ import { BrandWallpaper } from './brand-wallpaper';
 import { Button } from './ui/button';
 import { NotificationBell } from './notification-bell';
 import { roleLabel } from '../types';
+import { AppLink } from './app-link';
 
 export function Shell() {
   const { user, logout } = useAuth();
@@ -52,12 +53,12 @@ export function Shell() {
   };
   return (
     <BrandIntroGate>
-      <div className="app-shell">
+      <div className={`app-shell${isPortalSurface ? ' app-shell-portal' : ''}`}>
         <BrandWallpaper variant={isAuthSurface ? 'auth' : 'app'} />
         <header className="topbar">
-          <Link className="brand" to="/" aria-label="Jishnu Learning Labs home">
+          <AppLink className="brand" to="/" aria-label="Jishnu Learning Labs home">
             <BrandLogo className="topbar-logo" />
-          </Link>
+          </AppLink>
           <div className="topbar-actions">
             {user && (user.organizationId || user.role === 'SUPER_ADMIN') && <NotificationBell />}
             {user && <span className="user-chip">{user.name} · {roleLabel(user.role)}</span>}
@@ -67,7 +68,7 @@ export function Shell() {
         <main className={`page-wrap${isPortalSurface ? ' page-wrap-portal' : ''}`}><Outlet /></main>
         <footer className="footer">
           <span>Learn with clarity. Grow with confidence.</span>
-          <Link to="/super-admin/login">Platform Admin</Link>
+          <AppLink to="/super-admin/login">Platform Admin</AppLink>
         </footer>
       </div>
     </BrandIntroGate>

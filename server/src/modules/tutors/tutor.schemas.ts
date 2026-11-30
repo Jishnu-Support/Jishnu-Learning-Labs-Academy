@@ -1,4 +1,4 @@
-import { AccountStatus } from '@prisma/client';
+import { AccountStatus, TutorGameStatus } from '@prisma/client';
 import { z } from 'zod';
 import { emailSchema, phoneSchema } from '../../utils/validation-schemas.js';
 
@@ -46,3 +46,19 @@ export const hideTutorReviewSchema = z.object({
   hidden: z.boolean(),
   reason: z.string().trim().min(8).max(500),
 });
+
+const tutorGameUrlSchema = z.string().trim().url('Enter a valid game URL').refine((value) => {
+  const protocol = new URL(value).protocol;
+  return protocol === 'http:' || protocol === 'https:';
+}, 'Game links must use HTTP or HTTPS');
+
+export const tutorGameParamsSchema = z.object({ gameId: z.string().cuid() });
+export const createTutorGameSchema = z.object({
+  courseId: z.string().cuid(),
+  title: z.string().trim().min(2).max(160),
+  url: tutorGameUrlSchema,
+  description: z.string().trim().max(500).optional(),
+  status: z.nativeEnum(TutorGameStatus).default(TutorGameStatus.DRAFT),
+});
+export const updateTutorGameSchema = createTutorGameSchema.partial()
+  .refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update');

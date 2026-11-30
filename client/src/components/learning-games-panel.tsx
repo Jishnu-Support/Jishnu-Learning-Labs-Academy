@@ -4,6 +4,7 @@ import type { LucideIcon } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { Button } from './ui/button';
+import { TutorGamesPanel } from './tutor-games';
 
 type LearningGame = {
   id: string;
@@ -141,5 +142,6 @@ export function LearningGamesPanel() {
         <div className="learning-game-grid">{games.map((game) => <LearningGameCard key={game.id} game={game} open={open} complete={complete} isOpening={openGame.isPending && openGame.variables === game.id} isCompleting={completeGame.isPending && completeGame.variables === game.id} />)}</div>
       </section>
     </>}
+    <TutorGamesPanel />
   </section>;
 }

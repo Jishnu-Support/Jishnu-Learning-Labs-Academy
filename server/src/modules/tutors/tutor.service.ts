@@ -1,10 +1,10 @@
 import bcrypt from 'bcrypt';
-import { AccountStatus, EnrollmentStatus, NotificationType, Prisma, Role, StudentStatus, SubscriptionStatus } from '@prisma/client';
+import { AccountStatus, EnrollmentStatus, NotificationType, Prisma, Role, StudentStatus, SubscriptionStatus, TutorGameStatus } from '@prisma/client';
 import { fileTypeFromBuffer } from 'file-type';
 import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
-import { notifyAfterCommit, notifyUsers } from '../notifications/notifications.service.js';
+import { notifyAfterCommit, notifyCourseStudents, notifyUsers } from '../notifications/notifications.service.js';
 import { tutorPhotoStorage } from './tutor-photo.storage.js';
 import { openResume } from '../opportunities/resume.storage.js';
 
@@ -39,6 +39,7 @@ function tutorWhere(organizationId: string, input: TutorListInput, actorId?: str
 
 const tutorSelection = {
   tutorId: true,
+  learnerCategory: true,
   joiningDate: true,
   bio: true,
   expertise: true,
@@ -96,16 +97,27 @@ export async function listTutor(organizationId: string | null, input: TutorListI
 
 export async function listAvailableTutors(organizationId: string | null, studentId: string, courseId?: string) {
   const tenantId = requireOrganizationId(organizationId);
+  const studentProfile = await prisma.studentProfile.findFirst({
+    where: { organizationId: tenantId, userId: studentId },
+    select: { learnerCategory: true },
+  });
+  if (!studentProfile) throw new HttpError(404, 'Student profile not found');
+  let requiredCategory = studentProfile.learnerCategory;
   if (courseId) {
     const enrollment = await prisma.enrollment.findFirst({
       where: { organizationId: tenantId, studentId, courseId, status: EnrollmentStatus.ACTIVE },
-      select: { id: true },
+      select: { id: true, course: { select: { learnerCategory: true } } },
     });
     if (!enrollment) throw new HttpError(403, 'You must be actively enrolled in this course to choose a Tutor');
+    if (requiredCategory && requiredCategory !== enrollment.course.learnerCategory) {
+      throw new HttpError(403, 'This course is not available for your learner category');
+    }
+    requiredCategory = enrollment.course.learnerCategory;
   }
   const profiles = await prisma.tutorProfile.findMany({
     where: {
       organizationId: tenantId,
+      ...(requiredCategory ? { OR: [{ learnerCategory: requiredCategory }, { learnerCategory: null }] } : {}),
       user: {
         is: {
           organizationId: tenantId,
@@ -119,6 +131,7 @@ export async function listAvailableTutors(organizationId: string | null, student
     orderBy: [{ joiningDate: 'asc' }, { tutorId: 'asc' }],
     select: {
       userId: true,
+      learnerCategory: true,
       joiningDate: true,
       bio: true,
       expertise: true,
@@ -176,13 +189,18 @@ export async function getPreferredTutor(organizationId: string | null, studentId
 
 export async function selectPreferredTutor(organizationId: string | null, studentId: string, courseId: string, tutorId: string) {
   const tenantId = requireOrganizationId(organizationId);
+  const studentProfile = await prisma.studentProfile.findFirst({
+    where: { organizationId: tenantId, userId: studentId },
+    select: { learnerCategory: true },
+  });
+  if (!studentProfile) throw new HttpError(404, 'Student profile not found');
   const tutor = await prisma.tutorProfile.findFirst({
     where: {
       organizationId: tenantId,
       userId: tutorId,
       user: { is: { organizationId: tenantId, role: Role.TUTOR, status: AccountStatus.APPROVED, isActive: true } },
     },
-    select: { userId: true, user: { select: { name: true } } },
+    select: { userId: true, learnerCategory: true, user: { select: { name: true } } },
   });
   if (!tutor) throw new HttpError(404, 'Approved Tutor not found in your organization');
   const [enrollment, assignment, course, activeSubscription] = await Promise.all([
@@ -194,13 +212,19 @@ export async function selectPreferredTutor(organizationId: string | null, studen
       where: { organizationId: tenantId, courseId, instructorId: tutorId },
       select: { courseId: true },
     }),
-    prisma.course.findFirst({ where: { id: courseId, organizationId: tenantId }, select: { title: true } }),
+    prisma.course.findFirst({ where: { id: courseId, organizationId: tenantId }, select: { title: true, learnerCategory: true } }),
     prisma.subscription.findFirst({
       where: { organizationId: tenantId, studentId, courseId, status: SubscriptionStatus.ACTIVE, endsAt: { gt: new Date() } },
       select: { id: true, tutorId: true },
     }),
   ]);
   if (!enrollment || !course) throw new HttpError(403, 'Active course enrollment required');
+  if (
+    (studentProfile.learnerCategory && studentProfile.learnerCategory !== course.learnerCategory)
+    || (tutor.learnerCategory && tutor.learnerCategory !== course.learnerCategory)
+  ) {
+    throw new HttpError(403, 'The selected Tutor or course does not match your learner category');
+  }
   if (!assignment) throw new HttpError(404, 'This Tutor is not assigned to the selected course');
   const oldTutorId = enrollment.selectedTutorId ?? activeSubscription?.tutorId ?? null;
   const pending = Boolean(activeSubscription && oldTutorId !== tutorId);
@@ -747,4 +771,213 @@ export async function getTutorPhoto(organizationId: string | null, userId: strin
   const extension = profile.photoStorageKey.split('.').pop();
   const mimeType = extension === 'png' ? 'image/png' : extension === 'webp' ? 'image/webp' : 'image/jpeg';
   return { ...file, mimeType };
+}
+
+const tutorGameSelection = {
+  id: true,
+  title: true,
+  url: true,
+  description: true,
+  status: true,
+  createdAt: true,
+  updatedAt: true,
+  course: { select: { id: true, title: true, code: true } },
+  tutor: { select: { id: true, name: true } },
+} satisfies Prisma.TutorGameSelect;
+
+type TutorGameInput = {
+  courseId: string;
+  title: string;
+  url: string;
+  description?: string;
+  status: TutorGameStatus;
+};
+
+type TutorGameUpdate = Partial<TutorGameInput>;
+
+async function assertTutorGameCourse(tx: Prisma.TransactionClient, organizationId: string, tutorId: string, courseId: string) {
+  const assignment = await tx.courseInstructor.findFirst({
+    where: { organizationId, courseId, instructorId: tutorId },
+    select: { courseId: true },
+  });
+  if (!assignment) throw new HttpError(403, 'You can only add games to courses assigned to you');
+}
+
+async function notifyTutorGamePublished(organizationId: string, courseId: string, gameId: string, title: string) {
+  await notifyAfterCommit(() => notifyCourseStudents(organizationId, courseId, {
+    title: 'New game from your Tutor',
+    body: `${title} is now available in Track My Knowledge.`,
+    link: '/student/knowledge',
+    type: NotificationType.SYSTEM,
+    dedupeKey: `tutor-game:${gameId}:published`,
+  }), `tutor-game-published:${gameId}`);
+}
+
+export async function listTutorGameCourses(organizationId: string | null, tutorId: string, role: Role) {
+  const tenantId = requireOrganizationId(organizationId);
+  if (role !== Role.TUTOR) throw new HttpError(403, 'Only Tutors can manage games');
+  return prisma.course.findMany({
+    where: { organizationId: tenantId, instructors: { some: { instructorId: tutorId, organizationId: tenantId } } },
+    select: { id: true, title: true, code: true },
+    orderBy: { title: 'asc' },
+  });
+}
+
+export async function listTutorGames(organizationId: string | null, tutorId: string, role: Role) {
+  const tenantId = requireOrganizationId(organizationId);
+  if (role !== Role.TUTOR) throw new HttpError(403, 'Only Tutors can manage games');
+  return prisma.tutorGame.findMany({
+    where: { organizationId: tenantId, tutorId },
+    select: tutorGameSelection,
+    orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+  });
+}
+
+export async function createTutorGame(organizationId: string | null, tutorId: string, role: Role, input: TutorGameInput) {
+  const tenantId = requireOrganizationId(organizationId);
+  if (role !== Role.TUTOR) throw new HttpError(403, 'Only Tutors can manage games');
+  const game = await prisma.$transaction(async (tx) => {
+    await assertTutorGameCourse(tx, tenantId, tutorId, input.courseId);
+    const created = await tx.tutorGame.create({
+      data: {
+        organizationId: tenantId,
+        tutorId,
+        courseId: input.courseId,
+        title: input.title,
+        url: input.url,
+        description: input.description?.trim() || null,
+        status: input.status,
+      },
+      select: tutorGameSelection,
+    });
+    await tx.auditLog.create({
+      data: {
+        organizationId: tenantId,
+        actorId: tutorId,
+        action: input.status === TutorGameStatus.PUBLISHED ? 'TUTOR_GAME_PUBLISHED' : 'TUTOR_GAME_CREATED',
+        targetType: 'TutorGame',
+        targetId: created.id,
+        metadata: { courseId: input.courseId, title: input.title },
+      },
+    });
+    return created;
+  });
+  if (game.status === TutorGameStatus.PUBLISHED) {
+    await notifyTutorGamePublished(tenantId, game.course.id, game.id, game.title);
+  }
+  return game;
+}
+
+export async function updateTutorGame(
+  organizationId: string | null,
+  tutorId: string,
+  role: Role,
+  gameId: string,
+  input: TutorGameUpdate,
+) {
+  const tenantId = requireOrganizationId(organizationId);
+  if (role !== Role.TUTOR) throw new HttpError(403, 'Only Tutors can manage games');
+  const current = await prisma.tutorGame.findFirst({
+    where: { id: gameId, organizationId: tenantId, tutorId },
+    select: { id: true, courseId: true, status: true, title: true },
+  });
+  if (!current) throw new HttpError(404, 'Game not found');
+  const game = await prisma.$transaction(async (tx) => {
+    if (input.courseId !== undefined) await assertTutorGameCourse(tx, tenantId, tutorId, input.courseId);
+    const updated = await tx.tutorGame.update({
+      where: { id: current.id },
+      data: {
+        ...(input.courseId !== undefined ? { courseId: input.courseId } : {}),
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.url !== undefined ? { url: input.url } : {}),
+        ...(input.description !== undefined ? { description: input.description.trim() || null } : {}),
+        ...(input.status !== undefined ? { status: input.status } : {}),
+      },
+      select: tutorGameSelection,
+    });
+    await tx.auditLog.create({
+      data: {
+        organizationId: tenantId,
+        actorId: tutorId,
+        action: input.status === TutorGameStatus.PUBLISHED && current.status !== TutorGameStatus.PUBLISHED
+          ? 'TUTOR_GAME_PUBLISHED'
+          : input.status === TutorGameStatus.DRAFT && current.status === TutorGameStatus.PUBLISHED
+            ? 'TUTOR_GAME_UNPUBLISHED'
+            : 'TUTOR_GAME_UPDATED',
+        targetType: 'TutorGame',
+        targetId: current.id,
+        metadata: { changedFields: Object.keys(input) },
+      },
+    });
+    return updated;
+  });
+  if (input.status === TutorGameStatus.PUBLISHED && current.status !== TutorGameStatus.PUBLISHED) {
+    await notifyTutorGamePublished(tenantId, game.course.id, game.id, game.title);
+  }
+  return game;
+}
+
+export async function deleteTutorGame(organizationId: string | null, tutorId: string, role: Role, gameId: string) {
+  const tenantId = requireOrganizationId(organizationId);
+  if (role !== Role.TUTOR) throw new HttpError(403, 'Only Tutors can manage games');
+  const current = await prisma.tutorGame.findFirst({
+    where: { id: gameId, organizationId: tenantId, tutorId },
+    select: { id: true, title: true },
+  });
+  if (!current) throw new HttpError(404, 'Game not found');
+  await prisma.$transaction(async (tx) => {
+    await tx.tutorGame.delete({ where: { id: current.id } });
+    await tx.auditLog.create({
+      data: {
+        organizationId: tenantId,
+        actorId: tutorId,
+        action: 'TUTOR_GAME_DELETED',
+        targetType: 'TutorGame',
+        targetId: current.id,
+        metadata: { title: current.title },
+      },
+    });
+  });
+}
+
+export async function listStudentTutorGames(organizationId: string | null, studentId: string, role: Role) {
+  const tenantId = requireOrganizationId(organizationId);
+  if (role !== Role.STUDENT) throw new HttpError(403, 'Only Students can view Tutor games');
+  const enrollments = await prisma.enrollment.findMany({
+    where: { organizationId: tenantId, studentId, status: EnrollmentStatus.ACTIVE },
+    select: { courseId: true },
+  });
+  const courseIds = enrollments.map(({ courseId }) => courseId);
+  if (courseIds.length === 0) return [];
+  return prisma.tutorGame.findMany({
+    where: {
+      organizationId: tenantId,
+      courseId: { in: courseIds },
+      status: TutorGameStatus.PUBLISHED,
+      tutor: { is: { organizationId: tenantId, role: Role.TUTOR, status: AccountStatus.APPROVED, isActive: true } },
+    },
+    select: tutorGameSelection,
+    orderBy: [{ course: { title: 'asc' } }, { createdAt: 'desc' }],
+  });
+}
+
+export async function getStudentTutorGame(organizationId: string | null, studentId: string, role: Role, gameId: string) {
+  const tenantId = requireOrganizationId(organizationId);
+  if (role !== Role.STUDENT) throw new HttpError(403, 'Only Students can view Tutor games');
+  const enrollment = await prisma.enrollment.findFirst({
+    where: { organizationId: tenantId, studentId, status: EnrollmentStatus.ACTIVE, course: { tutorGames: { some: { id: gameId, status: TutorGameStatus.PUBLISHED } } } },
+    select: { id: true },
+  });
+  if (!enrollment) throw new HttpError(404, 'Game not found');
+  const game = await prisma.tutorGame.findFirst({
+    where: {
+      id: gameId,
+      organizationId: tenantId,
+      status: TutorGameStatus.PUBLISHED,
+      tutor: { is: { organizationId: tenantId, role: Role.TUTOR, status: AccountStatus.APPROVED, isActive: true } },
+    },
+    select: tutorGameSelection,
+  });
+  if (!game) throw new HttpError(404, 'Game not found');
+  return game;
 }

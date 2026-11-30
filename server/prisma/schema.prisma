@@ -14,6 +14,12 @@ enum Role {
   SUPER_ADMIN
 }
 
+enum LearnerCategory {
+  SCHOOL
+  COLLEGE
+  PROFESSIONAL
+}
+
 enum NotificationType {
   CONTENT_PUBLISHED
   SESSION_SCHEDULED
@@ -33,6 +39,31 @@ enum NotificationType {
   SYSTEM
 }
 
+enum TutorGameStatus {
+  DRAFT
+  PUBLISHED
+
+  @@map("tutor_game_status")
+}
+
+enum NotificationCampaignStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
+}
+
+enum NotificationAudience {
+  STUDENTS
+  TUTORS
+  ALL
+}
+
+enum JobApplicationStatus {
+  NEW
+  SHORTLISTED
+  REJECTED
+}
+
 enum AccountStatus {
   PENDING
   APPROVED
@@ -49,6 +80,7 @@ enum RegistrationPaymentStatus {
 
 enum RegistrationPaymentMethod {
   UPI
+  CASH
   CREDIT_CARD
   DEBIT_CARD
   NET_BANKING
@@ -260,6 +292,7 @@ model Organization {
   batchStudents            BatchStudent[]
   batchInstructors         BatchInstructor[]
   notifications            Notification[]
+  notificationCampaigns    NotificationCampaign[]
   notificationPreferences  NotificationPreference[]
   attendanceRecords        AttendanceRecord[]
   libraryItems             LibraryItem[]
@@ -270,10 +303,11 @@ model Organization {
   gameRatings              GameRating[]
   learningGames            LearningGame[]
   learningGameProgress     LearningGameProgress[]
+  tutorGames               TutorGame[]
   tutorCoursePlans         TutorCoursePlan[]
   subscriptions            Subscription[]
   payments                 Payment[]
-  registrationPayments    RegistrationPayment[]
+  registrationPayments     RegistrationPayment[]
   paymentPlanPriceHistory  TutorCoursePlanHistory[]
   jobOpenings              JobOpening[]
   jobApplications          JobApplication[]
@@ -282,76 +316,79 @@ model Organization {
 }
 
 model User {
-  id                       String                   @id @default(cuid())
-  organizationId           String?
-  email                    String
-  passwordHash             String
-  name                     String
-  phone                    String?
-  role                     Role
-  status                   AccountStatus            @default(PENDING)
-  rejectionReason          String?
-  mustChangePassword       Boolean                  @default(false)
-  isActive                 Boolean                  @default(true)
-  approvedById             String?
-  approvedAt               DateTime?
-  createdAt                DateTime                 @default(now())
-  updatedAt                DateTime                 @updatedAt
-  organization             Organization?            @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  studentProfile           StudentProfile?
-  tutorProfile             TutorProfile?
-  sessions                 Session[]
-  loginLogs                LoginLog[]
-  approvedProfiles         StudentProfile[]         @relation("ProfileApprover")
-  accountApprovals         AccountApproval[]        @relation("AccountApprover")
-  accountRegistration      AccountApproval?         @relation("AccountRegistration")
-  approvedAccounts         User[]                   @relation("UserApprover")
-  approvedBy               User?                    @relation("UserApprover", fields: [approvedById], references: [id], onDelete: SetNull)
-  approvedOrganizations    Organization[]           @relation("OrganizationApprover")
-  studentBatches           BatchStudent[]
-  instructorBatches        BatchInstructor[]
-  auditLogs                AuditLog[]               @relation("AuditActor")
-  courses                  Course[]                 @relation("CourseCreator")
-  platformCreatedCourses   Course[]                 @relation("PlatformCourseCreator")
-  instructedCourses        CourseInstructor[]
-  enrollments              Enrollment[]             @relation("StudentCourseEnrollments")
-  createdAssessments       Assessment[]             @relation("AssessmentCreator")
-  createdPracticeQuestions PracticeQuestion[]       @relation("PracticeQuestionCreator")
-  createdPracticeSets      PracticeSet[]            @relation("PracticeSetCreator")
-  notes                    Note[]                   @relation("NoteAuthor")
-  uploadedMedia            MediaItem[]              @relation("MediaUploader")
-  platformUploadedMedia    MediaItem[]              @relation("PlatformMediaUploader")
-  createdJobOpenings       JobOpening[]             @relation("JobOpeningCreator")
-  jobApplications          JobApplication[]         @relation("JobApplicationStudent")
-  watchProgress            WatchProgress[]          @relation("WatchProgressStudent")
-  noteViews                NoteView[]
-  hostedExpertSessions     ExpertSession[]          @relation("ExpertSessionHost")
-  assessmentAttempts       AssessmentAttempt[]      @relation("AssessmentAttemptStudent")
-  practiceSessions         PracticeSession[]        @relation("PracticeSessionStudent")
-  notifications            Notification[]
-  notificationPreferences  NotificationPreference[]
-  attendanceRecords        AttendanceRecord[]       @relation("AttendanceStudent")
-  markedAttendance         AttendanceRecord[]       @relation("AttendanceMarker")
-  libraryItems             LibraryItem[]            @relation("LibraryCreator")
-  savedLibraryItems        SavedLibraryItem[]
-  savedNotes               SavedNote[]
-  certificates             Certificate[]            @relation("CertificateStudent")
-  issuedCertificates       Certificate[]            @relation("CertificateIssuer")
-  gameRatings              GameRating[]
-  createdLearningGames     LearningGame[]           @relation("LearningGameCreator")
-  learningGameProgress     LearningGameProgress[]
-  tutorCoursePlans         TutorCoursePlan[]        @relation("TutorCoursePlanTutor")
-  changedPaymentPlanPrices TutorCoursePlanHistory[] @relation("PaymentPlanPriceChanger")
-  studentSubscriptions     Subscription[]           @relation("SubscriptionStudent")
-  tutorSubscriptions       Subscription[]           @relation("SubscriptionTutor")
-  studentPayments          Payment[]                @relation("PaymentStudent")
-  tutorPayments            Payment[]                @relation("PaymentTutor")
-  registrationPayment      RegistrationPayment?    @relation("RegistrationPaymentApplicant")
-  preferredByStudents      StudentProfile[]         @relation("StudentPreferredTutor")
-  tutorReviewsWritten      TutorReview[]            @relation("TutorReviewStudent")
-  tutorReviewsReceived     TutorReview[]            @relation("TutorReviewTutor")
-  selectedTutorEnrollments Enrollment[]             @relation("EnrollmentSelectedTutor")
-  pendingTutorEnrollments  Enrollment[]             @relation("EnrollmentPendingTutor")
+  id                           String                   @id @default(cuid())
+  organizationId               String?
+  email                        String
+  passwordHash                 String
+  name                         String
+  phone                        String?
+  address                      String?
+  role                         Role
+  status                       AccountStatus            @default(PENDING)
+  rejectionReason              String?
+  mustChangePassword           Boolean                  @default(false)
+  isActive                     Boolean                  @default(true)
+  approvedById                 String?
+  approvedAt                   DateTime?
+  createdAt                    DateTime                 @default(now())
+  updatedAt                    DateTime                 @updatedAt
+  organization                 Organization?            @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  studentProfile               StudentProfile?
+  tutorProfile                 TutorProfile?
+  sessions                     Session[]
+  loginLogs                    LoginLog[]
+  approvedProfiles             StudentProfile[]         @relation("ProfileApprover")
+  accountApprovals             AccountApproval[]        @relation("AccountApprover")
+  accountRegistration          AccountApproval?         @relation("AccountRegistration")
+  approvedAccounts             User[]                   @relation("UserApprover")
+  approvedBy                   User?                    @relation("UserApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedOrganizations        Organization[]           @relation("OrganizationApprover")
+  studentBatches               BatchStudent[]
+  instructorBatches            BatchInstructor[]
+  auditLogs                    AuditLog[]               @relation("AuditActor")
+  courses                      Course[]                 @relation("CourseCreator")
+  platformCreatedCourses       Course[]                 @relation("PlatformCourseCreator")
+  instructedCourses            CourseInstructor[]
+  enrollments                  Enrollment[]             @relation("StudentCourseEnrollments")
+  createdAssessments           Assessment[]             @relation("AssessmentCreator")
+  createdPracticeQuestions     PracticeQuestion[]       @relation("PracticeQuestionCreator")
+  createdPracticeSets          PracticeSet[]            @relation("PracticeSetCreator")
+  notes                        Note[]                   @relation("NoteAuthor")
+  uploadedMedia                MediaItem[]              @relation("MediaUploader")
+  platformUploadedMedia        MediaItem[]              @relation("PlatformMediaUploader")
+  createdJobOpenings           JobOpening[]             @relation("JobOpeningCreator")
+  createdNotificationCampaigns NotificationCampaign[]   @relation("NotificationCampaignCreator")
+  jobApplications              JobApplication[]         @relation("JobApplicationStudent")
+  watchProgress                WatchProgress[]          @relation("WatchProgressStudent")
+  noteViews                    NoteView[]
+  hostedExpertSessions         ExpertSession[]          @relation("ExpertSessionHost")
+  assessmentAttempts           AssessmentAttempt[]      @relation("AssessmentAttemptStudent")
+  practiceSessions             PracticeSession[]        @relation("PracticeSessionStudent")
+  notifications                Notification[]
+  notificationPreferences      NotificationPreference[]
+  attendanceRecords            AttendanceRecord[]       @relation("AttendanceStudent")
+  markedAttendance             AttendanceRecord[]       @relation("AttendanceMarker")
+  libraryItems                 LibraryItem[]            @relation("LibraryCreator")
+  savedLibraryItems            SavedLibraryItem[]
+  savedNotes                   SavedNote[]
+  certificates                 Certificate[]            @relation("CertificateStudent")
+  issuedCertificates           Certificate[]            @relation("CertificateIssuer")
+  gameRatings                  GameRating[]
+  createdLearningGames         LearningGame[]           @relation("LearningGameCreator")
+  learningGameProgress          LearningGameProgress[]
+  tutorGames               TutorGame[]              @relation("TutorGameTutor")
+  tutorCoursePlans             TutorCoursePlan[]        @relation("TutorCoursePlanTutor")
+  changedPaymentPlanPrices     TutorCoursePlanHistory[] @relation("PaymentPlanPriceChanger")
+  studentSubscriptions         Subscription[]           @relation("SubscriptionStudent")
+  tutorSubscriptions           Subscription[]           @relation("SubscriptionTutor")
+  studentPayments              Payment[]                @relation("PaymentStudent")
+  tutorPayments                Payment[]                @relation("PaymentTutor")
+  registrationPayment          RegistrationPayment?     @relation("RegistrationPaymentApplicant")
+  preferredByStudents          StudentProfile[]         @relation("StudentPreferredTutor")
+  tutorReviewsWritten          TutorReview[]            @relation("TutorReviewStudent")
+  tutorReviewsReceived         TutorReview[]            @relation("TutorReviewTutor")
+  selectedTutorEnrollments     Enrollment[]             @relation("EnrollmentSelectedTutor")
+  pendingTutorEnrollments      Enrollment[]             @relation("EnrollmentPendingTutor")
 
   @@unique([organizationId, email])
   @@unique([organizationId, id])
@@ -366,6 +403,7 @@ model StudentProfile {
   fatherName             String?
   motherName             String?
   currentEducation       String?
+  learnerCategory        LearnerCategory?
   educationLevel         String?
   educationYear          String?
   currentCourse          String?
@@ -396,28 +434,28 @@ model StudentProfile {
 }
 
 model RegistrationPayment {
-  id                    String                     @id @default(cuid())
-  organizationId        String
-  applicantId           String                     @map("studentId")
-  applicantRole         Role                       @default(STUDENT)
-  courseId              String
-  amount                Decimal                    @db.Decimal(12, 2)
-  currency              String                     @default("INR")
-  status                RegistrationPaymentStatus  @default(PENDING)
-  paymentMethod         RegistrationPaymentMethod?
-  transactionReference  String?                    @db.VarChar(120)
-  receiptStorageKey     String?
-  receiptOriginalName   String?
-  reportedPaid          Boolean                    @default(false)
-  statusTokenHash       String                     @unique(map: "RegistrationPayment_statusTokenHash_key")
-  paidAt                DateTime?
-  refundedAt            DateTime?
-  refundReason          String?
-  createdAt             DateTime                   @default(now())
-  updatedAt             DateTime                   @updatedAt
-  organization          Organization               @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  applicant             User                       @relation("RegistrationPaymentApplicant", fields: [organizationId, applicantId], references: [organizationId, id], onDelete: Restrict, map: "RegistrationPayment_organizationId_studentId_fkey")
-  course                Course                     @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Restrict)
+  id                   String                     @id @default(cuid())
+  organizationId       String
+  applicantId          String                     @map("studentId")
+  applicantRole        Role                       @default(STUDENT)
+  courseId             String
+  amount               Decimal                    @db.Decimal(12, 2)
+  currency             String                     @default("INR")
+  status               RegistrationPaymentStatus  @default(PENDING)
+  paymentMethod        RegistrationPaymentMethod?
+  transactionReference String?                    @db.VarChar(120)
+  receiptStorageKey    String?
+  receiptOriginalName  String?
+  reportedPaid         Boolean                    @default(false)
+  statusTokenHash      String                     @unique(map: "RegistrationPayment_statusTokenHash_key")
+  paidAt               DateTime?
+  refundedAt           DateTime?
+  refundReason         String?
+  createdAt            DateTime                   @default(now())
+  updatedAt            DateTime                   @updatedAt
+  organization         Organization               @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  applicant            User                       @relation("RegistrationPaymentApplicant", fields: [organizationId, applicantId], references: [organizationId, id], onDelete: Restrict, map: "RegistrationPayment_organizationId_studentId_fkey")
+  course               Course                     @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Restrict)
 
   @@unique([organizationId, applicantId], map: "RegistrationPayment_organizationId_studentId_key")
   @@index([organizationId, status, createdAt])
@@ -447,29 +485,30 @@ model TutorReview {
 }
 
 model TutorProfile {
-  id              String       @id @default(cuid())
-  organizationId  String
-  userId          String       @unique
-  tutorId         String
-  acceptsNewFees  Boolean      @default(true)
-  joiningDate     DateTime     @default(now())
-  bio             String?
-  expertise       String[]     @default([])
-  photoStorageKey String?
-  resumeStorageKey String?
+  id                 String       @id @default(cuid())
+  organizationId     String
+  userId             String       @unique
+  tutorId            String
+  learnerCategory   LearnerCategory?
+  acceptsNewFees     Boolean      @default(true)
+  joiningDate        DateTime     @default(now())
+  bio                String?
+  expertise          String[]     @default([])
+  photoStorageKey    String?
+  resumeStorageKey   String?
   resumeOriginalName String?
-  fatherName      String?
-  motherName      String?
-  interestedCourse String?
-  aadhaarEncrypted String?
-  aadhaarLast4    String?
-  apaarIdEncrypted String?
-  apaarIdLast4    String?
-  piiConsentAt    DateTime?
-  termsAcceptedAt DateTime?
-  createdAt       DateTime     @default(now())
-  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fatherName         String?
+  motherName         String?
+  interestedCourse   String?
+  aadhaarEncrypted   String?
+  aadhaarLast4       String?
+  apaarIdEncrypted   String?
+  apaarIdLast4       String?
+  piiConsentAt       DateTime?
+  termsAcceptedAt    DateTime?
+  createdAt          DateTime     @default(now())
+  organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user               User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([organizationId, tutorId])
   @@index([organizationId, joiningDate])
@@ -497,6 +536,25 @@ model Notification {
   @@index([organizationId, userId, readAt, createdAt])
   @@index([organizationId, userId, groupKey, createdAt])
   @@index([organizationId, courseId, createdAt])
+}
+
+model NotificationCampaign {
+  id             String                     @id @default(cuid())
+  organizationId String?
+  createdById    String
+  title          String
+  body           String                     @db.Text
+  type           NotificationType           @default(SYSTEM)
+  audience       NotificationAudience
+  status         NotificationCampaignStatus @default(DRAFT)
+  scheduledAt    DateTime?
+  publishedAt    DateTime?
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @updatedAt
+  organization   Organization?              @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy      User                       @relation("NotificationCampaignCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, status, scheduledAt])
 }
 
 model NotificationPreference {
@@ -620,27 +678,28 @@ model AuditLog {
 }
 
 model Course {
-  id                       String             @id @default(cuid())
+  id                       String                @id @default(cuid())
   organizationId           String
   code                     String
   title                    String
   description              String?
   thumbnailUrl             String?
   category                 String
+  learnerCategory          LearnerCategory        @default(PROFESSIONAL)
   plannedHours             Int
-  registrationMonthlyFee   Decimal?           @db.Decimal(12, 2)
-  startDate                DateTime           @db.Date
-  endDate                  DateTime           @db.Date
-  status                   CourseStatus       @default(DRAFT)
-  minimumAttendancePercent Int                @default(75)
-  requiresAssessmentPass   Boolean            @default(true)
+  registrationMonthlyFee   Decimal?              @db.Decimal(12, 2)
+  startDate                DateTime              @db.Date
+  endDate                  DateTime              @db.Date
+  status                   CourseStatus          @default(DRAFT)
+  minimumAttendancePercent Int                   @default(75)
+  requiresAssessmentPass   Boolean               @default(true)
   createdById              String?
   createdBySuperAdminId    String?
-  createdAt                DateTime           @default(now())
-  updatedAt                DateTime           @updatedAt
-  organization             Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  createdBy                User?              @relation("CourseCreator", fields: [organizationId, createdById], references: [organizationId, id], onDelete: Restrict)
-  createdBySuperAdmin      User?              @relation("PlatformCourseCreator", fields: [createdBySuperAdminId], references: [id], onDelete: SetNull)
+  createdAt                DateTime              @default(now())
+  updatedAt                DateTime              @updatedAt
+  organization             Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy                User?                 @relation("CourseCreator", fields: [organizationId, createdById], references: [organizationId, id], onDelete: Restrict)
+  createdBySuperAdmin      User?                 @relation("PlatformCourseCreator", fields: [createdBySuperAdminId], references: [id], onDelete: SetNull)
   instructors              CourseInstructor[]
   topics                   CourseTopic[]
   enrollments              Enrollment[]
@@ -659,11 +718,13 @@ model Course {
   payments                 Payment[]
   registrationPayments     RegistrationPayment[]
   tutorReviews             TutorReview[]
+  tutorGames               TutorGame[]
 
   @@unique([organizationId, code])
   @@unique([organizationId, id])
   @@index([organizationId, status, updatedAt])
   @@index([organizationId, createdById, status, updatedAt])
+  @@index([organizationId, learnerCategory, status])
 }
 
 model CourseInstructor {
@@ -978,38 +1039,40 @@ model NoteView {
 }
 
 model MediaItem {
-  id              String          @id @default(cuid())
-  organizationId  String
-  courseId        String
-  topicId         String?
-  title           String
-  description     String?         @db.Text
-  type            MediaType
-  source          MediaSource     @default(UPLOAD)
-  youtubeVideoId  String?         @db.VarChar(11)
-  status          MediaStatus     @default(UPLOADING)
-  visibility      MediaVisibility @default(DRAFT)
-  freePreview     Boolean         @default(false)
-  durationSeconds Int?
-  sizeBytes       BigInt          @default(0)
-  storageBytes    BigInt          @default(0)
-  originalKey     String?
-  streamKey       String?
-  thumbnailKey    String?
-  publishOnReady  Boolean         @default(false)
-  uploadedById    String?
+  id                     String          @id @default(cuid())
+  organizationId         String
+  courseId               String
+  topicId                String?
+  title                  String
+  description            String?         @db.Text
+  type                   MediaType
+  source                 MediaSource     @default(UPLOAD)
+  youtubeVideoId         String?         @db.VarChar(11)
+  status                 MediaStatus     @default(UPLOADING)
+  visibility             MediaVisibility @default(DRAFT)
+  freePreview            Boolean         @default(false)
+  durationSeconds        Int?
+  sizeBytes              BigInt          @default(0)
+  storageBytes           BigInt          @default(0)
+  mimeType               String?
+  originalExtension      String?
+  originalKey            String?
+  streamKey              String?
+  thumbnailKey           String?
+  publishOnReady         Boolean         @default(false)
+  uploadedById           String?
   uploadedBySuperAdminId String?
-  publishedAt     DateTime?
-  deletedAt       DateTime?
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
-  organization    Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  course          Course          @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Restrict)
-  topic           CourseTopic?    @relation(fields: [organizationId, topicId], references: [organizationId, id], onDelete: Restrict)
-  uploadedBy      User?           @relation("MediaUploader", fields: [organizationId, uploadedById], references: [organizationId, id], onDelete: Restrict)
-  uploadedBySuperAdmin User?      @relation("PlatformMediaUploader", fields: [uploadedBySuperAdminId], references: [id], onDelete: SetNull)
-  job             MediaJob?
-  watchProgress   WatchProgress[]
+  publishedAt            DateTime?
+  deletedAt              DateTime?
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
+  organization           Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course                 Course          @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Restrict)
+  topic                  CourseTopic?    @relation(fields: [organizationId, topicId], references: [organizationId, id], onDelete: Restrict)
+  uploadedBy             User?           @relation("MediaUploader", fields: [organizationId, uploadedById], references: [organizationId, id], onDelete: Restrict)
+  uploadedBySuperAdmin   User?           @relation("PlatformMediaUploader", fields: [uploadedBySuperAdminId], references: [id], onDelete: SetNull)
+  job                    MediaJob?
+  watchProgress          WatchProgress[]
 
   @@unique([organizationId, id])
   @@index([organizationId, deletedAt, status, createdAt])
@@ -1066,6 +1129,7 @@ model ExpertSession {
   startsAt        DateTime
   durationMinutes Int
   roomName        String              @unique
+  meetingUrl      String?
   audienceType    String              @default("ALL")
   status          ExpertSessionStatus @default(SCHEDULED)
   freePreview     Boolean             @default(false)
@@ -1143,20 +1207,20 @@ model SavedLibraryItem {
 }
 
 model Certificate {
-  id               String       @id @default(cuid())
-  organizationId   String
-  courseId         String
-  studentId        String
+  id                String       @id @default(cuid())
+  organizationId    String
+  courseId          String
+  studentId         String
   issuedStudentName String?
-  issuedById       String?
-  certificateNo    String
-  verificationCode String       @unique
-  isSample         Boolean      @default(false)
-  issuedAt         DateTime     @default(now())
-  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  course           Course       @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Restrict)
-  student          User         @relation("CertificateStudent", fields: [organizationId, studentId], references: [organizationId, id], onDelete: Cascade)
-  issuedBy         User?        @relation("CertificateIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
+  issuedById        String?
+  certificateNo     String
+  verificationCode  String       @unique
+  isSample          Boolean      @default(false)
+  issuedAt          DateTime     @default(now())
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course            Course       @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Restrict)
+  student           User         @relation("CertificateStudent", fields: [organizationId, studentId], references: [organizationId, id], onDelete: Cascade)
+  issuedBy          User?        @relation("CertificateIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
 
   @@unique([organizationId, certificateNo])
   @@index([organizationId, studentId, issuedAt])
@@ -1183,17 +1247,22 @@ model JobOpening {
 }
 
 model JobApplication {
-  id                 String       @id @default(cuid())
+  id                 String               @id @default(cuid())
   organizationId     String
   jobOpeningId       String
   studentId          String
   resumeStorageKey   String
   resumeOriginalName String
   resumeMimeType     String
-  createdAt          DateTime     @default(now())
-  organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  jobOpening         JobOpening   @relation(fields: [jobOpeningId], references: [id], onDelete: Cascade)
-  student            User         @relation("JobApplicationStudent", fields: [organizationId, studentId], references: [organizationId, id], onDelete: Cascade)
+  applicantName      String
+  applicantEmail     String
+  contactNumber      String
+  coverNote          String?              @db.Text
+  status             JobApplicationStatus @default(NEW)
+  createdAt          DateTime             @default(now())
+  organization       Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  jobOpening         JobOpening           @relation(fields: [jobOpeningId], references: [id], onDelete: Cascade)
+  student            User                 @relation("JobApplicationStudent", fields: [organizationId, studentId], references: [organizationId, id], onDelete: Cascade)
 
   @@unique([organizationId, jobOpeningId, studentId])
   @@index([organizationId, studentId, createdAt])
@@ -1250,6 +1319,26 @@ model LearningGameProgress {
 
   @@unique([organizationId, studentId, gameId])
   @@index([organizationId, gameId])
+}
+
+model TutorGame {
+  id             String          @id @default(cuid())
+  organizationId String          @map("organization_id")
+  tutorId        String          @map("tutor_id")
+  courseId       String          @map("course_id")
+  title          String
+  url            String
+  description    String?         @db.VarChar(500)
+  status         TutorGameStatus @default(DRAFT)
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  tutor          User            @relation("TutorGameTutor", fields: [organizationId, tutorId], references: [organizationId, id], onDelete: Cascade)
+  course         Course          @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Cascade)
+
+  @@index([organizationId, tutorId, status, createdAt])
+  @@index([organizationId, courseId, status])
+  @@map("tutor_games")
 }
 
 model TutorCoursePlan {

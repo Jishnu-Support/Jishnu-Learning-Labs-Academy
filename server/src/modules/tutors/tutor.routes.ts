@@ -8,8 +8,8 @@ import { env } from '../../config/env.js';
 import { HttpError } from '../../utils/http-error.js';
 import * as controller from './tutor.controller.js';
 import {
-  createTutorSchema, deleteTutorReviewSchema, hideTutorReviewSchema, preferredTutorSchema, tutorCourseQuerySchema, tutorParamSchema,
-  tutorReviewSchema, updateTutorSchema,
+  createTutorGameSchema, createTutorSchema, deleteTutorReviewSchema, hideTutorReviewSchema, preferredTutorSchema,
+  tutorCourseQuerySchema, tutorGameParamsSchema, tutorParamSchema, tutorReviewSchema, updateTutorGameSchema, updateTutorSchema,
 } from './tutor.schemas.js';
 
 export const tutorRouter = Router();
@@ -30,13 +30,21 @@ const reviewLimiter = rateLimit({
   legacyHeaders: false,
 });
 tutorRouter.get('/available', requireRoles(Role.STUDENT), validateQuery(tutorCourseQuerySchema), controller.available);
+tutorRouter.get('/student-games', requireRoles(Role.STUDENT), controller.studentTutorGames);
+tutorRouter.get('/student-games/:gameId', requireRoles(Role.STUDENT), validateParams(tutorGameParamsSchema), controller.studentTutorGame);
 tutorRouter.get('/preferred', requireRoles(Role.STUDENT), validateQuery(tutorCourseQuerySchema), controller.preferred);
 tutorRouter.put('/preferred', requireRoles(Role.STUDENT), validateBody(preferredTutorSchema), controller.selectPreferred);
+tutorRouter.get('/games/courses', requireRoles(Role.TUTOR), controller.tutorGameCourses);
+tutorRouter.get('/games', requireRoles(Role.TUTOR), controller.tutorGames);
+tutorRouter.post('/games', requireRoles(Role.TUTOR), validateBody(createTutorGameSchema), controller.createTutorGame);
+tutorRouter.put('/games/:gameId', requireRoles(Role.TUTOR), validateParams(tutorGameParamsSchema), validateBody(updateTutorGameSchema), controller.updateTutorGame);
+tutorRouter.delete('/games/:gameId', requireRoles(Role.TUTOR), validateParams(tutorGameParamsSchema), controller.deleteTutorGame);
 tutorRouter.get('/reviews', requireRoles(Role.ORG_ADMIN), controller.organizationReviews);
 tutorRouter.put('/reviews/:reviewId/visibility', requireRoles(Role.ORG_ADMIN), validateBody(hideTutorReviewSchema), controller.setReviewVisibility);
 tutorRouter.put('/:userId/review', requireRoles(Role.STUDENT), reviewLimiter, validateParams(tutorParamSchema), validateBody(tutorReviewSchema), controller.submitReview);
 tutorRouter.delete('/:userId/review', requireRoles(Role.STUDENT), reviewLimiter, validateParams(tutorParamSchema), validateBody(deleteTutorReviewSchema), controller.deleteReview);
 tutorRouter.get('/:userId/reviews', requireRoles(Role.ORG_ADMIN, Role.TUTOR), validateParams(tutorParamSchema), controller.reviews);
+tutorRouter.get('/me', requireRoles(Role.TUTOR), controller.myProfile);
 tutorRouter.get('/', requireRoles(Role.ORG_ADMIN), controller.list);
 tutorRouter.get('/:userId/photo', validateParams(tutorParamSchema), controller.photo);
 tutorRouter.get('/:userId/resume', requireRoles(Role.ORG_ADMIN), validateParams(tutorParamSchema), controller.resume);

@@ -6,7 +6,7 @@ import { pinoHttp } from 'pino-http';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { errorHandler } from './middleware/error-handler.js';
-import { approvalsRouter, orgAdminApprovalsRouter } from './modules/approvals/approvals.routes.js';
+import { approvalsRouter, orgAdminApprovalsRouter, superAdminApprovalsRouter } from './modules/approvals/approvals.routes.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { coursesRouter, studentCoursesRouter, superAdminCoursesRouter } from './modules/courses/courses.routes.js';
 import { notesRouter, superAdminNotesRouter } from './modules/notes/notes.routes.js';
@@ -25,6 +25,7 @@ import {
 } from './modules/opportunities/opportunities.routes.js';
 import { superAdminAuditRouter } from './modules/super-admin/audit.routes.js';
 import { superAdminDirectoriesRouter } from './modules/super-admin/directories.routes.js';
+import { profilesRouter } from './modules/profiles/profiles.routes.js';
 import {
   globalLearningGamesRouter,
   organizationLearningGamesRouter,
@@ -37,7 +38,7 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       ...helmet.contentSecurityPolicy.getDefaultDirectives(),
-      'frame-src': ["'self'", 'https://www.youtube-nocookie.com'],
+      'frame-src': ["'self'", 'http:', 'https:', 'https://www.youtube-nocookie.com', 'https://meet.google.com'],
     },
   },
 }));
@@ -49,6 +50,7 @@ app.get('/api/health', (_req, res) => res.json({ data: { status: 'ok' } }));
 app.use('/api/public', publicBrandRouter);
 app.use('/api/public', publicStudentPortalRouter);
 app.use('/api/auth', authRouter);
+app.use('/api/profiles', profilesRouter);
 app.use('/api/organizations', organizationsRouter);
 app.use('/api/organizations/settings', organizationAdminSettingsRouter);
 app.use('/api/super-admin/organizations', superAdminOrganizationsRouter);
@@ -78,5 +80,6 @@ app.use('/api/org-admin/opportunities', orgAdminOpportunitiesRouter);
 app.use('/api/super-admin/opportunities', superAdminOpportunitiesRouter);
 app.use('/api/tutor/registrations', approvalsRouter);
 app.use('/api/org-admin', orgAdminApprovalsRouter);
+app.use('/api/super-admin/approvals', superAdminApprovalsRouter);
 app.use((_req, res) => res.status(404).json({ error: { message: 'Route not found' } }));
 app.use(errorHandler);
