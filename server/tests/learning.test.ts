@@ -7,6 +7,7 @@ import {
 } from '@prisma/client';
 import { app } from '../src/app.js';
 import { env } from '../src/config/env.js';
+import { questionSchema } from '../src/modules/learning/learning.schemas.js';
 
 const prisma = new PrismaClient();
 const password = 'LearningTest!1234';
@@ -78,6 +79,7 @@ let adminCookie = '';
 let instructorCookie = '';
 let studentCookie = '';
 let otherStudentCookie = '';
+let secondStudentCookie = '';
 let tutorCookie = '';
 let secondInstructorCookie = '';
 
@@ -123,6 +125,7 @@ beforeAll(async () => {
   secondInstructorCookie = await login('tutors', organization.code!, secondInstructor);
   studentCookie = await login('students', organization.code!, student);
   otherStudentCookie = await login('students', otherOrganization.code!, otherStudent);
+  secondStudentCookie = await login('students', organization.code!, secondTutorStudent);
   tutorCookie = await login('tutor', organization.code!, tutor);
 });
 
@@ -157,6 +160,18 @@ async function createAssessment(cookieValue: string, options: { mode?: 'IMMEDIAT
 }
 
 describe('SP1 practice and assessment workflows', () => {
+  it('accepts scenario and practical application questions with answer keys', () => {
+    for (const type of ['SCENARIO', 'PRACTICAL_APPLICATION'] as const) {
+      const parsed = questionSchema.safeParse(question({
+        type,
+        prompt: type === 'SCENARIO' ? 'Given this situation, what should the program do?' : 'Write a function that returns the larger value.',
+        options: null,
+        correctAnswer: type === 'SCENARIO' ? 'Use the conditional branch.' : 'return Math.max(a, b)',
+      }));
+      expect(parsed.success).toBe(true);
+    }
+  });
+
   it('limits Tutor visibility to accepted students and the Tutor’s own profile', async () => {
     const listedStudents = await request(app).get('/api/students').set('Cookie', instructorCookie);
     expect(listedStudents.status).toBe(200);
@@ -303,12 +318,104 @@ describe('SP1 practice and assessment workflows', () => {
     expect(saved.status).toBe(201);
   });
 
+  it('snapshots shuffled practice questions, resumes them unchanged, and returns a private review result', async () => {
+    const first = await request(app).post('/api/learning/teacher/questions').set('Cookie', instructorCookie)
+      .send(question({ prompt: `${prefix} snapshot one`, options: ['A', 'B', 'C'] }));
+    const second = await request(app).post('/api/learning/teacher/questions').set('Cookie', instructorCookie)
+      .send(question({ prompt: `${prefix} snapshot two`, options: ['A', 'B'], correctAnswer: 'B' }));
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+
+    const started = await (async () => {
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0.1);
+      try {
+        return await request(app).post('/api/learning/student/practice/start').set('Cookie', studentCookie)
+          .send({ courseId, count: 2 });
+      } finally {
+        random.mockRestore();
+      }
+    })();
+    expect(started.status).toBe(201);
+    const initial = started.body.data as {
+      session: { id: string };
+      question: { id: string; prompt: string; options: string[] };
+    };
+    expect(initial.question.options).not.toEqual(['A', 'B', 'C']);
+    expect(initial.question).not.toHaveProperty('correctAnswer');
+    const initialQuestion = initial.question;
+    const stored = await prisma.practiceSession.findUniqueOrThrow({ where: { id: initial.session.id } });
+    const snapshot = stored.questionIds as Array<{ id: string }>;
+    expect(new Set(snapshot.map(({ id }) => id)).size).toBe(2);
+
+    await prisma.practiceQuestion.update({
+      where: { id: first.body.data.question.id },
+      data: { prompt: 'Question bank prompt changed', options: ['X', 'Y'], correctAnswer: 'X' },
+    });
+    const resumed = await request(app).get(`/api/learning/student/practice-sessions/${initial.session.id}`).set('Cookie', studentCookie);
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.data.question).toEqual(initialQuestion);
+    expect(resumed.body.data.session).not.toHaveProperty('questionIds');
+
+    const firstAnswer = await request(app).post(`/api/learning/student/practice-sessions/${initial.session.id}/answers`)
+      .set('Cookie', studentCookie).send({ questionId: initialQuestion.id, answer: initialQuestion.id === first.body.data.question.id ? 'A' : 'B' });
+    expect(firstAnswer.status).toBe(200);
+    expect(firstAnswer.body.data.next.summary).not.toHaveProperty('review');
+    const nextQuestion = firstAnswer.body.data.next.question as { id: string };
+    const duplicate = await request(app).post(`/api/learning/student/practice-sessions/${initial.session.id}/answers`)
+      .set('Cookie', studentCookie).send({ questionId: initialQuestion.id, answer: initialQuestion.id === first.body.data.question.id ? 'A' : 'B' });
+    expect(duplicate.status).toBe(200);
+    expect(duplicate.body.data.next.question.id).toBe(nextQuestion.id);
+    const changedDuplicate = await request(app).post(`/api/learning/student/practice-sessions/${initial.session.id}/answers`)
+      .set('Cookie', studentCookie).send({ questionId: initialQuestion.id, answer: 'different answer' });
+    expect(changedDuplicate.status).toBe(409);
+
+    const lastAnswer = await request(app).post(`/api/learning/student/practice-sessions/${initial.session.id}/answers`)
+      .set('Cookie', studentCookie).send({ questionId: nextQuestion.id, answer: nextQuestion.id === second.body.data.question.id ? 'B' : 'A' });
+    expect(lastAnswer.status).toBe(200);
+    expect(lastAnswer.body.data.next.summary).toMatchObject({
+      totalQuestions: 2, correctCount: 2, incorrectCount: 0, unansweredCount: 0, percentage: 100,
+    });
+    expect(lastAnswer.body.data.next.summary.review).toHaveLength(2);
+    expect(lastAnswer.body.data.next.summary.review[0]).toHaveProperty('correctAnswer');
+    const history = await request(app).get('/api/learning/student/practice/history').set('Cookie', studentCookie);
+    expect(history.body.data.sessions[0]).toMatchObject({ status: 'COMPLETED', percentage: 100, maxScore: 2 });
+    expect(history.body.data.sessions[0]).not.toHaveProperty('questionIds');
+    expect((await request(app).get(`/api/learning/student/practice-sessions/${initial.session.id}`).set('Cookie', otherStudentCookie)).status).toBe(404);
+  });
+
+  it('avoids the same recent bank questions in a new practice attempt when alternatives exist', async () => {
+    const saved = await Promise.all([
+      request(app).post('/api/learning/teacher/questions').set('Cookie', instructorCookie).send(question({ prompt: `${prefix} repeat one` })),
+      request(app).post('/api/learning/teacher/questions').set('Cookie', instructorCookie).send(question({ prompt: `${prefix} repeat two` })),
+      request(app).post('/api/learning/teacher/questions').set('Cookie', instructorCookie).send(question({ prompt: `${prefix} repeat three` })),
+    ]);
+    expect(saved.every((response) => response.status === 201)).toBe(true);
+    const first = await request(app).post('/api/learning/student/practice/start').set('Cookie', studentCookie).send({ courseId, count: 1 });
+    const second = await request(app).post('/api/learning/student/practice/start').set('Cookie', studentCookie).send({ courseId, count: 1 });
+    const anotherStudent = await request(app).post('/api/learning/student/practice/start').set('Cookie', secondStudentCookie).send({ courseId, count: 1 });
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+    expect(anotherStudent.status).toBe(201);
+    expect(second.body.data.question.id).not.toBe(first.body.data.question.id);
+    expect(anotherStudent.body.data.question.id).not.toBe(first.body.data.question.id);
+    expect(anotherStudent.body.data.question.id).not.toBe(second.body.data.question.id);
+  });
+
   it('creates tenant-scoped Practice Sets and serves published sets through student practice sessions', async () => {
     const savedQuestion = await request(app).post('/api/learning/teacher/questions').set('Cookie', instructorCookie).send(question());
     expect(savedQuestion.status).toBe(201);
     const questionId = savedQuestion.body.data.question.id as string;
+    const draftQuestion = await request(app).post('/api/learning/teacher/questions').set('Cookie', instructorCookie).send(question({
+      prompt: `${prefix} draft question`, published: false,
+    }));
+    expect(draftQuestion.status).toBe(201);
+    await request(app).post('/api/learning/teacher/practice-sets').set('Cookie', instructorCookie).send({
+      courseId, title: `${prefix} invalid draft set`, topic: 'Fundamentals', difficulty: 'BEGINNER',
+      questionIds: [draftQuestion.body.data.question.id], published: true,
+    }).expect(400);
     const created = await request(app).post('/api/learning/teacher/practice-sets').set('Cookie', instructorCookie).send({
       courseId, title: `${prefix} fundamentals`, topic: 'Fundamentals', difficulty: 'BEGINNER', questionIds: [questionId],
+      timeLimitMinutes: 5,
     });
     expect(created.status).toBe(201);
     const setId = created.body.data.practiceSet.id as string;
@@ -320,7 +427,7 @@ describe('SP1 practice and assessment workflows', () => {
     const studentSets = await request(app).get('/api/learning/student/practice-sets').set('Cookie', studentCookie);
     expect(studentSets.status).toBe(200);
     expect(studentSets.body.data.practiceSets).toEqual([
-      expect.objectContaining({ id: setId, title: `${prefix} fundamentals`, questionCount: 1 }),
+      expect.objectContaining({ id: setId, title: `${prefix} fundamentals`, questionCount: 1, timeLimitMinutes: 5 }),
     ]);
     expect(studentSets.body.data.practiceSets[0]).not.toHaveProperty('questionIds');
     expect((await request(app).get(`/api/learning/student/practice-sets?courseId=${otherCourseId}`).set('Cookie', studentCookie)).status).toBe(404);
@@ -328,6 +435,8 @@ describe('SP1 practice and assessment workflows', () => {
 
     const started = await request(app).post(`/api/learning/student/practice-sets/${setId}/start`).set('Cookie', studentCookie);
     expect(started.status).toBe(201);
+    expect(started.body.data.session.timeLimitSeconds).toBe(300);
+    expect(started.body.data.session.expiresAt).toBeTruthy();
     expect(started.body.data.question).not.toHaveProperty('correctAnswer');
     const sessionId = started.body.data.session.id as string;
     await request(app).post(`/api/learning/student/practice-sessions/${sessionId}/answers`).set('Cookie', studentCookie).send({
@@ -336,6 +445,17 @@ describe('SP1 practice and assessment workflows', () => {
     const history = await request(app).get('/api/learning/student/practice/history').set('Cookie', studentCookie);
     expect(history.body.data.sessions[0].practiceSet.title).toBe(`${prefix} fundamentals`);
     expect(await prisma.auditLog.count({ where: { organizationId: organization.id, targetId: setId, action: 'PRACTICE_SET_CREATED' } })).toBe(1);
+  });
+
+  it('rejects unsupported question document uploads with a clear error', async () => {
+    const response = await request(app)
+      .post('/api/learning/teacher/questions/imports')
+      .set('Cookie', instructorCookie)
+      .field('courseId', courseId)
+      .attach('file', Buffer.from('not an accepted document'), 'questions.txt');
+
+    expect(response.status).toBe(415);
+    expect(response.body.error.message).toMatch(/PDF|JPEG|DOC/i);
   });
 
   it('publishes immutable snapshots, grades on the server, and enforces attempt limits', async () => {
@@ -369,6 +489,70 @@ describe('SP1 practice and assessment workflows', () => {
     expect(regraded.status).toBe(200);
     expect((await prisma.assessmentAttempt.findUniqueOrThrow({ where: { id: attempt.id } })).score).toBe(0);
     expect(await prisma.auditLog.count({ where: { organizationId: organization.id, action: 'ASSESSMENT_QUESTION_REGRADED', targetId: assessment.id } })).toBe(1);
+  });
+
+  it('locks sequential mock tests, unlocks after pass or submission, and rejects direct locked starts', async () => {
+    const first = await createAssessment(instructorCookie, {
+      maxAttempts: 3,
+      questionSet: [question({ prompt: `${prefix} mock 1`, marks: 2 })],
+    });
+    await prisma.assessment.update({
+      where: { id: first.id },
+      data: {
+        kind: 'MOCK_TEST',
+        sequenceOrder: 0,
+        sequentialUnlock: true,
+        unlockMode: 'PASS',
+        passingPercentage: 60,
+      },
+    });
+
+    const second = await createAssessment(instructorCookie, {
+      maxAttempts: 3,
+      questionSet: [question({ prompt: `${prefix} mock 2`, marks: 2 })],
+    });
+    await prisma.assessment.update({
+      where: { id: second.id },
+      data: {
+        kind: 'MOCK_TEST',
+        sequenceOrder: 1,
+        sequentialUnlock: true,
+        unlockMode: 'SUBMIT',
+        passingPercentage: 60,
+      },
+    });
+
+    await request(app).post(`/api/learning/teacher/assessments/${first.id}/publish`).set('Cookie', instructorCookie).expect(200);
+    await request(app).post(`/api/learning/teacher/assessments/${second.id}/publish`).set('Cookie', instructorCookie).expect(200);
+
+    const locked = await request(app).post(`/api/learning/student/assessments/${second.id}/attempts`).set('Cookie', studentCookie);
+    expect(locked.status).toBe(423);
+
+    const firstAttempt = await request(app).post(`/api/learning/student/assessments/${first.id}/attempts`).set('Cookie', studentCookie);
+    expect(firstAttempt.status).toBe(201);
+    const firstAttemptId = firstAttempt.body.data.attempt.id as string;
+    const firstQuestionId = firstAttempt.body.data.attempt.questions[0].id as string;
+    await request(app).put(`/api/learning/student/attempts/${firstAttemptId}/answers`).set('Cookie', studentCookie).send({ questionId: firstQuestionId, answer: 'A' }).expect(200);
+    await request(app).post(`/api/learning/student/attempts/${firstAttemptId}/submit`).set('Cookie', studentCookie).expect(200);
+
+    const unlocked = await request(app).post(`/api/learning/student/assessments/${second.id}/attempts`).set('Cookie', studentCookie);
+    expect(unlocked.status).toBe(201);
+    await request(app).post(`/api/learning/student/attempts/${unlocked.body.data.attempt.id}/submit`).set('Cookie', studentCookie).expect(200);
+
+    const progress = await prisma.assessmentProgress.findMany({
+      where: { organizationId: organization.id, studentId: student.id, assessmentId: { in: [first.id, second.id] } },
+    });
+    expect(progress.find((row) => row.assessmentId === first.id)?.completed).toBe(true);
+    expect(progress.find((row) => row.assessmentId === second.id)?.unlocked).toBe(true);
+
+    const manualOverride = await request(app)
+      .post(`/api/learning/teacher/assessments/${first.id}/progress/override`)
+      .set('Cookie', instructorCookie)
+      .send({ studentId: student.id, unlocked: false, reason: 'Verification phase requires temporary lock' });
+    expect(manualOverride.status).toBe(200);
+    expect((await prisma.assessmentProgress.findUnique({
+      where: { organizationId_studentId_assessmentId: { organizationId: organization.id, studentId: student.id, assessmentId: first.id } },
+    }))?.overrideLocked).toBe(true);
   });
 
   it('closes and reopens assessments, lets running attempts finish, previews without attempts, and duplicates all questions', async () => {

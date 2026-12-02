@@ -4,8 +4,9 @@ import { prisma } from '../config/prisma.js';
 import { logger } from '../config/logger.js';
 import { HttpError } from '../utils/http-error.js';
 import { verifyAccessToken } from '../utils/tokens.js';
+import { trackSuccessfulActivityRequest } from '../modules/activity/activity-days.service.js';
 
-export const authenticate: RequestHandler = async (req, _res, next) => {
+export const authenticate: RequestHandler = async (req, res, next) => {
   const token = req.cookies?.accessToken as string | undefined;
   if (!token) return next(new HttpError(401, 'Authentication required'));
   let claims: ReturnType<typeof verifyAccessToken>;
@@ -42,7 +43,9 @@ export const authenticate: RequestHandler = async (req, _res, next) => {
       role: session.user.role,
       sessionId: session.id,
       organizationId: session.user.organizationId,
+      accessTokenExpiresAt: typeof claims.exp === 'number' ? claims.exp * 1000 : null,
     };
+    trackSuccessfulActivityRequest(req, res, req.auth);
     return next();
   } catch (error) {
     logger.error({ err: error }, 'Unable to verify authenticated session');

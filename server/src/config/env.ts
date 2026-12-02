@@ -25,6 +25,7 @@ const envSchema = z.object({
   MAX_AUDIO_MB: z.coerce.number().int().positive().default(100),
   KEEP_ORIGINAL_MEDIA: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
   MEDIA_PROCESSING_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
+  MEDIA_PROCESSING_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
   PAYMENT_PROVIDER: z.enum(['MOCK', 'RAZORPAY']).default('MOCK'),
   RAZORPAY_KEY_ID: z.string().optional(),
   RAZORPAY_KEY_SECRET: z.string().optional(),

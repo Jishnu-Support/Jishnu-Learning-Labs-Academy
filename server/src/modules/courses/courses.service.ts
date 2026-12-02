@@ -4,6 +4,7 @@ import {
   CourseStatus,
   EnrollmentStatus,
   ExpertSessionStatus,
+  LearnerCategory,
   Prisma,
   Role,
 } from '@prisma/client';
@@ -17,6 +18,8 @@ type CourseInput = {
   description?: string | null;
   thumbnailUrl?: string | null;
   category: string;
+  learnerCategory?: LearnerCategory;
+  eligibleLearnerCategories?: LearnerCategory[];
   plannedHours: number;
   registrationMonthlyFee?: number | null;
   startDate: string;
@@ -26,7 +29,7 @@ type CourseInput = {
   instructorIds: string[];
 };
 type CourseUpdate = Partial<CourseInput>;
-type ListInput = { search?: string; status?: CourseStatus };
+type ListInput = { search?: string; status?: CourseStatus; category?: LearnerCategory };
 
 function courseInclude(organizationId: string, role: Role, userId: string): Prisma.CourseInclude {
   return {
@@ -58,6 +61,7 @@ function courseWhere(organizationId: string, userId: string, role: Role, input: 
     organizationId,
     ...(role === Role.TUTOR ? { instructors: { some: { instructorId: userId } } } : {}),
     ...(input.status ? { status: input.status } : {}),
+    ...(input.category ? { eligibleLearnerCategories: { has: input.category } } : {}),
     ...(input.search ? {
       OR: [
         { code: { contains: input.search, mode: 'insensitive' } },
@@ -125,6 +129,38 @@ export async function listCourses(organizationId: string, userId: string, role: 
   });
 }
 
+export async function listPlatformCourses(input: ListInput) {
+  return prisma.course.findMany({
+    where: {
+      ...(input.status ? { status: input.status } : {}),
+      ...(input.category ? { eligibleLearnerCategories: { has: input.category } } : {}),
+      ...(input.search ? {
+        OR: [
+          { code: { contains: input.search, mode: 'insensitive' } },
+          { title: { contains: input.search, mode: 'insensitive' } },
+          { category: { contains: input.search, mode: 'insensitive' } },
+          { organization: { is: { name: { contains: input.search, mode: 'insensitive' } } } },
+        ],
+      } : {}),
+    },
+    orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+    include: {
+      organization: { select: { id: true, name: true, code: true, currency: true } },
+      instructors: {
+        select: { instructor: { select: { id: true, name: true } } },
+        orderBy: { assignedAt: 'asc' },
+      },
+      topics: { orderBy: { order: 'asc' } },
+      notes: {
+        where: { deletedAt: null },
+        select: { id: true, title: true, subject: true, published: true, updatedAt: true },
+        orderBy: { updatedAt: 'desc' },
+      },
+      _count: { select: { enrollments: true, notes: true } },
+    },
+  });
+}
+
 export async function listAssignableInstructors(organizationId: string, actorId: string, role: Role) {
   return prisma.user.findMany({
     where: {
@@ -164,6 +200,8 @@ export async function createCourse(organizationId: string, actorId: string, role
           description: input.description ?? null,
           thumbnailUrl: input.thumbnailUrl ?? null,
           category: input.category,
+          learnerCategory: input.learnerCategory ?? input.eligibleLearnerCategories?.[0] ?? LearnerCategory.PROFESSIONAL,
+          eligibleLearnerCategories: input.eligibleLearnerCategories ?? [input.learnerCategory ?? LearnerCategory.PROFESSIONAL],
           plannedHours: input.plannedHours,
           registrationMonthlyFee: input.registrationMonthlyFee ?? null,
           startDate: isoDate(input.startDate),
@@ -196,8 +234,11 @@ export async function updateCourse(
 ) {
   const existing = await managedCourse(organizationId, actorId, role, courseId);
   if (existing.status === CourseStatus.ARCHIVED) throw new HttpError(409, 'Archived courses cannot be edited');
-  if (role !== Role.ORG_ADMIN && input.instructorIds !== undefined) {
+  if (role !== Role.ORG_ADMIN && role !== Role.SUPER_ADMIN && input.instructorIds !== undefined) {
     throw new HttpError(403, 'Only an organization administrator can reassign course Tutors');
+  }
+  if (role !== Role.ORG_ADMIN && role !== Role.SUPER_ADMIN && input.eligibleLearnerCategories !== undefined) {
+    throw new HttpError(403, 'Only an organization administrator can change course learner categories');
   }
   if (role !== Role.ORG_ADMIN && role !== Role.SUPER_ADMIN && input.registrationMonthlyFee !== undefined) {
     throw new HttpError(403, 'Only an organization administrator can set the registration fee');
@@ -226,6 +267,13 @@ export async function updateCourse(
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.thumbnailUrl !== undefined ? { thumbnailUrl: input.thumbnailUrl } : {}),
           ...(input.category !== undefined ? { category: input.category } : {}),
+          ...(input.eligibleLearnerCategories !== undefined ? {
+            eligibleLearnerCategories: input.eligibleLearnerCategories,
+            learnerCategory: input.learnerCategory ?? input.eligibleLearnerCategories[0]!,
+          } : input.learnerCategory !== undefined ? {
+            learnerCategory: input.learnerCategory,
+            eligibleLearnerCategories: [input.learnerCategory],
+          } : {}),
           ...(input.plannedHours !== undefined ? { plannedHours: input.plannedHours } : {}),
           ...(input.registrationMonthlyFee !== undefined ? { registrationMonthlyFee: input.registrationMonthlyFee } : {}),
           ...(input.startDate !== undefined ? { startDate: nextStartDate } : {}),
@@ -394,21 +442,47 @@ export async function approveEnrollment(
   });
 }
 
-export async function browseStudentCourses(organizationId: string, studentId: string, search?: string) {
+async function getStudentLearnerCategory(organizationId: string, studentId: string) {
+  const profile = await prisma.studentProfile.findFirst({
+    where: { organizationId, userId: studentId },
+    select: { learnerCategory: true },
+  });
+  if (!profile) throw new HttpError(404, 'Student profile not found');
+  return profile.learnerCategory;
+}
+
+function requireStudentLearnerCategory(learnerCategory: LearnerCategory | null): LearnerCategory {
+  if (!learnerCategory) {
+    throw new HttpError(403, 'Your registered learner category is missing. Contact your organization administrator.');
+  }
+  return learnerCategory;
+}
+
+export async function browseStudentCourses(
+  organizationId: string,
+  studentId: string,
+  input: { search?: string; category?: LearnerCategory },
+) {
+  const learnerCategory = requireStudentLearnerCategory(await getStudentLearnerCategory(organizationId, studentId));
+  if (input.category && learnerCategory !== input.category) {
+    throw new HttpError(403, 'Requested category does not match your learner profile');
+  }
   return prisma.course.findMany({
     where: {
       organizationId,
       status: CourseStatus.PUBLISHED,
-      ...(search ? {
+      eligibleLearnerCategories: { has: learnerCategory },
+      ...(input.search ? {
         OR: [
-          { code: { contains: search, mode: 'insensitive' } },
-          { title: { contains: search, mode: 'insensitive' } },
-          { category: { contains: search, mode: 'insensitive' } },
+          { code: { contains: input.search, mode: 'insensitive' } },
+          { title: { contains: input.search, mode: 'insensitive' } },
+          { category: { contains: input.search, mode: 'insensitive' } },
         ],
       } : {}),
     },
     orderBy: [{ title: 'asc' }, { id: 'asc' }],
     include: {
+      organization: { select: { currency: true } },
       instructors: { select: { instructor: { select: { name: true } } }, orderBy: { assignedAt: 'asc' } },
       _count: { select: { topics: true } },
       enrollments: {
@@ -417,18 +491,27 @@ export async function browseStudentCourses(organizationId: string, studentId: st
         take: 1,
       },
     },
-  });
+  }).then((courses) => courses.map((course) => ({
+    ...course,
+    registrationMonthlyFee: course.registrationMonthlyFee?.toNumber() ?? null,
+  })));
 }
 
 export async function listStudentEnrollments(organizationId: string, studentId: string) {
+  const learnerCategory = await getStudentLearnerCategory(organizationId, studentId);
   const now = new Date();
   const enrollments = await prisma.enrollment.findMany({
     where: {
       organizationId,
       studentId,
-      OR: [
-        { status: EnrollmentStatus.ACTIVE, course: { status: CourseStatus.PUBLISHED } },
-        { status: EnrollmentStatus.COMPLETED },
+      AND: [
+        ...(learnerCategory ? [{ course: { eligibleLearnerCategories: { has: learnerCategory } } }] : []),
+        {
+          OR: [
+            { status: EnrollmentStatus.ACTIVE, course: { status: CourseStatus.PUBLISHED } },
+            { status: EnrollmentStatus.COMPLETED },
+          ],
+        },
       ],
     },
     orderBy: { enrolledAt: 'desc' },
@@ -502,14 +585,26 @@ export async function listStudentEnrollments(organizationId: string, studentId: 
 }
 
 export async function getStudentCourse(organizationId: string, studentId: string, courseId: string) {
-  const course = await prisma.course.findFirst({
-    where: {
-      id: courseId,
-      organizationId,
+  const learnerCategory = await getStudentLearnerCategory(organizationId, studentId);
+  const courseAccess: Prisma.CourseWhereInput = learnerCategory
+    ? {
+      eligibleLearnerCategories: { has: learnerCategory },
       OR: [
         { status: CourseStatus.PUBLISHED },
         { enrollments: { some: { studentId, status: EnrollmentStatus.COMPLETED } } },
       ],
+    }
+    : {
+      OR: [
+        { status: CourseStatus.PUBLISHED, enrollments: { some: { studentId, status: EnrollmentStatus.ACTIVE } } },
+        { enrollments: { some: { studentId, status: EnrollmentStatus.COMPLETED } } },
+      ],
+    };
+  const course = await prisma.course.findFirst({
+    where: {
+      id: courseId,
+      organizationId,
+      ...courseAccess,
     },
     include: {
       instructors: { select: { instructor: { select: { name: true } } }, orderBy: { assignedAt: 'asc' } },
@@ -559,11 +654,15 @@ export async function getStudentCourse(organizationId: string, studentId: string
 }
 
 export async function enrollStudent(organizationId: string, studentId: string, actorId: string, courseId: string) {
+  const learnerCategory = requireStudentLearnerCategory(await getStudentLearnerCategory(organizationId, studentId));
   const course = await prisma.course.findFirst({
     where: { id: courseId, organizationId, status: CourseStatus.PUBLISHED },
-    select: { id: true, code: true },
+    select: { id: true, code: true, eligibleLearnerCategories: true },
   });
   if (!course) throw new HttpError(404, 'Course not found');
+  if (!course.eligibleLearnerCategories.includes(learnerCategory)) {
+    throw new HttpError(403, 'This course is not available for your learner category');
+  }
   const existing = await prisma.enrollment.findUnique({
     where: { organizationId_courseId_studentId: { organizationId, courseId, studentId } },
   });

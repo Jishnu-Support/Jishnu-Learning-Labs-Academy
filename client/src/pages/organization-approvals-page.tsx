@@ -117,7 +117,7 @@ export function OrganizationApprovalsPage() {
                 <Link className="button button-secondary" to={`/super-admin/organizations/${encodeURIComponent(organization.id)}/courses`}>Manage courses</Link>
                 <Link className="button button-secondary" to={`/super-admin/organizations/${encodeURIComponent(organization.id)}/materials`}>Study materials</Link>
                 <Link className="button button-secondary" to={`/super-admin/organizations/${encodeURIComponent(organization.id)}/media`}>Videos & audio</Link>
-                <Link className="button button-secondary" to={`/super-admin/organizations/${encodeURIComponent(organization.id)}/library`}>Question papers & library</Link>
+                <Link className="button button-secondary" to={`/super-admin/organizations/${encodeURIComponent(organization.id)}/library`}>Question Papers & Reference Books</Link>
               </div>}
             </div>
             <div className="row-actions">

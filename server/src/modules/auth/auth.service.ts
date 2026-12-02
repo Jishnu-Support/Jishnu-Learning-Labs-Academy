@@ -1,18 +1,27 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcrypt';
 import {
-  AccountStatus, CourseStatus, NotificationType, OrganizationStatus, Prisma, RegistrationPaymentMethod,
-  RegistrationPaymentStatus, Role, StudentStatus, type User,
+  AccountStatus, CourseStatus, LearnerCategory, NotificationType, OrganizationStatus, Prisma, RegistrationPaymentMethod,
+  RegistrationPaymentStatus, Role, StudentGender, StudentProfessionalRole, StudentStatus, type User,
 } from '@prisma/client';
 import type { Express } from 'express';
 import { env } from '../../config/env.js';
+import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
 import { hashToken, makeAccessToken, makeRefreshToken, verifyRefreshToken } from '../../utils/tokens.js';
 import { encryptIdentifier } from '../students/student-identifiers.crypto.js';
+import {
+  registrationDocumentCreateInput,
+  removeStudentRegistrationDocuments,
+  saveStudentRegistrationDocuments,
+  type RegistrationDocumentField,
+} from '../students/registration-documents.service.js';
 import { notifyAfterCommit, notifyUsers } from '../notifications/notifications.service.js';
 import { removeRegistrationReceipt, saveRegistrationReceipt } from '../payments/registration-receipt.service.js';
 import { removeResume, saveResume } from '../opportunities/resume.storage.js';
+import { recordUserLogin } from '../activity/activity-days.service.js';
+import { saveCustomRegistrationFiles } from '../customization/customization.service.js';
 
 type RequestMeta = { ip: string | undefined; userAgent: string | undefined };
 type Credentials = { user: User; accessToken: string; refreshToken: string };
@@ -64,6 +73,9 @@ async function issueCredentials(user: User, meta: RequestMeta): Promise<Credenti
         },
       });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  });
+  await recordUserLogin({ userId: user.id, organizationId: user.organizationId, role: user.role }).catch((error: unknown) => {
+    logger.error({ err: error, userId: user.id, organizationId: user.organizationId }, 'Unable to record user login activity');
   });
   return {
     user,
@@ -141,7 +153,7 @@ async function loginTenant(role: Role, input: TenantLogin, meta: RequestMeta): P
   return issueCredentials(user, meta);
 }
 
-export async function getRegistrationOptions(organizationCode: string) {
+export async function getRegistrationOptions(organizationCode: string, category?: LearnerCategory) {
   const organization = await prisma.organization.findFirst({
     where: {
       code: organizationCode,
@@ -154,16 +166,94 @@ export async function getRegistrationOptions(organizationCode: string) {
     where: {
       organizationId: organization.id,
       status: CourseStatus.PUBLISHED,
+      ...(category ? { eligibleLearnerCategories: { has: category } } : {}),
     },
     orderBy: { title: 'asc' },
-    select: { id: true, code: true, title: true, category: true, registrationMonthlyFee: true },
+    select: {
+      id: true, code: true, title: true, category: true, learnerCategory: true,
+      eligibleLearnerCategories: true, registrationMonthlyFee: true,
+    },
   });
+  const fieldDefinitions = await prisma.registrationFieldDefinition.findMany({
+    where: {
+      status: 'PUBLISHED',
+      enabled: true,
+      OR: [{ organizationId: organization.id }, { organizationId: null }],
+      ...(category ? { AND: [{ OR: [{ learnerCategory: null }, { learnerCategory: category }] }] } : {}),
+    },
+    orderBy: [{ displayOrder: 'asc' }, { key: 'asc' }],
+  });
+  let visibleCourses = courses;
+  if (category) {
+    const visibility = await prisma.registrationCourseVisibility.findMany({
+      where: { organizationId: organization.id, learnerCategory: category, enabled: true },
+      orderBy: [{ displayOrder: 'asc' }],
+      select: { courseId: true, displayOrder: true },
+    });
+    if (visibility.length) {
+      const byId = new Map(courses.map((course) => [course.id, course]));
+      visibleCourses = visibility
+        .map(({ courseId }) => byId.get(courseId))
+        .filter((course): course is typeof courses[number] => Boolean(course));
+    }
+  }
   return {
-    courses: courses.map((course) => ({
+    courses: visibleCourses.map((course) => ({
       ...course,
       registrationMonthlyFee: course.registrationMonthlyFee?.toNumber() ?? null,
     })),
+    customFields: fieldDefinitions.map((field) => ({
+      id: field.id,
+      key: field.key,
+      label: field.label,
+      description: field.description,
+      placeholder: field.placeholder,
+      type: field.type,
+      options: field.options,
+      required: field.required,
+      enabled: field.enabled,
+      displayOrder: field.displayOrder,
+      learnerCategory: field.learnerCategory,
+    })),
     currency: organization.currency,
+    identityCollectionEnabled: Boolean(env.PII_ENCRYPTION_KEY),
+    aadhaarEnabled: env.ENABLE_AADHAAR_FIELD && Boolean(env.PII_ENCRYPTION_KEY),
+  };
+}
+
+export async function getPublicRegistrationCourses(category?: LearnerCategory) {
+  const courses = await prisma.course.findMany({
+    where: {
+      status: CourseStatus.PUBLISHED,
+      ...(category ? { eligibleLearnerCategories: { has: category } } : {}),
+      organization: {
+        is: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
+      },
+    },
+    orderBy: [{ title: 'asc' }, { code: 'asc' }],
+    select: {
+      id: true,
+      code: true,
+      title: true,
+      category: true,
+      learnerCategory: true,
+      eligibleLearnerCategories: true,
+      registrationMonthlyFee: true,
+      organization: { select: { name: true, currency: true } },
+    },
+  });
+  return {
+    courses: courses.map((course) => ({
+      id: course.id,
+      code: course.code,
+      title: course.title,
+      category: course.category,
+      learnerCategory: course.learnerCategory,
+      eligibleLearnerCategories: course.eligibleLearnerCategories,
+      registrationMonthlyFee: course.registrationMonthlyFee?.toNumber() ?? null,
+      organizationName: course.organization.name,
+      currency: course.organization.currency,
+    })),
     identityCollectionEnabled: Boolean(env.PII_ENCRYPTION_KEY),
     aadhaarEnabled: env.ENABLE_AADHAAR_FIELD && Boolean(env.PII_ENCRYPTION_KEY),
   };
@@ -179,6 +269,7 @@ type RegistrationDetails = {
   motherName: string;
   aadhaarNumber?: string;
   apaarId?: string;
+  learnerCategory: LearnerCategory;
   interestedCourseId: string;
   piiConsent: boolean;
   termsAccepted: boolean;
@@ -187,26 +278,45 @@ type RegistrationDetails = {
   reportedPaid: boolean;
 };
 
-async function getSelectedCourse(organizationId: string, courseId: string) {
-  const course = await prisma.course.findFirst({
-    where: {
-      id: courseId,
-      organizationId,
-      status: CourseStatus.PUBLISHED,
-      registrationMonthlyFee: { gt: 0 },
-    },
-    select: { id: true, title: true, category: true, registrationMonthlyFee: true },
-  });
-  if (!course) {
-    throw new HttpError(400, 'Choose a published course with a configured registration fee in your organization');
-  }
-  return course;
-}
+type StudentRegistrationDetails = Omit<RegistrationDetails, 'organizationCode'> & {
+  organizationCode?: string;
+  studentId?: string;
+  gender: StudentGender;
+  registerNumber?: string;
+  collegeName?: string;
+  pursuingYear?: string;
+  passedOutYear?: number;
+  professionalRole?: StudentProfessionalRole;
+  organizationName?: string;
+  registrationDocuments: Partial<Record<RegistrationDocumentField, Express.Multer.File>>;
+  receipt?: Express.Multer.File;
+  customFieldValues?: Record<string, unknown>;
+  customFieldFiles?: Record<string, Express.Multer.File>;
+};
 
-function registrationProfileFields(input: RegistrationDetails, courseTitle: string) {
+type AdminStudentRegistrationDetails = Omit<StudentRegistrationDetails, 'organizationCode' | 'password' | 'studentId'>;
+
+function registrationProfileFields(
+  input: Pick<RegistrationDetails,
+    'fatherName' | 'motherName' | 'aadhaarNumber' | 'apaarId' | 'learnerCategory' | 'piiConsent' | 'termsAccepted'
+  > & Partial<Pick<StudentRegistrationDetails,
+    'gender' | 'registerNumber' | 'collegeName' | 'pursuingYear' | 'passedOutYear' | 'professionalRole' | 'organizationName'
+  >>,
+  courseTitle: string,
+) {
   return {
     fatherName: input.fatherName,
     motherName: input.motherName,
+    learnerCategory: input.learnerCategory,
+    ...(input.gender !== undefined ? {
+      gender: input.gender,
+      registerNumber: input.registerNumber,
+      collegeName: input.collegeName,
+      pursuingYear: input.pursuingYear,
+      passedOutYear: input.passedOutYear,
+      professionalRole: input.professionalRole,
+      organizationName: input.professionalRole === StudentProfessionalRole.EMPLOYEE ? input.organizationName : null,
+    } : {}),
     interestedCourse: courseTitle,
     aadhaarEncrypted: input.aadhaarNumber ? encryptIdentifier(input.aadhaarNumber) : null,
     aadhaarLast4: input.aadhaarNumber?.slice(-4) ?? null,
@@ -217,52 +327,148 @@ function registrationProfileFields(input: RegistrationDetails, courseTitle: stri
   };
 }
 
-export async function registerStudent(input: RegistrationDetails & {
-  studentId: string;
-  receipt?: Express.Multer.File;
-}) {
-  const organization = await prisma.organization.findFirst({
-    where: { code: input.organizationCode, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
+async function createStudentRegistration(
+  input: StudentRegistrationDetails,
+  context: { organizationId?: string; actorId?: string } = {},
+) {
+  if (!env.ENABLE_AADHAAR_FIELD || !env.PII_ENCRYPTION_KEY) {
+    throw new HttpError(503, 'Student registration requires enabled private Aadhaar document storage');
+  }
+  const organization = context.organizationId
+    ? await prisma.organization.findFirst({
+      where: {
+        id: context.organizationId,
+        status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] },
+      },
+      select: { id: true, code: true, name: true, currency: true },
+    })
+    : input.organizationCode
+    ? await prisma.organization.findFirst({
+      where: {
+        code: input.organizationCode,
+        status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] },
+      },
+      select: { id: true, code: true, name: true, currency: true },
+    })
+    : null;
+  if ((context.organizationId || input.organizationCode) && !organization) throw new HttpError(404, 'Active organization not found');
+  const course = await prisma.course.findFirst({
+    where: {
+      id: input.interestedCourseId,
+      status: CourseStatus.PUBLISHED,
+      ...(organization
+        ? { organizationId: organization.id }
+        : {
+          organization: {
+            is: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
+          },
+        }),
+    },
+    select: {
+      id: true,
+      code: true,
+      title: true,
+      category: true,
+      learnerCategory: true,
+      eligibleLearnerCategories: true,
+      organizationId: true,
+      registrationMonthlyFee: true,
+      organization: { select: { id: true, code: true, name: true, currency: true } },
+    },
   });
-  if (!organization) throw new HttpError(404, 'Active organization not found');
-  const course = await getSelectedCourse(organization.id, input.interestedCourseId);
-  const registrationFee = course.registrationMonthlyFee;
-  if (!registrationFee) throw new HttpError(409, 'This course does not have a registration fee configured');
+  if (!course) throw new HttpError(400, 'Choose a published course available for registration');
+  if (!course.eligibleLearnerCategories.includes(input.learnerCategory)) {
+    throw new HttpError(400, 'Choose a course that matches your learner category');
+  }
+  const selectedOrganization = organization ?? course.organization;
+  if (!course.registrationMonthlyFee && (organization || env.NODE_ENV === 'production')) {
+    throw new HttpError(409, 'This course does not have a registration fee configured');
+  }
+  const registrationFee = course.registrationMonthlyFee ?? new Prisma.Decimal(0);
   const courseLabel = `${course.category} — ${course.title}`;
   const registrationAccessToken = randomBytes(32).toString('hex');
   const statusTokenHash = createHash('sha256').update(registrationAccessToken).digest('hex');
+  const studentId = input.studentId?.trim() || `STU-${randomBytes(8).toString('hex').toUpperCase()}`;
   const passwordHash = await bcrypt.hash(input.password, 12);
-  const receipt = await saveRegistrationReceipt(input.receipt);
+  let receipt: Awaited<ReturnType<typeof saveRegistrationReceipt>> = null;
+  let registrationDocuments: Awaited<ReturnType<typeof saveStudentRegistrationDocuments>> = [];
   try {
-    const user = await prisma.$transaction(async (tx) => {
+    registrationDocuments = await saveStudentRegistrationDocuments(input.registrationDocuments, input.learnerCategory);
+    receipt = await saveRegistrationReceipt(input.receipt);
+    const registration = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
         data: {
-          organizationId: organization.id,
+          organizationId: selectedOrganization.id,
           email: input.email,
           name: input.name,
           phone: `+91${input.phone}`,
           passwordHash,
           role: Role.STUDENT,
-          status: AccountStatus.PENDING_PAYMENT,
+          status: AccountStatus.PENDING,
+          mustChangePassword: Boolean(context.actorId),
           studentProfile: {
             create: {
-              organizationId: organization.id,
-              studentId: input.studentId,
+              organizationId: selectedOrganization.id,
+              studentId,
               status: StudentStatus.PENDING,
               ...registrationProfileFields(input, courseLabel),
             },
           },
         },
-        select: { id: true, email: true, name: true, role: true, status: true, studentProfile: { select: { studentId: true } } },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          role: true,
+          status: true,
+          studentProfile: { select: { id: true, studentId: true } },
+        },
+      });
+      const customEntries = Object.entries(input.customFieldValues ?? {});
+      if (customEntries.length) {
+        const definitions = await tx.registrationFieldDefinition.findMany({
+          where: {
+            organizationId: selectedOrganization.id,
+            key: { in: customEntries.map(([key]) => key) },
+            status: 'PUBLISHED',
+            enabled: true,
+          },
+          select: { id: true, key: true, required: true },
+        });
+        const byKey = new Map(definitions.map((definition) => [definition.key, definition]));
+        for (const [key, value] of customEntries) {
+          const definition = byKey.get(key);
+          if (!definition) throw new HttpError(400, `Unknown or unpublished registration field: ${key}`);
+          if (definition.required && (value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0))) {
+            throw new HttpError(400, `${key} is required`);
+          }
+        }
+        await tx.studentRegistrationFieldValue.createMany({
+          data: definitions
+            .filter((definition) => Object.prototype.hasOwnProperty.call(input.customFieldValues ?? {}, definition.key))
+            .map((definition) => ({
+              organizationId: selectedOrganization.id,
+              studentProfileId: user.studentProfile!.id,
+              fieldDefinitionId: definition.id,
+              value: input.customFieldValues![definition.key] as Prisma.InputJsonValue,
+            })),
+        });
+      }
+      await tx.studentRegistrationDocument.createMany({
+        data: registrationDocumentCreateInput(
+          selectedOrganization.id,
+          user.studentProfile!.id,
+          registrationDocuments,
+        ),
       });
       const registrationPayment = await tx.registrationPayment.create({
         data: {
-          organizationId: organization.id,
+          organizationId: selectedOrganization.id,
           applicantId: user.id,
           applicantRole: Role.STUDENT,
           courseId: course.id,
           amount: registrationFee,
-          currency: organization.currency,
+          currency: selectedOrganization.currency,
           paymentMethod: input.paymentMethod,
           transactionReference: input.transactionReference,
           receiptStorageKey: receipt?.storageKey,
@@ -274,65 +480,148 @@ export async function registerStudent(input: RegistrationDetails & {
       });
       await tx.auditLog.create({
         data: {
-          organizationId: organization.id,
+          organizationId: selectedOrganization.id,
+          actorId: context.actorId,
           action: 'STUDENT_REGISTRATION_PAYMENT_CREATED',
           targetType: 'RegistrationPayment',
           targetId: registrationPayment.id,
-          metadata: { courseId: course.id, amount: registrationFee.toNumber(), currency: organization.currency },
+          metadata: { courseId: course.id, amount: registrationFee.toNumber(), currency: selectedOrganization.currency },
         },
       });
       await tx.auditLog.create({
         data: {
-          organizationId: organization.id,
+          organizationId: selectedOrganization.id,
+          actorId: context.actorId,
           action: 'ACCOUNT_CREATED',
           targetType: 'User',
           targetId: user.id,
-          metadata: { role: Role.STUDENT, courseId: course.id, registrationPaymentRequired: true },
+          metadata: {
+            role: Role.STUDENT,
+            courseId: course.id,
+            registrationPaymentRequired: true,
+            registrationSource: context.actorId ? 'ORG_ADMIN' : 'SELF',
+          },
         },
       });
-      return user;
+      return {
+        user: {
+          ...user,
+          studentProfile: user.studentProfile
+            ? { studentId: user.studentProfile.studentId }
+            : null,
+        },
+        registrationPayment,
+      };
     });
-    await notifyAfterCommit(async () => {
-      const admins = await prisma.user.findMany({
-        where: { organizationId: organization.id, role: Role.ORG_ADMIN, status: AccountStatus.APPROVED, isActive: true },
+    if (input.customFieldFiles && Object.keys(input.customFieldFiles).length) {
+      const profile = await prisma.studentProfile.findFirst({
+        where: {
+          organizationId: selectedOrganization.id,
+          studentId: registration.user.studentProfile?.studentId,
+        },
         select: { id: true },
       });
-      await notifyUsers(organization.id, admins.map(({ id }) => id), {
+      if (profile) {
+        await saveCustomRegistrationFiles(
+          selectedOrganization.id,
+          profile.id,
+          input.customFieldValues ?? {},
+          input.customFieldFiles,
+        );
+      }
+    }
+    await notifyAfterCommit(async () => {
+      const admins = await prisma.user.findMany({
+        where: { organizationId: selectedOrganization.id, role: Role.ORG_ADMIN, status: AccountStatus.APPROVED, isActive: true },
+        select: { id: true },
+      });
+      await notifyUsers(selectedOrganization.id, admins.map(({ id }) => id), {
         type: NotificationType.ACCOUNT_PENDING,
-        title: 'Student registration payment pending',
-        body: `A Student submitted payment details for ${course.title}. Verify payment to activate the account.`,
-        link: '/org-admin/payments',
-        dedupeKey: `student-registration-payment:${user.id}`,
+        title: 'Student registration awaiting approval',
+        body: `A Student submitted a registration for ${course.title}. Review the pending student registration.`,
+        link: '/org-admin/approvals',
+        dedupeKey: `student-registration:${registration.user.id}`,
       });
     }, 'student registration');
-    return { user, registrationAccessToken };
+    return {
+      ...registration,
+      registrationAccessToken,
+      course: { id: course.id, code: course.code, title: course.title },
+      organization: { name: selectedOrganization.name, code: selectedOrganization.code },
+    };
   } catch (error) {
+    await removeStudentRegistrationDocuments(registrationDocuments);
     await removeRegistrationReceipt(receipt?.storageKey);
     if (error instanceof Error && 'code' in error && error.code === 'P2002') {
-      throw new HttpError(409, 'Email or Student ID is already registered in this organization');
+      throw new HttpError(409, 'Email, Student ID, or college register number is already registered in this organization');
     }
     throw error;
   }
 }
 
+export async function registerStudent(input: StudentRegistrationDetails) {
+  return createStudentRegistration(input);
+}
+
+export async function registerStudentByOrgAdmin(
+  organizationId: string,
+  actorId: string,
+  input: AdminStudentRegistrationDetails,
+) {
+  const temporaryPassword = randomBytes(24).toString('base64url');
+  const registration = await createStudentRegistration(
+    { ...input, password: temporaryPassword },
+    { organizationId, actorId },
+  );
+  return { ...registration, temporaryPassword };
+}
+
 export async function registerTutor(input: {
-  organizationCode: string;
-  tutorId: string;
+  organizationCode?: string;
+  tutorId?: string;
 } & RegistrationDetails & { receipt?: Express.Multer.File; resume?: Express.Multer.File }) {
   return registerPendingAccount(input);
 }
 
 async function registerPendingAccount(
-  input: RegistrationDetails & { tutorId: string; receipt?: Express.Multer.File; resume?: Express.Multer.File },
+  input: RegistrationDetails & { organizationCode?: string; tutorId?: string; receipt?: Express.Multer.File; resume?: Express.Multer.File },
 ) {
-  const organization = await prisma.organization.findFirst({
-    where: { code: input.organizationCode, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
+  const organizationByCode = input.organizationCode
+    ? await prisma.organization.findFirst({
+      where: { code: input.organizationCode, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
+    })
+    : null;
+  if (input.organizationCode && !organizationByCode) throw new HttpError(404, 'Active organization not found');
+  const selectedCourse = await prisma.course.findFirst({
+    where: {
+      id: input.interestedCourseId,
+      status: CourseStatus.PUBLISHED,
+      ...(organizationByCode
+        ? { organizationId: organizationByCode.id }
+        : { organization: { is: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } } } }),
+    },
+    select: {
+      id: true,
+      title: true,
+      category: true,
+      learnerCategory: true,
+      eligibleLearnerCategories: true,
+      registrationMonthlyFee: true,
+      organizationId: true,
+      organization: { select: { id: true, name: true, code: true, currency: true } },
+    },
   });
-  if (!organization) throw new HttpError(404, 'Active organization not found');
-  const selectedCourse = await getSelectedCourse(organization.id, input.interestedCourseId);
-  const registrationFee = selectedCourse.registrationMonthlyFee;
-  if (!registrationFee) throw new HttpError(409, 'This course does not have a registration fee configured');
+  if (!selectedCourse) throw new HttpError(400, 'Choose a published course available for tutor registration');
+  if (!selectedCourse.eligibleLearnerCategories.includes(input.learnerCategory)) {
+    throw new HttpError(400, 'Choose a course that matches your learner category');
+  }
+  const organization = organizationByCode ?? selectedCourse.organization;
+  const registrationFee = selectedCourse.registrationMonthlyFee ?? new Prisma.Decimal(0);
+  if (!selectedCourse.registrationMonthlyFee && env.NODE_ENV === 'production') {
+    throw new HttpError(409, 'This course does not have a registration fee configured');
+  }
   const courseLabel = `${selectedCourse.category} — ${selectedCourse.title}`;
+  const tutorId = input.tutorId?.trim() || `TUT-${randomBytes(8).toString('hex').toUpperCase()}`;
   const passwordHash = await bcrypt.hash(input.password, 12);
   const receipt = await saveRegistrationReceipt(input.receipt);
   let resume: Awaited<ReturnType<typeof saveResume>> = null;
@@ -347,11 +636,11 @@ async function registerPendingAccount(
           phone: `+91${input.phone}`,
           passwordHash,
           role: Role.TUTOR,
-          status: AccountStatus.PENDING_PAYMENT,
+          status: AccountStatus.PENDING,
           tutorProfile: {
             create: {
               organizationId: organization.id,
-              tutorId: requireTutorId(input.tutorId),
+              tutorId,
               resumeStorageKey: resume?.storageKey,
               resumeOriginalName: resume?.originalName,
               ...registrationProfileFields(input, courseLabel),
@@ -397,10 +686,10 @@ async function registerPendingAccount(
       });
       await notifyUsers(organization.id, approvers.map(({ id }) => id), {
         type: NotificationType.ACCOUNT_PENDING,
-        title: 'Tutor registration payment pending verification',
-        body: `${user.name} submitted payment details for ${selectedCourse.title}. Verify payment before manually approving the Tutor registration.`,
-        link: '/org-admin/payments',
-        dedupeKey: `tutor-registration-payment:${user.id}`,
+        title: 'Tutor registration awaiting approval',
+        body: `${user.name} submitted a registration for ${selectedCourse.title}. Review the pending Tutor registration.`,
+        link: '/org-admin/approvals',
+        dedupeKey: `tutor-registration:${user.id}`,
       });
     }, 'Tutor registration');
     return user;
@@ -455,11 +744,6 @@ export async function getStudentRegistrationStatus(token: string) {
     paidAt: payment.paidAt,
     refundedAt: payment.refundedAt,
   };
-}
-
-function requireTutorId(tutorId: string | undefined): string {
-  if (!tutorId || !/^TUT-[A-Z0-9-]+$/i.test(tutorId)) throw new HttpError(400, 'Use a Tutor ID starting with TUT-');
-  return tutorId;
 }
 
 export function loginStudent(input: { organizationCode: string; studentId: string; password: string }, meta: RequestMeta) {

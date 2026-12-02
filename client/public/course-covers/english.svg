@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">English Language</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <circle cx="91" cy="88" r="112" fill="#9B1D80" opacity=".78"/>
+  <path d="M0 316c147-73 254 26 387-10s215-39 333 11v88H0Z" fill="#8DC63F" opacity=".8"/>
+  <path d="M146 118c77-26 143-20 214 8v196c-71-28-137-34-214-8zm428 0c-77-26-143-20-214 8v196c71-28 137-34 214-8z" fill="#fff"/>
+  <path d="M360 126v196m-173-152c44-9 85-6 125 7m-125 33c44-9 85-6 125 7m172-47c-44-9-85-6-125 7m125 33c-44-9-85-6-125 7" fill="none" stroke="#9B1D80" stroke-linecap="round" stroke-width="9"/>
+</svg>

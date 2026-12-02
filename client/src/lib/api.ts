@@ -1,6 +1,20 @@
 export const apiUrl = import.meta.env.VITE_API_URL ?? '/api';
+export const SESSION_EXPIRED_EVENT = 'jll:session-expired';
 
 let refreshRequest: Promise<boolean> | null = null;
+let accessTokenExpiresAt: number | null = null;
+
+function rememberAccessTokenExpiry(body: unknown): void {
+  if (!body || typeof body !== 'object' || !('data' in body)) return;
+  const data = body.data;
+  if (!data || typeof data !== 'object' || !('accessTokenExpiresAt' in data)) return;
+  const expiresAt = data.accessTokenExpiresAt;
+  if (typeof expiresAt === 'number' && Number.isFinite(expiresAt)) accessTokenExpiresAt = expiresAt;
+}
+
+export function expireSession(): void {
+  window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+}
 
 async function refreshSessionOnce(): Promise<boolean> {
   if (refreshRequest) return refreshRequest;
@@ -8,7 +22,10 @@ async function refreshSessionOnce(): Promise<boolean> {
   refreshRequest = (async () => {
     try {
       const response = await fetch(`${apiUrl}/auth/refresh`, { method: 'POST', credentials: 'include' });
-      return response.ok;
+      if (!response.ok) return false;
+      const body: unknown = await response.json().catch(() => null);
+      rememberAccessTokenExpiry(body);
+      return true;
     } catch {
       return false;
     } finally {
@@ -19,18 +36,34 @@ async function refreshSessionOnce(): Promise<boolean> {
   return refreshRequest;
 }
 
-async function logoutDueToSessionFailure(): Promise<void> {
-  try {
-    await fetch(`${apiUrl}/auth/logout`, { method: 'POST', credentials: 'include' });
-  } catch {
-    // Ignore a logout failure; the session is already invalid.
-  }
+export async function ensureFreshAccessToken(): Promise<boolean> {
+  if (accessTokenExpiresAt === null || accessTokenExpiresAt - Date.now() >= 120_000) return true;
+  const refreshed = await refreshSessionOnce();
+  if (!refreshed) expireSession();
+  return refreshed;
+}
+
+export async function refreshAfterUnauthorized(): Promise<boolean> {
+  const refreshed = await refreshSessionOnce();
+  if (!refreshed) expireSession();
+  return refreshed;
 }
 
 export class ApiError extends Error {
   constructor(message: string, public readonly status: number) {
     super(message);
   }
+}
+
+function mayRefresh(path: string, response: Response): boolean {
+  return response.status === 401 &&
+    path !== '/auth/refresh' &&
+    path !== '/auth/logout' &&
+    path !== '/auth/students/login' &&
+    path !== '/auth/tutor/login' &&
+    path !== '/auth/tutors/login' &&
+    path !== '/auth/org-admin/login' &&
+    path !== '/auth/super-admin/login';
 }
 
 async function errorMessage(response: Response): Promise<string> {
@@ -48,31 +81,28 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers,
   };
   let response = await fetch(`${apiUrl}${path}`, options);
-  const mayRefresh = response.status === 401 && path !== '/auth/refresh' && path !== '/auth/logout' && path !== '/auth/students/login' && path !== '/auth/tutor/login' && path !== '/auth/tutors/login' && path !== '/auth/org-admin/login' && path !== '/auth/super-admin/login';
-  if (mayRefresh) {
-    const refreshed = await refreshSessionOnce();
+  if (mayRefresh(path, response)) {
+    const refreshed = await refreshAfterUnauthorized();
     if (refreshed) {
       response = await fetch(`${apiUrl}${path}`, options);
-    } else {
-      await logoutDueToSessionFailure();
+      if (response.status === 401) expireSession();
     }
   }
   if (response.status === 204) return undefined as T;
   if (!response.ok) throw new ApiError(await errorMessage(response), response.status);
   const body = (await response.json().catch(() => null)) as { data?: T } | null;
+  rememberAccessTokenExpiry(body);
   return body?.data as T;
 }
 
 export async function apiBlob(path: string, init: RequestInit = {}): Promise<Blob> {
   const request = () => fetch(`${apiUrl}${path}`, { ...init, credentials: 'include' });
   let response = await request();
-  const mayRefresh = response.status === 401 && path !== '/auth/refresh' && path !== '/auth/logout' && path !== '/auth/students/login' && path !== '/auth/tutor/login' && path !== '/auth/tutors/login' && path !== '/auth/org-admin/login' && path !== '/auth/super-admin/login';
-  if (mayRefresh) {
-    const refreshed = await refreshSessionOnce();
+  if (mayRefresh(path, response)) {
+    const refreshed = await refreshAfterUnauthorized();
     if (refreshed) {
       response = await request();
-    } else {
-      await logoutDueToSessionFailure();
+      if (response.status === 401) expireSession();
     }
   }
   if (!response.ok) {

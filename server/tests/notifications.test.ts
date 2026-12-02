@@ -5,6 +5,8 @@ import {
   AccountStatus,
   CourseStatus,
   EnrollmentStatus,
+  NotificationAudience,
+  NotificationCampaignStatus,
   NotificationType,
   OrganizationStatus,
   PrismaClient,
@@ -18,11 +20,13 @@ import {
   subscribeToNotifications,
   updateNotificationPreferences,
 } from '../src/modules/notifications/notifications.service.js';
+import { publishScheduledCampaigns } from '../src/modules/notifications/campaigns.service.js';
 
 const prisma = new PrismaClient();
 const password = 'NotificationTest!123';
 const prefix = `notifications-${Date.now()}`;
 const organizationIds: string[] = [];
+const userIds: string[] = [];
 
 async function makeOrganization(suffix: string) {
   const organization = await prisma.organization.create({
@@ -43,8 +47,8 @@ async function makeOrganization(suffix: string) {
   return organization;
 }
 
-async function makeUser(organizationId: string, role: Role, suffix: string) {
-  return prisma.user.create({
+async function makeUser(organizationId: string | null, role: Role, suffix: string) {
+  const user = await prisma.user.create({
     data: {
       organizationId,
       email: `${prefix}-${suffix}@example.test`,
@@ -54,6 +58,8 @@ async function makeUser(organizationId: string, role: Role, suffix: string) {
       status: AccountStatus.APPROVED,
     },
   });
+  userIds.push(user.id);
+  return user;
 }
 
 async function login(organizationCode: string, email: string) {
@@ -67,10 +73,31 @@ async function login(organizationCode: string, email: string) {
   return (Array.isArray(cookies) ? cookies : cookies ? [cookies] : []).map((cookie) => cookie.split(';')[0]).join('; ');
 }
 
+async function loginSuperAdmin(email: string) {
+  const response = await request(app).post('/api/auth/super-admin/login').send({ email, password });
+  expect(response.status).toBe(200);
+  const cookies = response.headers['set-cookie'];
+  return (Array.isArray(cookies) ? cookies : cookies ? [cookies] : []).map((cookie) => cookie.split(';')[0]).join('; ');
+}
+
+async function loginOrgAdmin(organizationCode: string, email: string) {
+  const response = await request(app).post('/api/auth/org-admin/login').send({
+    organizationCode,
+    email,
+    password,
+  });
+  expect(response.status).toBe(200);
+  const cookies = response.headers['set-cookie'];
+  return (Array.isArray(cookies) ? cookies : cookies ? [cookies] : []).map((cookie) => cookie.split(';')[0]).join('; ');
+}
+
 beforeAll(async () => prisma.$connect());
 
 afterAll(async () => {
   const ids = [...new Set(organizationIds)];
+  if (userIds.length) {
+    await prisma.notificationCampaign.deleteMany({ where: { createdById: { in: userIds } } });
+  }
   if (ids.length) {
     await prisma.notification.deleteMany({ where: { organizationId: { in: ids } } });
     await prisma.notificationPreference.deleteMany({ where: { organizationId: { in: ids } } });
@@ -225,5 +252,62 @@ describe('in-app notifications', () => {
     expect(grouped).toHaveLength(1);
     expect(grouped[0].groupCount).toBe(5);
     expect(grouped[0].title).toBe('5 new items in Python');
+  });
+
+  it('allows global Super Admin notifications and publishes targeted or scheduled campaigns', async () => {
+    const first = await makeOrganization('global-campaign-first');
+    const second = await makeOrganization('global-campaign-second');
+    const firstStudent = await makeUser(first.id, Role.STUDENT, 'global-student-first');
+    const secondTutor = await makeUser(second.id, Role.TUTOR, 'global-tutor-second');
+    const firstAdmin = await makeUser(first.id, Role.ORG_ADMIN, 'global-org-admin');
+    const superAdmin = await makeUser(null, Role.SUPER_ADMIN, 'global-super-admin');
+    const cookie = await loginSuperAdmin(superAdmin.email);
+
+    expect((await request(app).get('/api/notifications').set('Cookie', cookie)).status).toBe(200);
+    expect((await request(app).get('/api/notifications/preferences').set('Cookie', cookie)).status).toBe(200);
+
+    const published = await request(app).post('/api/notifications/campaigns').set('Cookie', cookie).send({
+      title: 'Global learning update',
+      body: 'A new platform update is available.',
+      type: NotificationType.SYSTEM,
+      audience: NotificationAudience.ALL,
+      organizationId: null,
+      status: NotificationCampaignStatus.PUBLISHED,
+    });
+    expect(published.status).toBe(201);
+    expect(published.body.data.campaign.status).toBe(NotificationCampaignStatus.PUBLISHED);
+    expect(await prisma.notification.count({ where: { organizationId: first.id, userId: firstStudent.id, title: 'Global learning update' } })).toBe(1);
+    expect(await prisma.notification.count({ where: { organizationId: second.id, userId: secondTutor.id, title: 'Global learning update' } })).toBe(1);
+    expect(await prisma.notification.count({ where: { organizationId: first.id, userId: firstAdmin.id, title: 'Global learning update' } })).toBe(0);
+
+    const scheduledAt = new Date(Date.now() + 60_000).toISOString();
+    const scheduled = await request(app).post('/api/notifications/campaigns').set('Cookie', cookie).send({
+      title: 'Scheduled class reminder',
+      body: 'Please check your upcoming class schedule.',
+      type: NotificationType.SYSTEM,
+      audience: NotificationAudience.STUDENTS,
+      organizationId: first.id,
+      status: NotificationCampaignStatus.SCHEDULED,
+      scheduledAt,
+    });
+    expect(scheduled.status).toBe(201);
+    await publishScheduledCampaigns(new Date(new Date(scheduledAt).getTime() + 1));
+    const scheduledCampaign = await prisma.notificationCampaign.findUniqueOrThrow({
+      where: { id: scheduled.body.data.campaign.id },
+    });
+    expect(scheduledCampaign.status).toBe(NotificationCampaignStatus.PUBLISHED);
+    expect(await prisma.notification.count({ where: { organizationId: first.id, userId: firstStudent.id, title: 'Scheduled class reminder' } })).toBe(1);
+
+    const orgAdminCookie = await loginOrgAdmin(first.code!, firstAdmin.email);
+    const orgAdminCampaign = await request(app).post('/api/notifications/campaigns').set('Cookie', orgAdminCookie).send({
+      title: 'Tenant scoped notice',
+      body: 'This campaign must remain in the current tenant.',
+      type: NotificationType.SYSTEM,
+      audience: NotificationAudience.ALL,
+      organizationId: null,
+      status: NotificationCampaignStatus.DRAFT,
+    });
+    expect(orgAdminCampaign.status).toBe(201);
+    expect(orgAdminCampaign.body.data.campaign.organizationId).toBe(first.id);
   });
 });

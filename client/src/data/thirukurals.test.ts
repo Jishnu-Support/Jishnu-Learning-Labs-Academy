@@ -20,4 +20,11 @@ describe('daily Thirukural', () => {
       expect(secondLine.split(/\s+/)).toHaveLength(3);
     }
   });
+
+  it('preserves the two authored poetic lines instead of merging them', () => {
+    expect(getThirukuralLines(thirukurals[0].kural)).toEqual([
+      'அகர முதல எழுத்தெல்லாம் ஆதி',
+      'பகவன் முதற்றே உலகு.',
+    ]);
+  });
 });

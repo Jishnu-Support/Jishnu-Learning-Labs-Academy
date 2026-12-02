@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcrypt';
 import WebSocket from 'ws';
+import { createCanvas } from '@napi-rs/canvas';
 import {
   AccountStatus, AssessmentAttemptStatus, AssessmentStatus, MediaSource, MediaStatus, MediaType,
   MediaVisibility, OrganizationStatus, PrismaClient, ResultReleaseMode, Role, StudentStatus,
@@ -60,6 +61,7 @@ async function makeUser(
           create: {
             organizationId,
             studentId: options.identifier ?? `${prefix}-${suffix}`,
+            learnerCategory: 'PROFESSIONAL',
             status: status as StudentStatus,
           },
         },
@@ -147,13 +149,14 @@ afterAll(async () => {
     });
     const storedLibraryFiles = await prisma.libraryItem.findMany({
       where: { organizationId: { in: organizationIds }, storageKey: { not: null } },
-      select: { storageKey: true },
+      select: { storageKey: true, coverStorageKey: true },
     });
     for (const note of storedNotes) {
       if (note.storageKey) await localDiskStorage.remove(note.storageKey);
     }
     for (const item of storedLibraryFiles) {
       if (item.storageKey) await localDiskStorage.remove(item.storageKey);
+      if (item.coverStorageKey) await localDiskStorage.remove(item.coverStorageKey);
     }
     await prisma.noteView.deleteMany({ where: { organizationId: { in: organizationIds } } });
     await prisma.note.deleteMany({ where: { organizationId: { in: organizationIds } } });
@@ -552,7 +555,9 @@ describe('PF-2 student portal APIs', () => {
     const otherOrganization = await makeOrganization('portal-session-other');
     const admin = await makeUser(organization.id, Role.ORG_ADMIN, 'portal-session-admin');
     const tutor = await makeUser(organization.id, Role.TUTOR, 'portal-session-tutor');
+    const otherTutor = await makeUser(organization.id, Role.TUTOR, 'portal-session-other-tutor');
     const student = await makeUser(organization.id, Role.STUDENT, 'portal-session-student', { identifier: 'PORTAL-STU-1' });
+    const otherCourseStudent = await makeUser(organization.id, Role.STUDENT, 'portal-session-other-course-student', { identifier: 'PORTAL-STU-3' });
     await makeUser(otherOrganization.id, Role.STUDENT, 'portal-session-other-student', { identifier: 'PORTAL-STU-2' });
     const course = await prisma.course.create({
       data: {
@@ -569,6 +574,7 @@ describe('PF-2 student portal APIs', () => {
     });
 
     await prisma.courseInstructor.create({ data: { organizationId: organization.id, courseId: course.id, instructorId: tutor.id } });
+    await prisma.courseInstructor.create({ data: { organizationId: organization.id, courseId: course.id, instructorId: otherTutor.id } });
     await prisma.enrollment.create({
       data: {
         organizationId: organization.id,
@@ -578,19 +584,103 @@ describe('PF-2 student portal APIs', () => {
         status: 'ACTIVE',
       },
     });
+    await prisma.enrollment.create({
+      data: {
+        organizationId: organization.id,
+        courseId: course.id,
+        studentId: otherCourseStudent.id,
+        selectedTutorId: otherTutor.id,
+        status: 'ACTIVE',
+      },
+    });
     const tutorCookie = cookieHeader(await login('tutor', organization.code!, tutor.email));
     const studentCookie = cookieHeader(await login('students', organization.code!, 'PORTAL-STU-1'));
+    const otherCourseStudentCookie = cookieHeader(await login('students', organization.code!, 'PORTAL-STU-3'));
     const otherStudentCookie = cookieHeader(await login('students', otherOrganization.code!, 'PORTAL-STU-2'));
+    const firstSessionStart = new Date(Date.now() + 5 * 60_000);
     const scheduled = await request(app).post('/api/portal/manage/sessions').set('Cookie', tutorCookie).send({
       courseId: course.id,
       title: 'Enrolled student session',
       description: 'PF-2 session integration test',
-      startsAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+      startsAt: firstSessionStart.toISOString(),
       durationMinutes: 30,
+      freePreview: true,
+      meetingUrl: 'https://meet.google.com/abc-defg-hij',
     });
     expect(scheduled.status).toBe(201);
     const sessionId = scheduled.body.data.session.id as string;
+    const savedSession = await prisma.expertSession.findUniqueOrThrow({ where: { id: sessionId } });
+    expect(savedSession).toMatchObject({
+      organizationId: organization.id,
+      hostId: tutor.id,
+      courseId: course.id,
+    });
+    expect(savedSession.startsAt.getTime()).toBe(firstSessionStart.getTime());
+    const secondTutorSession = await request(app).post('/api/portal/manage/sessions').set('Cookie', tutorCookie).send({
+      courseId: course.id,
+      title: 'Second tutor session',
+      description: 'A second session for the same assigned course.',
+      startsAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+      durationMinutes: 30,
+    });
+    const thirdTutorSession = await request(app).post('/api/portal/manage/sessions').set('Cookie', tutorCookie).send({
+      courseId: course.id,
+      title: 'Third tutor session',
+      description: 'A third session for the same assigned course.',
+      startsAt: new Date(Date.now() + 90 * 60_000).toISOString(),
+      durationMinutes: 30,
+    });
+    expect(secondTutorSession.status).toBe(201);
+    expect(thirdTutorSession.status).toBe(201);
+    const adminScheduled = await request(app).post('/api/portal/manage/sessions').set('Cookie', cookieHeader(await login('org-admin', organization.code!, admin.email))).send({
+      courseId: course.id,
+      title: 'Org Admin course session',
+      description: 'Visible to active course enrollments.',
+      startsAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      durationMinutes: 30,
+    });
+    expect(adminScheduled.status).toBe(201);
+    const studentSessions = await request(app).get(`/api/portal/student/sessions?tab=UPCOMING&courseId=${course.id}`).set('Cookie', studentCookie);
+    expect(studentSessions.body.data.sessions.map((session: { title: string }) => session.title)).toEqual(expect.arrayContaining([
+      'Enrolled student session',
+      'Second tutor session',
+      'Third tutor session',
+      'Org Admin course session',
+    ]));
+    expect(studentSessions.body.data.sessions.find((session: { id: string }) => session.id === sessionId).meetingUrl)
+      .toBe('https://meet.google.com/abc-defg-hij');
+    expect(studentSessions.body.data.sessions.find((session: { id: string }) => session.id === sessionId))
+      .toMatchObject({ locked: false, joinAvailable: true, freePreview: true });
+    expect(studentSessions.body.data.sessions.find((session: { id: string }) => session.id === secondTutorSession.body.data.session.id))
+      .toMatchObject({ locked: true, joinAvailable: false });
+    expect(studentSessions.body.data.sessions.find((session: { id: string }) => session.id === adminScheduled.body.data.session.id).joinAvailable).toBe(false);
+    const lockedJoin = await request(app).post(`/api/portal/student/sessions/${secondTutorSession.body.data.session.id}/join`).set('Cookie', studentCookie);
+    expect(lockedJoin.status).toBe(402);
+    const forbiddenCreation = await request(app).post('/api/portal/manage/sessions').set('Cookie', studentCookie).send({
+      courseId: course.id,
+      title: 'Unauthorized session',
+      startsAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
+      durationMinutes: 30,
+    });
+    expect(forbiddenCreation.status).toBe(403);
+    expect(forbiddenCreation.body.error.message).toBe('You do not have permission to perform this action');
+
+    await prisma.expertSession.update({
+      where: { id: sessionId },
+      data: { startsAt: new Date(Date.now() - 5 * 60_000) },
+    });
+    const liveSessions = await request(app).get(`/api/portal/student/sessions?tab=LIVE&courseId=${course.id}`).set('Cookie', studentCookie);
+    expect(liveSessions.body.data.sessions.map((session: { id: string }) => session.id)).toContain(sessionId);
+    await prisma.expertSession.update({
+      where: { id: secondTutorSession.body.data.session.id },
+      data: { startsAt: new Date(Date.now() - 40 * 60_000) },
+    });
+    const pastSessions = await request(app).get(`/api/portal/student/sessions?tab=PAST&courseId=${course.id}`).set('Cookie', studentCookie);
+    expect(pastSessions.body.data.sessions.map((session: { id: string }) => session.id)).toContain(secondTutorSession.body.data.session.id);
     expect((await request(app).get('/api/portal/student/sessions').set('Cookie', otherStudentCookie)).body.data.sessions).toHaveLength(0);
+    const assignedToOtherTutor = await request(app).get(`/api/portal/student/sessions?courseId=${course.id}`).set('Cookie', otherCourseStudentCookie);
+    expect(assignedToOtherTutor.body.data.sessions.map((session: { id: string }) => session.id)).not.toContain(sessionId);
+    expect((await request(app).post(`/api/portal/student/sessions/${sessionId}/join`).set('Cookie', otherCourseStudentCookie)).status).toBe(404);
     expect((await request(app).post(`/api/portal/student/sessions/${sessionId}/join`).set('Cookie', otherStudentCookie)).status).toBe(404);
     expect((await request(app).post(`/api/portal/student/sessions/${sessionId}/join`)).status).toBe(401);
 
@@ -606,7 +696,7 @@ describe('PF-2 student portal APIs', () => {
     });
     const summary = await request(app).get('/api/portal/student/attendance').set('Cookie', studentCookie);
     expect(summary.status).toBe(200);
-    expect(summary.body.data.courses[0]).toMatchObject({ total: 1, present: 0, percentage: 0 });
+    expect(summary.body.data.courses[0]).toMatchObject({ total: 2, present: 0, percentage: 0 });
     expect(summary.body.data.sessions[0].status).toBe('ABSENT');
   });
 
@@ -646,16 +736,27 @@ describe('PF-2 student portal APIs', () => {
     expect(created.status).toBe(201);
     const itemId = created.body.data.item.id as string;
     expect((await request(app).patch(`/api/portal/manage/library/${itemId}`).set('Cookie', tutorCookie).send({ published: true })).status).toBe(200);
-    const studentList = await request(app).get('/api/portal/student/library?search=science').set('Cookie', studentCookie);
+    const studentList = await request(app).get('/api/portal/student/library?search=Sample%20science%20book').set('Cookie', studentCookie);
     expect(studentList.status).toBe(200);
-    expect(studentList.body.data.items).toHaveLength(1);
+    expect(studentList.body.data.items).toHaveLength(0);
+    const publishedNote = await request(app).post('/api/portal/manage/library').set('Cookie', tutorCookie).send({
+      courseId: course.id,
+      kind: 'NOTE',
+      category: 'Science',
+      title: 'Published but hidden study note',
+      description: 'Only published reference books are visible to students.',
+      contentText: 'This note must stay outside the student Reference Books view.',
+    });
+    expect(publishedNote.status).toBe(201);
+    const noteId = publishedNote.body.data.item.id as string;
+    await request(app).patch(`/api/portal/manage/library/${noteId}`).set('Cookie', tutorCookie).send({ published: true }).expect(200);
+    expect((await request(app).get('/api/portal/student/library?search=hidden%20study%20note').set('Cookie', studentCookie))
+      .body.data.items).toHaveLength(0);
+    expect((await request(app).get(`/api/portal/student/library/${noteId}`).set('Cookie', studentCookie)).status).toBe(404);
     expect((await request(app).get(`/api/portal/student/library/${itemId}`).set('Cookie', otherStudentCookie)).status).toBe(404);
-    expect((await request(app).put(`/api/portal/student/library/${itemId}/saved`).set('Cookie', studentCookie)).status).toBe(200);
-    const saved = await request(app).get('/api/portal/student/library?saved=true').set('Cookie', studentCookie);
-    expect(saved.body.data.items[0].saved).toBe(true);
 
     const uploaded = await request(app).post('/api/portal/manage/library').set('Cookie', tutorCookie)
-      .field('kind', 'DOCUMENT')
+      .field('kind', 'BOOK')
       .field('category', 'Science')
       .field('title', 'Science PDF sample')
       .field('description', 'A protected sample document.')
@@ -667,12 +768,41 @@ describe('PF-2 student portal APIs', () => {
     expect(uploaded.status).toBe(201);
     const pdfItemId = uploaded.body.data.item.id as string;
     expect((await request(app).patch(`/api/portal/manage/library/${pdfItemId}`).set('Cookie', tutorCookie).send({ published: true })).status).toBe(200);
+    const bookList = await request(app).get('/api/portal/student/library?search=Science%20PDF%20sample').set('Cookie', studentCookie);
+    expect(bookList.body.data.items).toEqual([expect.objectContaining({ id: pdfItemId, kind: 'BOOK' })]);
+    expect((await request(app).put(`/api/portal/student/library/${pdfItemId}/saved`).set('Cookie', studentCookie)).status).toBe(200);
+    const saved = await request(app).get('/api/portal/student/library?saved=true').set('Cookie', studentCookie);
+    expect(saved.body.data.items[0]).toMatchObject({ id: pdfItemId, saved: true });
     const pdfContent = await request(app).get(`/api/portal/student/library/${pdfItemId}/content`).set('Cookie', studentCookie);
     expect(pdfContent.status).toBe(200);
     expect(pdfContent.headers['content-type']).toContain('application/pdf');
     expect(pdfContent.headers['content-disposition']).toContain('inline');
     expect(pdfContent.body.subarray(0, 5).toString('ascii')).toBe('%PDF-');
     expect((await request(app).get(`/api/portal/student/library/${pdfItemId}/content`).set('Cookie', otherStudentCookie)).status).toBe(404);
+
+    const cover = createCanvas(1, 1).toBuffer('image/png');
+    const book = await request(app).post('/api/portal/manage/library').set('Cookie', tutorCookie)
+      .field('kind', 'BOOK')
+      .field('category', 'Science')
+      .field('title', 'Published reference book')
+      .field('description', 'A book with a privately served cover.')
+      .field('courseId', course.id)
+      .attach('file', createSamplePdf('Published reference book', [['Protected book content.']]), {
+        filename: 'reference-book.pdf',
+        contentType: 'application/pdf',
+      })
+      .attach('cover', cover, { filename: 'reference-book.png', contentType: 'image/png' });
+    expect(book.status).toBe(201);
+    const bookId = book.body.data.item.id as string;
+    await request(app).patch(`/api/portal/manage/library/${bookId}`).set('Cookie', tutorCookie).send({ published: true }).expect(200);
+    const referenceBooks = await request(app).get('/api/portal/student/library?kind=BOOK&search=Published%20reference%20book').set('Cookie', studentCookie);
+    expect(referenceBooks.status).toBe(200);
+    expect(referenceBooks.body.data.items).toEqual([expect.objectContaining({ id: bookId, kind: 'BOOK', hasCover: true })]);
+    const coverResponse = await request(app).get(`/api/portal/student/library/${bookId}/cover`).set('Cookie', studentCookie);
+    expect(coverResponse.status).toBe(200);
+    expect(coverResponse.headers['content-type']).toContain('image/png');
+    expect(coverResponse.body.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    expect((await request(app).get(`/api/portal/student/library/${bookId}/cover`).set('Cookie', otherStudentCookie)).status).toBe(404);
 
     await prisma.certificate.create({
       data: {
@@ -688,6 +818,91 @@ describe('PF-2 student portal APIs', () => {
     expect(certificates.body.data.certificates).toHaveLength(1);
     expect((await request(app).get(`/api/public/certificates/${prefix}-VERIFY-1`)).status).toBe(200);
     expect((await request(app).get('/api/portal/student/certificates').set('Cookie', otherStudentCookie)).body.data.certificates).toHaveLength(0);
+  });
+
+  it('restricts school students to school courses, Library items, and matching Tutors', async () => {
+    const organization = await makeOrganization('learner-category');
+    const admin = await makeUser(organization.id, Role.ORG_ADMIN, 'learner-category-admin');
+    const student = await makeUser(organization.id, Role.STUDENT, 'learner-category-student', { identifier: 'CATEGORY-STU-1' });
+    const schoolTutor = await makeUser(organization.id, Role.TUTOR, 'learner-category-school-tutor');
+    const professionalTutor = await makeUser(organization.id, Role.TUTOR, 'learner-category-professional-tutor');
+    await prisma.studentProfile.update({ where: { userId: student.id }, data: { learnerCategory: 'SCHOOL' } });
+    await prisma.tutorProfile.update({ where: { userId: schoolTutor.id }, data: { learnerCategory: 'SCHOOL' } });
+    await prisma.tutorProfile.update({ where: { userId: professionalTutor.id }, data: { learnerCategory: 'PROFESSIONAL' } });
+    const courseData = {
+      organizationId: organization.id,
+      plannedHours: 10,
+      startDate: new Date('2026-01-01T00:00:00.000Z'),
+      endDate: new Date('2027-01-01T00:00:00.000Z'),
+      status: 'PUBLISHED' as const,
+      createdById: admin.id,
+    };
+    const [schoolCourse, professionalCourse] = await Promise.all([
+      prisma.course.create({
+        data: {
+          ...courseData, code: 'CATEGORY-SCHOOL', title: 'School Maths', category: 'Mathematics',
+          learnerCategory: 'SCHOOL', eligibleLearnerCategories: ['SCHOOL'],
+        },
+      }),
+      prisma.course.create({
+        data: {
+          ...courseData, code: 'CATEGORY-PRO', title: 'Professional Python', category: 'Programming',
+          learnerCategory: 'PROFESSIONAL', eligibleLearnerCategories: ['COLLEGE', 'PROFESSIONAL'],
+        },
+      }),
+    ]);
+    await prisma.courseInstructor.createMany({
+      data: [schoolTutor, professionalTutor].flatMap((tutor) => [
+        { organizationId: organization.id, courseId: schoolCourse.id, instructorId: tutor.id },
+        { organizationId: organization.id, courseId: professionalCourse.id, instructorId: tutor.id },
+      ]),
+    });
+    await prisma.enrollment.createMany({
+      data: [schoolCourse, professionalCourse].map((course) => ({
+        organizationId: organization.id,
+        courseId: course.id,
+        studentId: student.id,
+        status: 'ACTIVE',
+      })),
+    });
+    const studentCookie = cookieHeader(await login('students', organization.code!, 'CATEGORY-STU-1'));
+    const schoolTutorCookie = cookieHeader(await login('tutor', organization.code!, schoolTutor.email));
+    const browse = await request(app).get('/api/student/courses/browse').set('Cookie', studentCookie);
+    expect(browse.body.data.courses.map((course: { id: string }) => course.id)).toEqual([schoolCourse.id]);
+    const categoryBrowse = await request(app).get('/api/student/courses/browse?category=SCHOOL').set('Cookie', studentCookie);
+    expect(categoryBrowse.body.data.courses.map((course: { id: string }) => course.id)).toEqual([schoolCourse.id]);
+    expect((await request(app).get('/api/student/courses/browse?category=PROFESSIONAL').set('Cookie', studentCookie)).status).toBe(403);
+    const studentProfile = await request(app).get('/api/students/me').set('Cookie', studentCookie);
+    expect(studentProfile.body.data.profile.learnerCategory).toBe('SCHOOL');
+    const tutorProfile = await request(app).get('/api/tutors/me').set('Cookie', schoolTutorCookie);
+    expect(tutorProfile.status, JSON.stringify(tutorProfile.body)).toBe(200);
+    expect(tutorProfile.body.data.tutor.learnerCategory).toBe('SCHOOL');
+    const enrolled = await request(app).get('/api/student/courses/enrolled').set('Cookie', studentCookie);
+    expect(enrolled.body.data.enrollments.map((entry: { course: { id: string } }) => entry.course.id)).toEqual([schoolCourse.id]);
+    expect((await request(app).get(`/api/student/courses/${professionalCourse.id}`).set('Cookie', studentCookie)).status).toBe(404);
+
+    for (const [course, title] of [[schoolCourse, 'School library item'], [professionalCourse, 'Professional library item']] as const) {
+      const created = await request(app).post('/api/portal/manage/library').set('Cookie', schoolTutorCookie).send({
+        courseId: course.id,
+        kind: 'NOTE',
+        category: 'Study Materials',
+        title,
+        description: 'Category-filtered sample.',
+        contentText: 'Sample course content.',
+      });
+      expect(created.status).toBe(201);
+      await request(app).patch(`/api/portal/manage/library/${created.body.data.item.id}`).set('Cookie', schoolTutorCookie).send({ published: true });
+    }
+    const library = await request(app).get('/api/portal/student/library').set('Cookie', studentCookie);
+    expect(library.body.data.items).toHaveLength(0);
+
+    const availableTutors = await request(app).get(`/api/tutors/available?courseId=${schoolCourse.id}`).set('Cookie', studentCookie);
+    expect(availableTutors.body.data.tutors.map((tutor: { id: string }) => tutor.id)).toEqual([schoolTutor.id]);
+    expect((await request(app).get(`/api/tutors/available?courseId=${professionalCourse.id}`).set('Cookie', studentCookie)).status).toBe(403);
+    expect((await request(app).put('/api/tutors/preferred').set('Cookie', studentCookie).send({
+      courseId: schoolCourse.id,
+      tutorId: professionalTutor.id,
+    })).status).toBe(403);
   });
 
   it('issues one eligible course certificate, completes the enrollment, and locks course content', async () => {

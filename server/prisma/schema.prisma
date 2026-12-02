@@ -20,6 +20,71 @@ enum LearnerCategory {
   PROFESSIONAL
 }
 
+enum RegistrationFieldType {
+  SHORT_TEXT
+  LONG_TEXT
+  EMAIL
+  PHONE
+  NUMBER
+  DROPDOWN
+  RADIO
+  CHECKBOX
+  DATE
+  FILE_UPLOAD
+}
+
+enum CustomizationStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum CourseAdvertisementStatus {
+  DRAFT
+  PUBLISHED
+  EXPIRED
+  UNPUBLISHED
+}
+
+enum CourseAdvertisementOfferType {
+  SPECIAL_COURSE_OFFER
+  LIMITED_TIME_DISCOUNT
+  NEW_COURSE_LAUNCH
+  EARLY_BIRD_OFFER
+  PROMOTIONAL_ANNOUNCEMENT
+}
+
+enum CourseAdvertisementAudience {
+  ALL
+  SCHOOL
+  COLLEGE
+  PROFESSIONAL
+}
+
+enum StudentGender {
+  MALE
+  FEMALE
+}
+
+enum StudentProfessionalRole {
+  EMPLOYEE
+  ENTREPRENEUR
+  HOMEMAKER
+}
+
+enum StudentRegistrationDocumentType {
+  AADHAAR_CARD
+  SCHOOL_10TH_MARKSHEET
+  SCHOOL_COURSE_CERTIFICATE
+  SCHOOL_STUDENT_ID_CARD
+  COLLEGE_10TH_MARKSHEET
+  COLLEGE_12TH_MARKSHEET
+  COLLEGE_ID_CARD
+  PROFESSIONAL_10TH_CERTIFICATE
+  PROFESSIONAL_12TH_CERTIFICATE
+  PROFESSIONAL_DEGREE_CERTIFICATE
+}
+
 enum NotificationType {
   CONTENT_PUBLISHED
   SESSION_SCHEDULED
@@ -60,8 +125,16 @@ enum NotificationAudience {
 
 enum JobApplicationStatus {
   NEW
+  UNDER_REVIEW
   SHORTLISTED
   REJECTED
+  SELECTED
+}
+
+enum JobOpeningStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
 }
 
 enum AccountStatus {
@@ -121,11 +194,36 @@ enum AssessmentStatus {
   CLOSED
 }
 
+enum AssessmentKind {
+  MOCK_TEST
+  FINAL_REVIEW
+}
+
+enum AssessmentUnlockMode {
+  SUBMIT
+  PASS
+}
+
+enum FinalReviewUnlockMode {
+  ALL_MOCKS_COMPLETED
+  ALL_MOCKS_PASSED
+  MANUAL_APPROVAL
+}
+
+enum AssessmentProgressSource {
+  SUBMISSION
+  PASS
+  MANUAL_LOCK
+  RESTORE_SEQUENCE
+}
+
 enum QuestionType {
   MCQ_SINGLE
   MCQ_MULTIPLE
   TRUE_FALSE
   SHORT_ANSWER
+  SCENARIO
+  PRACTICAL_APPLICATION
   MATCH
   FILL_IN_BLANK
   FILL_BLANK
@@ -135,6 +233,11 @@ enum QuestionDifficulty {
   BEGINNER
   INTERMEDIATE
   ADVANCED
+}
+
+enum PracticeQuestionImportStatus {
+  DRAFT
+  PUBLISHED
 }
 
 enum ResultReleaseMode {
@@ -229,166 +332,182 @@ enum PaymentProviderKind {
 }
 
 model Organization {
-  id                       String                    @id @default(cuid())
-  name                     String
-  code                     String?                   @unique
-  headName                 String
-  contactNumber            String
-  email                    String                    @unique
-  address                  String
-  city                     String
-  state                    String
-  country                  String
-  registrationNumber       String?
-  website                  String?
-  status                   OrganizationStatus        @default(PENDING)
-  isPlatformOwner          Boolean                   @default(false)
-  rejectionReason          String?
-  pendingAdminPasswordHash String?
-  paymentsEnabled          Boolean                   @default(false)
-  ratingRequiresActivity   Boolean                   @default(true)
-  currency                 String                    @default("INR")
-  minimumMonthlyFee        Decimal?                  @db.Decimal(12, 2)
-  maximumMonthlyFee        Decimal?                  @db.Decimal(12, 2)
-  minimumQuarterlyFee      Decimal?                  @db.Decimal(12, 2)
-  maximumQuarterlyFee      Decimal?                  @db.Decimal(12, 2)
-  minimumYearlyFee         Decimal?                  @db.Decimal(12, 2)
-  maximumYearlyFee         Decimal?                  @db.Decimal(12, 2)
-  invoiceName              String?
-  invoiceAddress           String?
-  invoiceTaxId             String?
-  approvedById             String?
-  approvedAt               DateTime?
-  createdAt                DateTime                  @default(now())
-  updatedAt                DateTime                  @updatedAt
-  approvedBy               User?                     @relation("OrganizationApprover", fields: [approvedById], references: [id], onDelete: SetNull)
-  users                    User[]
-  studentProfiles          StudentProfile[]
-  tutorProfiles            TutorProfile[]
-  accountApprovals         AccountApproval[]
-  sessions                 Session[]
-  loginLogs                LoginLog[]
-  auditLogs                AuditLog[]
-  batches                  Batch[]
-  courses                  Course[]
-  courseInstructors        CourseInstructor[]
-  enrollments              Enrollment[]
-  courseTopics             CourseTopic[]
-  assessments              Assessment[]
-  assessmentQuestions      AssessmentQuestion[]
-  practiceQuestions        PracticeQuestion[]
-  practiceSets             PracticeSet[]
-  assessmentAttempts       AssessmentAttempt[]
-  assessmentAttemptAnswers AssessmentAttemptAnswer[]
-  assessmentAttemptEvents  AssessmentAttemptEvent[]
-  practiceSessions         PracticeSession[]
-  practiceSessionAnswers   PracticeSessionAnswer[]
-  notes                    Note[]
-  noteViews                NoteView[]
-  mediaItems               MediaItem[]
-  mediaJobs                MediaJob[]
-  watchProgress            WatchProgress[]
-  expertSessions           ExpertSession[]
-  batchStudents            BatchStudent[]
-  batchInstructors         BatchInstructor[]
-  notifications            Notification[]
-  notificationCampaigns    NotificationCampaign[]
-  notificationPreferences  NotificationPreference[]
-  attendanceRecords        AttendanceRecord[]
-  libraryItems             LibraryItem[]
-  savedLibraryItems        SavedLibraryItem[]
-  savedNotes               SavedNote[]
-  tutorReviews             TutorReview[]
-  certificates             Certificate[]
-  gameRatings              GameRating[]
-  learningGames            LearningGame[]
-  learningGameProgress     LearningGameProgress[]
-  tutorGames               TutorGame[]
-  tutorCoursePlans         TutorCoursePlan[]
-  subscriptions            Subscription[]
-  payments                 Payment[]
-  registrationPayments     RegistrationPayment[]
-  paymentPlanPriceHistory  TutorCoursePlanHistory[]
-  jobOpenings              JobOpening[]
-  jobApplications          JobApplication[]
+  id                           String                          @id @default(cuid())
+  name                         String
+  code                         String?                         @unique
+  headName                     String
+  contactNumber                String
+  email                        String                          @unique
+  address                      String
+  city                         String
+  state                        String
+  country                      String
+  registrationNumber           String?
+  website                      String?
+  status                       OrganizationStatus              @default(PENDING)
+  isPlatformOwner              Boolean                         @default(false)
+  rejectionReason              String?
+  pendingAdminPasswordHash     String?
+  paymentsEnabled              Boolean                         @default(false)
+  ratingRequiresActivity       Boolean                         @default(true)
+  currency                     String                          @default("INR")
+  minimumMonthlyFee            Decimal?                        @db.Decimal(12, 2)
+  maximumMonthlyFee            Decimal?                        @db.Decimal(12, 2)
+  minimumQuarterlyFee          Decimal?                        @db.Decimal(12, 2)
+  maximumQuarterlyFee          Decimal?                        @db.Decimal(12, 2)
+  minimumYearlyFee             Decimal?                        @db.Decimal(12, 2)
+  maximumYearlyFee             Decimal?                        @db.Decimal(12, 2)
+  invoiceName                  String?
+  invoiceAddress               String?
+  invoiceTaxId                 String?
+  approvedById                 String?
+  approvedAt                   DateTime?
+  createdAt                    DateTime                        @default(now())
+  updatedAt                    DateTime                        @updatedAt
+  approvedBy                   User?                           @relation("OrganizationApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  users                        User[]
+  studentProfiles              StudentProfile[]
+  studentRegistrationDocuments StudentRegistrationDocument[]
+  tutorProfiles                TutorProfile[]
+  accountApprovals             AccountApproval[]
+  sessions                     Session[]
+  loginLogs                    LoginLog[]
+  activityDays                 UserActivityDay[]
+  auditLogs                    AuditLog[]
+  batches                      Batch[]
+  courses                      Course[]
+  courseInstructors            CourseInstructor[]
+  enrollments                  Enrollment[]
+  courseTopics                 CourseTopic[]
+  assessments                  Assessment[]
+  assessmentQuestions          AssessmentQuestion[]
+  practiceQuestions            PracticeQuestion[]
+  practiceSets                 PracticeSet[]
+  practiceQuestionImports      PracticeQuestionImport[]
+  assessmentAttempts           AssessmentAttempt[]
+  assessmentProgress           AssessmentProgress[]
+  assessmentProgressOverrides  AssessmentProgressOverride[]
+  assessmentAttemptAnswers     AssessmentAttemptAnswer[]
+  assessmentAttemptEvents      AssessmentAttemptEvent[]
+  practiceSessions             PracticeSession[]
+  practiceSessionAnswers       PracticeSessionAnswer[]
+  notes                        Note[]
+  noteViews                    NoteView[]
+  mediaItems                   MediaItem[]
+  mediaJobs                    MediaJob[]
+  watchProgress                WatchProgress[]
+  expertSessions               ExpertSession[]
+  batchStudents                BatchStudent[]
+  batchInstructors             BatchInstructor[]
+  notifications                Notification[]
+  notificationCampaigns        NotificationCampaign[]
+  notificationPreferences      NotificationPreference[]
+  attendanceRecords            AttendanceRecord[]
+  libraryItems                 LibraryItem[]
+  savedLibraryItems            SavedLibraryItem[]
+  savedNotes                   SavedNote[]
+  tutorReviews                 TutorReview[]
+  certificates                 Certificate[]
+  gameRatings                  GameRating[]
+  learningGames                LearningGame[]
+  learningGameProgress         LearningGameProgress[]
+  tutorGames                   TutorGame[]
+  tutorCoursePlans             TutorCoursePlan[]
+  subscriptions                Subscription[]
+  payments                     Payment[]
+  registrationPayments         RegistrationPayment[]
+  paymentPlanPriceHistory      TutorCoursePlanHistory[]
+  jobOpenings                  JobOpening[]
+  jobApplications              JobApplication[]
+  registrationFieldDefinitions RegistrationFieldDefinition[]
+  registrationCourseVisibility RegistrationCourseVisibility[]
+  courseAdvertisements         CourseAdvertisement[]
+  registrationFieldValues      StudentRegistrationFieldValue[]
 
   @@index([status, createdAt])
 }
 
 model User {
-  id                           String                   @id @default(cuid())
-  organizationId               String?
-  email                        String
-  passwordHash                 String
-  name                         String
-  phone                        String?
-  address                      String?
-  role                         Role
-  status                       AccountStatus            @default(PENDING)
-  rejectionReason              String?
-  mustChangePassword           Boolean                  @default(false)
-  isActive                     Boolean                  @default(true)
-  approvedById                 String?
-  approvedAt                   DateTime?
-  createdAt                    DateTime                 @default(now())
-  updatedAt                    DateTime                 @updatedAt
-  organization                 Organization?            @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  studentProfile               StudentProfile?
-  tutorProfile                 TutorProfile?
-  sessions                     Session[]
-  loginLogs                    LoginLog[]
-  approvedProfiles             StudentProfile[]         @relation("ProfileApprover")
-  accountApprovals             AccountApproval[]        @relation("AccountApprover")
-  accountRegistration          AccountApproval?         @relation("AccountRegistration")
-  approvedAccounts             User[]                   @relation("UserApprover")
-  approvedBy                   User?                    @relation("UserApprover", fields: [approvedById], references: [id], onDelete: SetNull)
-  approvedOrganizations        Organization[]           @relation("OrganizationApprover")
-  studentBatches               BatchStudent[]
-  instructorBatches            BatchInstructor[]
-  auditLogs                    AuditLog[]               @relation("AuditActor")
-  courses                      Course[]                 @relation("CourseCreator")
-  platformCreatedCourses       Course[]                 @relation("PlatformCourseCreator")
-  instructedCourses            CourseInstructor[]
-  enrollments                  Enrollment[]             @relation("StudentCourseEnrollments")
-  createdAssessments           Assessment[]             @relation("AssessmentCreator")
-  createdPracticeQuestions     PracticeQuestion[]       @relation("PracticeQuestionCreator")
-  createdPracticeSets          PracticeSet[]            @relation("PracticeSetCreator")
-  notes                        Note[]                   @relation("NoteAuthor")
-  uploadedMedia                MediaItem[]              @relation("MediaUploader")
-  platformUploadedMedia        MediaItem[]              @relation("PlatformMediaUploader")
-  createdJobOpenings           JobOpening[]             @relation("JobOpeningCreator")
-  createdNotificationCampaigns NotificationCampaign[]   @relation("NotificationCampaignCreator")
-  jobApplications              JobApplication[]         @relation("JobApplicationStudent")
-  watchProgress                WatchProgress[]          @relation("WatchProgressStudent")
-  noteViews                    NoteView[]
-  hostedExpertSessions         ExpertSession[]          @relation("ExpertSessionHost")
-  assessmentAttempts           AssessmentAttempt[]      @relation("AssessmentAttemptStudent")
-  practiceSessions             PracticeSession[]        @relation("PracticeSessionStudent")
-  notifications                Notification[]
-  notificationPreferences      NotificationPreference[]
-  attendanceRecords            AttendanceRecord[]       @relation("AttendanceStudent")
-  markedAttendance             AttendanceRecord[]       @relation("AttendanceMarker")
-  libraryItems                 LibraryItem[]            @relation("LibraryCreator")
-  savedLibraryItems            SavedLibraryItem[]
-  savedNotes                   SavedNote[]
-  certificates                 Certificate[]            @relation("CertificateStudent")
-  issuedCertificates           Certificate[]            @relation("CertificateIssuer")
-  gameRatings                  GameRating[]
-  createdLearningGames         LearningGame[]           @relation("LearningGameCreator")
-  learningGameProgress          LearningGameProgress[]
-  tutorGames               TutorGame[]              @relation("TutorGameTutor")
-  tutorCoursePlans             TutorCoursePlan[]        @relation("TutorCoursePlanTutor")
-  changedPaymentPlanPrices     TutorCoursePlanHistory[] @relation("PaymentPlanPriceChanger")
-  studentSubscriptions         Subscription[]           @relation("SubscriptionStudent")
-  tutorSubscriptions           Subscription[]           @relation("SubscriptionTutor")
-  studentPayments              Payment[]                @relation("PaymentStudent")
-  tutorPayments                Payment[]                @relation("PaymentTutor")
-  registrationPayment          RegistrationPayment?     @relation("RegistrationPaymentApplicant")
-  preferredByStudents          StudentProfile[]         @relation("StudentPreferredTutor")
-  tutorReviewsWritten          TutorReview[]            @relation("TutorReviewStudent")
-  tutorReviewsReceived         TutorReview[]            @relation("TutorReviewTutor")
-  selectedTutorEnrollments     Enrollment[]             @relation("EnrollmentSelectedTutor")
-  pendingTutorEnrollments      Enrollment[]             @relation("EnrollmentPendingTutor")
+  id                              String                        @id @default(cuid())
+  organizationId                  String?
+  email                           String
+  passwordHash                    String
+  name                            String
+  phone                           String?
+  address                         String?
+  role                            Role
+  status                          AccountStatus                 @default(PENDING)
+  rejectionReason                 String?
+  mustChangePassword              Boolean                       @default(false)
+  isActive                        Boolean                       @default(true)
+  approvedById                    String?
+  approvedAt                      DateTime?
+  createdAt                       DateTime                      @default(now())
+  updatedAt                       DateTime                      @updatedAt
+  organization                    Organization?                 @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  studentProfile                  StudentProfile?
+  tutorProfile                    TutorProfile?
+  sessions                        Session[]
+  loginLogs                       LoginLog[]
+  activityDays                    UserActivityDay[]
+  approvedProfiles                StudentProfile[]              @relation("ProfileApprover")
+  accountApprovals                AccountApproval[]             @relation("AccountApprover")
+  accountRegistration             AccountApproval?              @relation("AccountRegistration")
+  approvedAccounts                User[]                        @relation("UserApprover")
+  approvedBy                      User?                         @relation("UserApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedOrganizations           Organization[]                @relation("OrganizationApprover")
+  studentBatches                  BatchStudent[]
+  instructorBatches               BatchInstructor[]
+  auditLogs                       AuditLog[]                    @relation("AuditActor")
+  courses                         Course[]                      @relation("CourseCreator")
+  platformCreatedCourses          Course[]                      @relation("PlatformCourseCreator")
+  instructedCourses               CourseInstructor[]
+  enrollments                     Enrollment[]                  @relation("StudentCourseEnrollments")
+  createdAssessments              Assessment[]                  @relation("AssessmentCreator")
+  createdPracticeQuestions        PracticeQuestion[]            @relation("PracticeQuestionCreator")
+  createdPracticeSets             PracticeSet[]                 @relation("PracticeSetCreator")
+  createdPracticeQuestionImports  PracticeQuestionImport[]      @relation("PracticeQuestionImportCreator")
+  notes                           Note[]                        @relation("NoteAuthor")
+  uploadedMedia                   MediaItem[]                   @relation("MediaUploader")
+  platformUploadedMedia           MediaItem[]                   @relation("PlatformMediaUploader")
+  createdJobOpenings              JobOpening[]                  @relation("JobOpeningCreator")
+  createdNotificationCampaigns    NotificationCampaign[]        @relation("NotificationCampaignCreator")
+  jobApplications                 JobApplication[]              @relation("JobApplicationStudent")
+  watchProgress                   WatchProgress[]               @relation("WatchProgressStudent")
+  noteViews                       NoteView[]
+  hostedExpertSessions            ExpertSession[]               @relation("ExpertSessionHost")
+  assessmentAttempts              AssessmentAttempt[]           @relation("AssessmentAttemptStudent")
+  assessmentProgress              AssessmentProgress[]          @relation("AssessmentProgressStudent")
+  assessmentProgressOverrides     AssessmentProgressOverride[]  @relation("AssessmentProgressOverrideStudent")
+  assessmentProgressOverrideActor AssessmentProgressOverride[]  @relation("AssessmentProgressOverrideActor")
+  practiceSessions                PracticeSession[]             @relation("PracticeSessionStudent")
+  notifications                   Notification[]
+  notificationPreferences         NotificationPreference[]
+  attendanceRecords               AttendanceRecord[]            @relation("AttendanceStudent")
+  markedAttendance                AttendanceRecord[]            @relation("AttendanceMarker")
+  libraryItems                    LibraryItem[]                 @relation("LibraryCreator")
+  savedLibraryItems               SavedLibraryItem[]
+  savedNotes                      SavedNote[]
+  certificates                    Certificate[]                 @relation("CertificateStudent")
+  issuedCertificates              Certificate[]                 @relation("CertificateIssuer")
+  gameRatings                     GameRating[]
+  createdLearningGames            LearningGame[]                @relation("LearningGameCreator")
+  learningGameProgress            LearningGameProgress[]
+  tutorGames                      TutorGame[]                   @relation("TutorGameTutor")
+  tutorCoursePlans                TutorCoursePlan[]             @relation("TutorCoursePlanTutor")
+  createdRegistrationFields       RegistrationFieldDefinition[] @relation("RegistrationFieldCreator")
+  createdCourseAdvertisements     CourseAdvertisement[]         @relation("CourseAdvertisementCreator")
+  changedPaymentPlanPrices        TutorCoursePlanHistory[]      @relation("PaymentPlanPriceChanger")
+  studentSubscriptions            Subscription[]                @relation("SubscriptionStudent")
+  tutorSubscriptions              Subscription[]                @relation("SubscriptionTutor")
+  studentPayments                 Payment[]                     @relation("PaymentStudent")
+  tutorPayments                   Payment[]                     @relation("PaymentTutor")
+  registrationPayment             RegistrationPayment?          @relation("RegistrationPaymentApplicant")
+  preferredByStudents             StudentProfile[]              @relation("StudentPreferredTutor")
+  tutorReviewsWritten             TutorReview[]                 @relation("TutorReviewStudent")
+  tutorReviewsReceived            TutorReview[]                 @relation("TutorReviewTutor")
+  selectedTutorEnrollments        Enrollment[]                  @relation("EnrollmentSelectedTutor")
+  pendingTutorEnrollments         Enrollment[]                  @relation("EnrollmentPendingTutor")
 
   @@unique([organizationId, email])
   @@unique([organizationId, id])
@@ -396,41 +515,69 @@ model User {
 }
 
 model StudentProfile {
-  id                     String        @id @default(cuid())
-  organizationId         String
-  userId                 String        @unique
-  studentId              String
-  fatherName             String?
-  motherName             String?
-  currentEducation       String?
-  learnerCategory        LearnerCategory?
-  educationLevel         String?
-  educationYear          String?
-  currentCourse          String?
-  institutionName        String?
-  profilePhotoStorageKey String?
-  aadhaarEncrypted       String?
-  aadhaarLast4           String?
-  apaarIdEncrypted       String?
-  apaarIdLast4           String?
-  piiConsentAt           DateTime?
-  interestedCourse       String?
-  termsAcceptedAt        DateTime?
-  isDemoIdentityData     Boolean       @default(false)
-  selectedTutorId        String?
-  status                 StudentStatus @default(PENDING)
-  rejectionReason        String?
-  approvedById           String?
-  approvedAt             DateTime?
-  createdAt              DateTime      @default(now())
-  organization           Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  user                   User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  approvedBy             User?         @relation("ProfileApprover", fields: [approvedById], references: [id], onDelete: SetNull)
-  selectedTutor          User?         @relation("StudentPreferredTutor", fields: [organizationId, selectedTutorId], references: [organizationId, id], onDelete: Restrict)
+  id                      String                          @id @default(cuid())
+  organizationId          String
+  userId                  String                          @unique
+  studentId               String
+  fatherName              String?
+  motherName              String?
+  currentEducation        String?
+  learnerCategory         LearnerCategory?
+  educationLevel          String?
+  educationYear           String?
+  currentCourse           String?
+  institutionName         String?
+  gender                  StudentGender?
+  registerNumber          String?
+  collegeName             String?
+  pursuingYear            String?
+  passedOutYear           Int?
+  professionalRole        StudentProfessionalRole?
+  organizationName        String?
+  profilePhotoStorageKey  String?
+  aadhaarEncrypted        String?
+  aadhaarLast4            String?
+  apaarIdEncrypted        String?
+  apaarIdLast4            String?
+  piiConsentAt            DateTime?
+  interestedCourse        String?
+  termsAcceptedAt         DateTime?
+  isDemoIdentityData      Boolean                         @default(false)
+  selectedTutorId         String?
+  status                  StudentStatus                   @default(PENDING)
+  rejectionReason         String?
+  approvedById            String?
+  approvedAt              DateTime?
+  createdAt               DateTime                        @default(now())
+  organization            Organization                    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user                    User                            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  approvedBy              User?                           @relation("ProfileApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  selectedTutor           User?                           @relation("StudentPreferredTutor", fields: [organizationId, selectedTutorId], references: [organizationId, id], onDelete: Restrict)
+  registrationDocuments   StudentRegistrationDocument[]
+  registrationFieldValues StudentRegistrationFieldValue[]
 
+  @@unique([organizationId, id])
   @@unique([organizationId, studentId])
+  @@unique([organizationId, collegeName, registerNumber])
   @@index([organizationId, status, createdAt])
   @@index([organizationId, selectedTutorId])
+}
+
+model StudentRegistrationDocument {
+  id               String                          @id @default(cuid())
+  organizationId   String
+  studentProfileId String
+  type             StudentRegistrationDocumentType
+  storageKey       String                          @unique
+  originalName     String
+  mimeType         String
+  fileSize         Int
+  createdAt        DateTime                        @default(now())
+  organization     Organization                    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  studentProfile   StudentProfile                  @relation(fields: [organizationId, studentProfileId], references: [organizationId, id], onDelete: Cascade)
+
+  @@unique([organizationId, studentProfileId, type])
+  @@index([organizationId, studentProfileId, createdAt])
 }
 
 model RegistrationPayment {
@@ -485,15 +632,15 @@ model TutorReview {
 }
 
 model TutorProfile {
-  id                 String       @id @default(cuid())
+  id                 String           @id @default(cuid())
   organizationId     String
-  userId             String       @unique
+  userId             String           @unique
   tutorId            String
-  learnerCategory   LearnerCategory?
-  acceptsNewFees     Boolean      @default(true)
-  joiningDate        DateTime     @default(now())
+  learnerCategory    LearnerCategory?
+  acceptsNewFees     Boolean          @default(true)
+  joiningDate        DateTime         @default(now())
   bio                String?
-  expertise          String[]     @default([])
+  expertise          String[]         @default([])
   photoStorageKey    String?
   resumeStorageKey   String?
   resumeOriginalName String?
@@ -506,9 +653,9 @@ model TutorProfile {
   apaarIdLast4       String?
   piiConsentAt       DateTime?
   termsAcceptedAt    DateTime?
-  createdAt          DateTime     @default(now())
-  organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  user               User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt          DateTime         @default(now())
+  organization       Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user               User             @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([organizationId, tutorId])
   @@index([organizationId, joiningDate])
@@ -662,6 +809,22 @@ model LoginLog {
   @@index([organizationId, userId, createdAt])
 }
 
+model UserActivityDay {
+  id             String        @id @default(cuid())
+  userId         String        @map("user_id")
+  role           Role
+  organizationId String?       @map("organization_id")
+  activityDate   DateTime      @map("activity_date") @db.Date
+  activityCount  Int           @default(0) @map("activity_count")
+  loginCount     Int           @default(0) @map("login_count")
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, activityDate])
+  @@index([organizationId, role, activityDate])
+  @@map("user_activity_days")
+}
+
 model AuditLog {
   id             String        @id @default(cuid())
   organizationId String?
@@ -678,47 +841,53 @@ model AuditLog {
 }
 
 model Course {
-  id                       String                @id @default(cuid())
-  organizationId           String
-  code                     String
-  title                    String
-  description              String?
-  thumbnailUrl             String?
-  category                 String
-  learnerCategory          LearnerCategory        @default(PROFESSIONAL)
-  plannedHours             Int
-  registrationMonthlyFee   Decimal?              @db.Decimal(12, 2)
-  startDate                DateTime              @db.Date
-  endDate                  DateTime              @db.Date
-  status                   CourseStatus          @default(DRAFT)
-  minimumAttendancePercent Int                   @default(75)
-  requiresAssessmentPass   Boolean               @default(true)
-  createdById              String?
-  createdBySuperAdminId    String?
-  createdAt                DateTime              @default(now())
-  updatedAt                DateTime              @updatedAt
-  organization             Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  createdBy                User?                 @relation("CourseCreator", fields: [organizationId, createdById], references: [organizationId, id], onDelete: Restrict)
-  createdBySuperAdmin      User?                 @relation("PlatformCourseCreator", fields: [createdBySuperAdminId], references: [id], onDelete: SetNull)
-  instructors              CourseInstructor[]
-  topics                   CourseTopic[]
-  enrollments              Enrollment[]
-  notes                    Note[]
-  mediaItems               MediaItem[]
-  assessments              Assessment[]
-  practiceQuestions        PracticeQuestion[]
-  practiceSets             PracticeSet[]
-  practiceSessions         PracticeSession[]
-  expertSessions           ExpertSession[]
-  libraryItems             LibraryItem[]
-  attendanceRecords        AttendanceRecord[]
-  certificates             Certificate[]
-  tutorCoursePlans         TutorCoursePlan[]
-  subscriptions            Subscription[]
-  payments                 Payment[]
-  registrationPayments     RegistrationPayment[]
-  tutorReviews             TutorReview[]
-  tutorGames               TutorGame[]
+  id                           String                         @id @default(cuid())
+  organizationId               String
+  code                         String
+  title                        String
+  description                  String?
+  thumbnailUrl                 String?
+  category                     String
+  learnerCategory              LearnerCategory                @default(PROFESSIONAL)
+  eligibleLearnerCategories    LearnerCategory[]              @default([PROFESSIONAL])
+  plannedHours                 Int
+  registrationMonthlyFee       Decimal?                       @db.Decimal(12, 2)
+  startDate                    DateTime                       @db.Date
+  endDate                      DateTime                       @db.Date
+  status                       CourseStatus                   @default(DRAFT)
+  minimumAttendancePercent     Int                            @default(75)
+  requiresAssessmentPass       Boolean                        @default(true)
+  createdById                  String?
+  createdBySuperAdminId        String?
+  createdAt                    DateTime                       @default(now())
+  updatedAt                    DateTime                       @updatedAt
+  organization                 Organization                   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy                    User?                          @relation("CourseCreator", fields: [organizationId, createdById], references: [organizationId, id], onDelete: Restrict)
+  createdBySuperAdmin          User?                          @relation("PlatformCourseCreator", fields: [createdBySuperAdminId], references: [id], onDelete: SetNull)
+  instructors                  CourseInstructor[]
+  topics                       CourseTopic[]
+  enrollments                  Enrollment[]
+  notes                        Note[]
+  mediaItems                   MediaItem[]
+  assessments                  Assessment[]
+  practiceQuestions            PracticeQuestion[]
+  practiceSets                 PracticeSet[]
+  practiceQuestionImports      PracticeQuestionImport[]
+  practiceSessions             PracticeSession[]
+  expertSessions               ExpertSession[]
+  libraryItems                 LibraryItem[]
+  attendanceRecords            AttendanceRecord[]
+  certificates                 Certificate[]
+  tutorCoursePlans             TutorCoursePlan[]
+  subscriptions                Subscription[]
+  payments                     Payment[]
+  registrationPayments         RegistrationPayment[]
+  tutorReviews                 TutorReview[]
+  tutorGames                   TutorGame[]
+  registrationCourseVisibility RegistrationCourseVisibility[]
+  courseAdvertisements         CourseAdvertisement[]
+  assessmentProgresses         AssessmentProgress[]
+  assessmentProgressOverrides  AssessmentProgressOverride[]
 
   @@unique([organizationId, code])
   @@unique([organizationId, id])
@@ -783,7 +952,7 @@ model Enrollment {
 }
 
 model Assessment {
-  id                  String               @id @default(cuid())
+  id                  String                       @id @default(cuid())
   organizationId      String
   courseId            String
   createdById         String
@@ -794,25 +963,80 @@ model Assessment {
   durationMinutes     Int
   opensAt             DateTime?
   closesAt            DateTime?
-  maxAttempts         Int                  @default(1)
-  shuffleQuestions    Boolean              @default(false)
-  shuffleOptions      Boolean              @default(false)
-  resultReleaseMode   ResultReleaseMode    @default(IMMEDIATE)
-  answerReviewAllowed Boolean              @default(true)
+  maxAttempts         Int                          @default(1)
+  shuffleQuestions    Boolean                      @default(false)
+  shuffleOptions      Boolean                      @default(false)
+  resultReleaseMode   ResultReleaseMode            @default(IMMEDIATE)
+  answerReviewAllowed Boolean                      @default(true)
   weight              Float?
   publishedSnapshot   Json?
   resultsReleasedAt   DateTime?
-  status              AssessmentStatus     @default(DRAFT)
-  createdAt           DateTime             @default(now())
-  updatedAt           DateTime             @updatedAt
-  organization        Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  course              Course               @relation(fields: [courseId], references: [id], onDelete: Cascade)
-  createdBy           User                 @relation("AssessmentCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  status              AssessmentStatus             @default(DRAFT)
+  kind                AssessmentKind               @default(MOCK_TEST)
+  sequenceOrder       Int                          @default(0)
+  sequentialUnlock    Boolean                      @default(true)
+  unlockMode          AssessmentUnlockMode         @default(SUBMIT)
+  passingPercentage   Int                          @default(0)
+  manuallyLocked      Boolean                      @default(false)
+  finalUnlockMode     FinalReviewUnlockMode        @default(ALL_MOCKS_COMPLETED)
+  createdAt           DateTime                     @default(now())
+  updatedAt           DateTime                     @updatedAt
+  organization        Organization                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course              Course                       @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  createdBy           User                         @relation("AssessmentCreator", fields: [createdById], references: [id], onDelete: Restrict)
   questions           AssessmentQuestion[]
   attempts            AssessmentAttempt[]
+  progress            AssessmentProgress[]
+  overrides           AssessmentProgressOverride[]
 
   @@unique([organizationId, id])
   @@index([organizationId, courseId, status])
+}
+
+model AssessmentProgress {
+  id             String                    @id @default(cuid())
+  organizationId String
+  courseId       String
+  studentId      String
+  assessmentId   String
+  unlocked       Boolean                   @default(false)
+  completed      Boolean                   @default(false)
+  passed         Boolean                   @default(false)
+  bestPercentage Float?
+  attemptCount   Int                       @default(0)
+  completedAt    DateTime?
+  lastAttemptAt  DateTime?
+  overrideSource AssessmentProgressSource?
+  overrideLocked Boolean                   @default(false)
+  createdAt      DateTime                  @default(now())
+  updatedAt      DateTime                  @updatedAt
+  organization   Organization              @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course         Course                    @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Cascade)
+  student        User                      @relation("AssessmentProgressStudent", fields: [organizationId, studentId], references: [organizationId, id], onDelete: Cascade)
+  assessment     Assessment                @relation(fields: [organizationId, assessmentId], references: [organizationId, id], onDelete: Cascade)
+
+  @@unique([organizationId, studentId, assessmentId])
+  @@index([organizationId, courseId, studentId, unlocked, completed])
+}
+
+model AssessmentProgressOverride {
+  id             String                   @id @default(cuid())
+  organizationId String
+  courseId       String
+  studentId      String
+  assessmentId   String
+  actorId        String
+  source         AssessmentProgressSource
+  unlocked       Boolean
+  reason         String                   @db.Text
+  createdAt      DateTime                 @default(now())
+  organization   Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course         Course                   @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Cascade)
+  student        User                     @relation("AssessmentProgressOverrideStudent", fields: [organizationId, studentId], references: [organizationId, id], onDelete: Cascade)
+  actor          User                     @relation("AssessmentProgressOverrideActor", fields: [actorId], references: [id], onDelete: Restrict)
+  assessment     Assessment               @relation(fields: [organizationId, assessmentId], references: [organizationId, id], onDelete: Cascade)
+
+  @@index([organizationId, courseId, studentId, assessmentId, createdAt])
 }
 
 model AssessmentQuestion {
@@ -851,6 +1075,7 @@ model PracticeQuestion {
   difficulty     QuestionDifficulty
   explanation    String?
   marks          Int                @default(1)
+  published      Boolean            @default(true)
   deletedAt      DateTime?
   createdAt      DateTime           @default(now())
   updatedAt      DateTime           @updatedAt
@@ -863,25 +1088,47 @@ model PracticeQuestion {
 }
 
 model PracticeSet {
-  id             String             @id @default(cuid())
-  organizationId String
-  courseId       String
-  createdById    String
-  title          String
-  topic          String
-  difficulty     QuestionDifficulty
-  questionIds    Json
-  published      Boolean            @default(false)
-  deletedAt      DateTime?
-  createdAt      DateTime           @default(now())
-  updatedAt      DateTime           @updatedAt
-  organization   Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  course         Course             @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Cascade)
-  createdBy      User               @relation("PracticeSetCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  sessions       PracticeSession[]
+  id               String             @id @default(cuid())
+  organizationId   String
+  courseId         String
+  createdById      String
+  title            String
+  topic            String
+  difficulty       QuestionDifficulty
+  questionIds      Json
+  timeLimitMinutes Int?
+  published        Boolean            @default(false)
+  deletedAt        DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  organization     Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course           Course             @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Cascade)
+  createdBy        User               @relation("PracticeSetCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  sessions         PracticeSession[]
 
   @@unique([organizationId, id])
   @@index([organizationId, courseId, published, updatedAt])
+}
+
+model PracticeQuestionImport {
+  id                   String                       @id @default(cuid())
+  organizationId       String
+  courseId             String
+  createdById          String
+  originalName         String
+  storageKey           String
+  questions            Json
+  publishedQuestionIds Json?
+  status               PracticeQuestionImportStatus @default(DRAFT)
+  createdAt            DateTime                     @default(now())
+  updatedAt            DateTime                     @updatedAt
+  organization         Organization                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course               Course                       @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Cascade)
+  createdBy            User                         @relation("PracticeQuestionImportCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, id])
+  @@index([organizationId, courseId, status, updatedAt])
+  @@index([organizationId, createdById, createdAt])
 }
 
 model AssessmentAttempt {
@@ -1179,6 +1426,9 @@ model LibraryItem {
   storageKey     String?
   originalName   String?
   mimeType       String?
+  coverStorageKey String?
+  coverOriginalName String?
+  coverMimeType String?
   published      Boolean            @default(false)
   freePreview    Boolean            @default(false)
   deletedAt      DateTime?
@@ -1226,24 +1476,124 @@ model Certificate {
   @@index([organizationId, studentId, issuedAt])
 }
 
-model JobOpening {
-  id             String           @id @default(cuid())
-  organizationId String?
-  createdById    String
-  title          String
-  company        String
-  description    String           @db.Text
-  externalUrl    String
-  postedAt       DateTime         @default(now())
-  closesAt       DateTime?
-  isActive       Boolean          @default(true)
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
-  organization   Organization?    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  createdBy      User             @relation("JobOpeningCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  applications   JobApplication[]
+model RegistrationFieldDefinition {
+  id              String                          @id @default(cuid())
+  organizationId  String?
+  key             String
+  label           String
+  description     String                          @default("")
+  placeholder     String                          @default("")
+  type            RegistrationFieldType
+  options         Json                            @default("[]")
+  required        Boolean                         @default(false)
+  enabled         Boolean                         @default(true)
+  displayOrder    Int                             @default(0)
+  isSystem        Boolean                         @default(false)
+  learnerCategory LearnerCategory?
+  status          CustomizationStatus             @default(DRAFT)
+  publishedAt     DateTime?
+  createdById     String?
+  createdAt       DateTime                        @default(now())
+  updatedAt       DateTime                        @updatedAt
+  organization    Organization?                   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy       User?                           @relation("RegistrationFieldCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  values          StudentRegistrationFieldValue[]
 
-  @@index([organizationId, isActive, postedAt])
+  @@unique([organizationId, key])
+  @@index([organizationId, learnerCategory, status, displayOrder])
+}
+
+model StudentRegistrationFieldValue {
+  id                String                      @id @default(cuid())
+  organizationId    String
+  studentProfileId  String
+  fieldDefinitionId String
+  value             Json
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+  organization      Organization                @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  studentProfile    StudentProfile              @relation(fields: [organizationId, studentProfileId], references: [organizationId, id], onDelete: Cascade)
+  fieldDefinition   RegistrationFieldDefinition @relation(fields: [fieldDefinitionId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, studentProfileId, fieldDefinitionId])
+  @@index([organizationId, fieldDefinitionId])
+}
+
+model RegistrationCourseVisibility {
+  id              String          @id @default(cuid())
+  organizationId  String
+  courseId        String
+  learnerCategory LearnerCategory
+  enabled         Boolean         @default(true)
+  displayOrder    Int             @default(0)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  organization    Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course          Course          @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Cascade)
+
+  @@unique([organizationId, courseId, learnerCategory])
+  @@index([organizationId, learnerCategory, enabled, displayOrder])
+}
+
+model CourseAdvertisement {
+  id                 String                       @id @default(cuid())
+  organizationId     String?
+  courseId           String
+  createdById        String
+  title              String
+  shortDescription   String                       @db.Text
+  fullDescription    String                       @default("") @db.Text
+  bannerStorageKey   String?
+  bannerOriginalName String?
+  offerType          CourseAdvertisementOfferType
+  originalPrice      Decimal?                     @db.Decimal(12, 2)
+  offerPrice         Decimal?                     @db.Decimal(12, 2)
+  discountPercent    Int?
+  startAt            DateTime
+  expiresAt          DateTime
+  audience           CourseAdvertisementAudience  @default(ALL)
+  ctaText            String                       @default("View Course")
+  status             CourseAdvertisementStatus    @default(DRAFT)
+  createdAt          DateTime                     @default(now())
+  updatedAt          DateTime                     @updatedAt
+  organization       Organization?                @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course             Course                       @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  createdBy          User                         @relation("CourseAdvertisementCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, status, audience, startAt, expiresAt])
+  @@index([organizationId, courseId, status])
+}
+
+model JobOpening {
+  id                      String           @id @default(cuid())
+  organizationId          String?
+  createdById             String
+  title                   String
+  company                 String
+  description             String           @db.Text
+  category                String           @default("")
+  jobType                 String           @default("")
+  workMode                String           @default("")
+  location                String           @default("")
+  qualifications          String           @default("")
+  skills                  String[]         @default([])
+  experienceLevel         String           @default("")
+  vacancies               Int              @default(1)
+  salary                  String           @default("")
+  applicationInstructions String           @default("") @db.Text
+  contactEmail            String           @default("")
+  status                  JobOpeningStatus @default(PUBLISHED)
+  externalUrl             String
+  postedAt                DateTime         @default(now())
+  closesAt                DateTime?
+  isActive                Boolean          @default(true)
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
+  organization            Organization?    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy               User             @relation("JobOpeningCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  applications            JobApplication[]
+
+  @@index([organizationId, status, isActive, postedAt])
 }
 
 model JobApplication {
@@ -1283,22 +1633,22 @@ model GameRating {
 }
 
 model LearningGame {
-  id             String                   @id @default(cuid())
+  id             String                 @id @default(cuid())
   organizationId String?
   title          String
-  description    String                   @db.Text
+  description    String                 @db.Text
   url            String
   skillTags      String[]
-  courseCodes    String[]                 @default([])
+  courseCodes    String[]               @default([])
   icon           String
-  embeddable     Boolean                  @default(false)
-  isActive       Boolean                  @default(true)
-  sortOrder      Int                      @default(0)
+  embeddable     Boolean                @default(false)
+  isActive       Boolean                @default(true)
+  sortOrder      Int                    @default(0)
   createdById    String?
-  createdAt      DateTime                 @default(now())
-  updatedAt      DateTime                 @updatedAt
-  organization   Organization?            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  createdBy      User?                    @relation("LearningGameCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+  organization   Organization?          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy      User?                  @relation("LearningGameCreator", fields: [createdById], references: [id], onDelete: SetNull)
   progress       LearningGameProgress[]
 
   @@index([organizationId, isActive, sortOrder])

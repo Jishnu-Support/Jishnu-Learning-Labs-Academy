@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">CSS Styling</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <circle cx="596" cy="316" r="142" fill="#9B1D80" opacity=".78"/>
+  <path d="M0 0h240C200 100 104 146 0 126Z" fill="#8DC63F" opacity=".86"/>
+  <rect x="193" y="60" width="333" height="284" rx="28" fill="#fff"/>
+  <rect x="226" y="94" width="130" height="216" rx="18" fill="#e9eaf7"/>
+  <circle cx="291" cy="157" r="38" fill="#9B1D80"/><circle cx="291" cy="251" r="25" fill="#8DC63F"/>
+  <rect x="383" y="115" width="102" height="16" rx="8" fill="#14246B"/>
+  <rect x="383" y="151" width="83" height="12" rx="6" fill="#aeb6d1"/>
+  <rect x="383" y="183" width="102" height="12" rx="6" fill="#aeb6d1"/>
+  <rect x="383" y="234" width="86" height="42" rx="12" fill="#14246B"/>
+</svg>

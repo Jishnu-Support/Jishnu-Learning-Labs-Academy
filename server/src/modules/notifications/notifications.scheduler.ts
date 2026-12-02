@@ -4,6 +4,7 @@ import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { notifyUsers } from './notifications.service.js';
 import { runSubscriptionLifecycle } from '../payments/subscriptions.scheduler.js';
+import { publishScheduledCampaigns } from './campaigns.service.js';
 
 const lockName = 'notification-scheduler';
 let running = false;
@@ -112,6 +113,7 @@ export async function runNotificationScheduler(now = new Date()) {
     if (!acquired) return;
     await createSessionReminders(now);
     await createAssessmentClosingReminders(now);
+    await publishScheduledCampaigns(now);
     await runSubscriptionLifecycle(now);
     await cleanupExpiredNotifications();
   } finally {

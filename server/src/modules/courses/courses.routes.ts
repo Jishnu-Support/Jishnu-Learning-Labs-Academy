@@ -60,3 +60,7 @@ superAdminCoursesRouter.post('/:courseId/enrollments/:enrollmentId/approve', val
 superAdminCoursesRouter.post('/:courseId/topics', validateParams(courseIdSchema), validateBody(createTopicSchema), controller.addTopic);
 superAdminCoursesRouter.patch('/:courseId/topics/reorder', validateParams(courseIdSchema), validateBody(reorderTopicsSchema), controller.reorderTopics);
 superAdminCoursesRouter.patch('/:courseId/topics/:topicId', validateParams(topicIdSchema), validateBody(updateTopicSchema), controller.updateTopic);
+
+export const superAdminPlatformCoursesRouter = Router();
+superAdminPlatformCoursesRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN));
+superAdminPlatformCoursesRouter.get('/', controller.listPlatform);

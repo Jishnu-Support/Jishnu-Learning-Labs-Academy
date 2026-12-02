@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/auth-context';
 import { PageHeader } from '../components/page-header';
 import { Button } from '../components/ui/button';
 import { api, apiUrl, ApiError } from '../lib/api';
 import { roleHomeRoute } from '../lib/auth-routes';
+import { AppLink } from '../components/app-link';
 
 const notificationTypes = [
   'CONTENT_PUBLISHED', 'SESSION_SCHEDULED', 'SESSION_REMINDER', 'ASSESSMENT_PUBLISHED', 'ASSESSMENT_CLOSING',
@@ -23,6 +23,26 @@ type NotificationItem = {
   createdAt: string;
 };
 type NotificationResponse = { notifications: NotificationItem[]; pagination: { page: number; pageSize: number; total: number; totalPages: number }; unreadCount: number };
+type Campaign = {
+  id: string;
+  title: string;
+  body: string;
+  type: NotificationType;
+  audience: 'STUDENTS' | 'TUTORS' | 'ALL';
+  organizationId: string | null;
+  status: 'DRAFT' | 'SCHEDULED' | 'PUBLISHED';
+  scheduledAt: string | null;
+  publishedAt: string | null;
+  organization: { id: string; name: string } | null;
+};
+type CampaignForm = {
+  title: string;
+  body: string;
+  type: NotificationType;
+  audience: Campaign['audience'];
+  organizationId: string;
+  scheduledAt: string;
+};
 
 function labelForType(type: NotificationType) {
   return type.toLowerCase().replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
@@ -31,6 +51,12 @@ function labelForType(type: NotificationType) {
 export function NotificationsPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const canManageCampaigns = user?.role === 'ORG_ADMIN' || user?.role === 'SUPER_ADMIN';
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const [campaignId, setCampaignId] = useState('');
+  const [campaignForm, setCampaignForm] = useState<CampaignForm>({
+    title: '', body: '', type: 'SYSTEM', audience: 'ALL', organizationId: '', scheduledAt: '',
+  });
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [type, setType] = useState<NotificationType | ''>('');
   const [page, setPage] = useState(1);
@@ -38,6 +64,16 @@ export function NotificationsPage() {
     queryKey: ['notifications', filter, type, page],
     queryFn: () => api<NotificationResponse>(`/notifications?page=${page}&pageSize=25&unreadOnly=${filter === 'unread'}${type ? `&type=${type}` : ''}`),
     refetchInterval: 30_000,
+  });
+  const campaignsQuery = useQuery({
+    queryKey: ['notification-campaigns'],
+    queryFn: () => api<{ campaigns: Campaign[] }>('/notifications/campaigns'),
+    enabled: canManageCampaigns,
+  });
+  const organizationsQuery = useQuery({
+    queryKey: ['notification-campaign-organizations'],
+    queryFn: () => api<{ organizations: Array<{ id: string; name: string }> }>('/notifications/campaigns/organizations'),
+    enabled: isSuperAdmin,
   });
   useEffect(() => {
     const stream = new EventSource(`${apiUrl}/notifications/events`, { withCredentials: true });
@@ -52,12 +88,84 @@ export function NotificationsPage() {
   const markRead = useMutation({ mutationFn: (id: string) => api(`/notifications/${id}/read`, { method: 'POST' }), onSuccess: refresh });
   const markAllRead = useMutation({ mutationFn: () => api('/notifications/read-all', { method: 'POST' }), onSuccess: refresh });
   const remove = useMutation({ mutationFn: (id: string) => api(`/notifications/${id}`, { method: 'DELETE' }), onSuccess: refresh });
+  const saveCampaign = useMutation({
+    mutationFn: ({ status }: { status: Campaign['status'] }) => {
+      const body = {
+        title: campaignForm.title,
+        body: campaignForm.body,
+        type: campaignForm.type,
+        audience: campaignForm.audience,
+        ...(isSuperAdmin ? { organizationId: campaignForm.organizationId || null } : {}),
+        status,
+        ...(status === 'SCHEDULED' ? { scheduledAt: new Date(campaignForm.scheduledAt).toISOString() } : {}),
+      };
+      return api<{ campaign: Campaign }>(campaignId
+        ? `/notifications/campaigns/${encodeURIComponent(campaignId)}`
+        : '/notifications/campaigns', {
+        method: campaignId ? 'PUT' : 'POST',
+        body: JSON.stringify(body),
+      });
+    },
+    onSuccess: async () => {
+      setCampaignId('');
+      setCampaignForm({ title: '', body: '', type: 'SYSTEM', audience: 'ALL', organizationId: '', scheduledAt: '' });
+      await queryClient.invalidateQueries({ queryKey: ['notification-campaigns'] });
+    },
+  });
+  const deleteCampaign = useMutation({
+    mutationFn: (id: string) => api(`/notifications/campaigns/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['notification-campaigns'] }); },
+  });
+  const editCampaign = (item: Campaign) => {
+    setCampaignId(item.id);
+    setCampaignForm({
+      title: item.title,
+      body: item.body,
+      type: item.type,
+      audience: item.audience,
+      organizationId: item.organizationId ?? '',
+      scheduledAt: item.scheduledAt ? new Date(new Date(item.scheduledAt).getTime() - new Date(item.scheduledAt).getTimezoneOffset() * 60_000).toISOString().slice(0, 16) : '',
+    });
+  };
   const items = notifications.data?.notifications ?? [];
   const backTo = roleHomeRoute(user?.role ?? 'STUDENT');
 
   return (
     <section className="portal-content notification-page">
       <PageHeader title="Notifications" backTo={backTo} breadcrumbs={['Workspace', 'Notifications']} />
+      {canManageCampaigns && <section className="card">
+        <h2>{campaignId ? 'Edit notification' : 'Create notification'}</h2>
+        <p className="muted">Save a draft, publish now, or schedule delivery to approved students and tutors.</p>
+        {campaignsQuery.error && <p className="notice notice-error" role="alert">{campaignsQuery.error instanceof ApiError ? campaignsQuery.error.message : 'Could not load notification campaigns.'}</p>}
+        {saveCampaign.error && <p className="notice notice-error" role="alert">{saveCampaign.error instanceof ApiError ? saveCampaign.error.message : 'Could not save this notification.'}</p>}
+        <div className="form-grid">
+          <label className="field"><span>Title</span><input className="input" required minLength={3} maxLength={160} value={campaignForm.title} onChange={(event) => setCampaignForm((form) => ({ ...form, title: event.target.value }))} /></label>
+          <label className="field"><span>Type</span><select className="input" value={campaignForm.type} onChange={(event) => setCampaignForm((form) => ({ ...form, type: event.target.value as NotificationType }))}>{notificationTypes.map((item) => <option key={item} value={item}>{labelForType(item)}</option>)}</select></label>
+          <label className="field"><span>Audience</span><select className="input" value={campaignForm.audience} onChange={(event) => setCampaignForm((form) => ({ ...form, audience: event.target.value as Campaign['audience'] }))}><option value="STUDENTS">Students</option><option value="TUTORS">Tutors</option><option value="ALL">Students and tutors</option></select></label>
+          {isSuperAdmin && <label className="field"><span>Organization scope</span><select className="input" value={campaignForm.organizationId} onChange={(event) => setCampaignForm((form) => ({ ...form, organizationId: event.target.value }))}><option value="">All active organizations</option>{organizationsQuery.data?.organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}</select></label>}
+          <label className="field form-grid-span"><span>Message</span><textarea className="input textarea" required minLength={3} maxLength={4000} value={campaignForm.body} onChange={(event) => setCampaignForm((form) => ({ ...form, body: event.target.value }))} /></label>
+          {!campaignId || campaignsQuery.data?.campaigns.find((item) => item.id === campaignId)?.status !== 'PUBLISHED'
+            ? <label className="field"><span>Schedule date and time</span><input className="input" type="datetime-local" value={campaignForm.scheduledAt} onChange={(event) => setCampaignForm((form) => ({ ...form, scheduledAt: event.target.value }))} /></label>
+            : null}
+        </div>
+        <div className="row-actions">
+          <Button disabled={saveCampaign.isPending || !campaignForm.title.trim() || !campaignForm.body.trim()} onClick={() => saveCampaign.mutate({ status: 'DRAFT' })}>{saveCampaign.isPending ? 'Saving…' : 'Save as draft'}</Button>
+          <Button disabled={saveCampaign.isPending || !campaignForm.title.trim() || !campaignForm.body.trim()} onClick={() => saveCampaign.mutate({ status: 'PUBLISHED' })}>Publish now</Button>
+          <Button variant="secondary" disabled={saveCampaign.isPending || !campaignForm.title.trim() || !campaignForm.body.trim() || !campaignForm.scheduledAt} onClick={() => saveCampaign.mutate({ status: 'SCHEDULED' })}>Schedule</Button>
+          {campaignId && <Button variant="ghost" onClick={() => { setCampaignId(''); setCampaignForm({ title: '', body: '', type: 'SYSTEM', audience: 'ALL', organizationId: '', scheduledAt: '' }); }}>Cancel editing</Button>}
+        </div>
+        {campaignsQuery.data && <div className="notification-list">
+          <h3>Managed notifications</h3>
+          {campaignsQuery.data.campaigns.length === 0 && <p className="muted">No drafts or scheduled notifications.</p>}
+          {campaignsQuery.data.campaigns.map((item) => <article className="card notification-row" key={item.id}>
+            <div className="notification-row-content"><p className="eyebrow">{item.status} · {labelForType(item.type)}</p><h3>{item.title}</h3><p>{item.body}</p><p className="muted">{item.audience} · {item.organization?.name ?? 'All active organizations'}{item.scheduledAt ? ` · ${new Date(item.scheduledAt).toLocaleString()}` : ''}</p></div>
+            <div className="row-actions"><Button variant="secondary" onClick={() => editCampaign(item)}>Edit</Button><Button variant="ghost" disabled={deleteCampaign.isPending} onClick={() => {
+              if (window.confirm('Delete this notification campaign and its delivered notifications?')) deleteCampaign.mutate(item.id);
+            }}>Delete</Button></div>
+          </article>)}
+          {deleteCampaign.error && <p className="notice notice-error" role="alert">{deleteCampaign.error instanceof ApiError ? deleteCampaign.error.message : 'Could not delete the notification campaign.'}</p>}
+        </div>}
+      </section>}
       <div className="notification-toolbar">
         <div className="row-actions" role="tablist" aria-label="Notification status">
           <Button variant={filter === 'all' ? 'primary' : 'secondary'} role="tab" aria-selected={filter === 'all'} onClick={() => { setFilter('all'); setPage(1); }}>All</Button>
@@ -78,7 +186,7 @@ export function NotificationsPage() {
             <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time>
           </div>
           <div className="row-actions">
-            {item.link && <Link className="text-link" to={item.link}>Open</Link>}
+            {item.link && <AppLink className="text-link" to={item.link}>Open</AppLink>}
             {!item.readAt && <Button variant="secondary" onClick={() => markRead.mutate(item.id)}>Mark read</Button>}
             <Button variant="ghost" onClick={() => remove.mutate(item.id)}>Delete</Button>
           </div>

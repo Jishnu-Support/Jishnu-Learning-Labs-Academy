@@ -44,6 +44,7 @@ mediaRouter.patch('/:mediaId', validateParams(mediaIdSchema), validateBody(updat
 mediaRouter.post('/:mediaId/publish', validateParams(mediaIdSchema), controller.publish);
 mediaRouter.post('/:mediaId/unpublish', validateParams(mediaIdSchema), controller.unpublish);
 mediaRouter.post('/:mediaId/retry', validateParams(mediaIdSchema), controller.retry);
+mediaRouter.post('/:mediaId/retry-upload', validateParams(mediaIdSchema), controller.retryUpload);
 mediaRouter.post('/:mediaId/cancel', validateParams(mediaIdSchema), controller.cancel);
 mediaRouter.delete('/:mediaId', validateParams(mediaIdSchema), controller.remove);
 
@@ -62,6 +63,7 @@ superAdminMediaRouter.patch('/:mediaId', validateParams(mediaIdSchema), validate
 superAdminMediaRouter.post('/:mediaId/publish', validateParams(mediaIdSchema), controller.publish);
 superAdminMediaRouter.post('/:mediaId/unpublish', validateParams(mediaIdSchema), controller.unpublish);
 superAdminMediaRouter.post('/:mediaId/retry', validateParams(mediaIdSchema), controller.retry);
+superAdminMediaRouter.post('/:mediaId/retry-upload', validateParams(mediaIdSchema), controller.retryUpload);
 superAdminMediaRouter.post('/:mediaId/cancel', validateParams(mediaIdSchema), controller.cancel);
 superAdminMediaRouter.delete('/:mediaId', validateParams(mediaIdSchema), controller.remove);
 

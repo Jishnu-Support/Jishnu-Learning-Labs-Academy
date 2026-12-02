@@ -26,7 +26,7 @@ import { AssessmentReportsPage } from './pages/assessment-reports-page';
 import { NotesPage } from './pages/notes-page';
 import { OrganizationApprovalsPage } from './pages/organization-approvals-page';
 import { OrganizationRegistrationPage } from './pages/organization-registration-page';
-import { RegisterPage } from './pages/register-page';
+import { AdminStudentRegistrationPage, RegisterPage } from './pages/register-page';
 import { StudentRegistrationStatusPage } from './pages/student-registration-status-page';
 import { TutorDetailsPage, TutorManagementPage } from './pages/tutor-page';
 import { StudentCourseDetailPage } from './pages/student-course-detail-page';
@@ -41,6 +41,7 @@ import { PaymentsManagementPage } from './pages/payments-management-page';
 import { StudentsPage } from './pages/students-page';
 import { StudentCompletedCoursesPage } from './pages/student-completed-courses-page';
 import { OpportunitiesPage } from './pages/opportunities-page';
+import { EditCustomizePage } from './pages/edit-customize-page';
 import { LearningGamesManagementPage } from './pages/learning-games-management-page';
 import { TutorGamesPage } from './pages/tutor-games-page';
 import { StudentTutorGamePage } from './components/tutor-games';
@@ -118,6 +119,7 @@ export function App() {
         <Route element={<RouteGuard roles={['STUDENT']} />}>
           <Route path="/student" element={<Dashboard role="STUDENT" />} />
           <Route path="/student/courses" element={<StudentCoursesPage />} />
+          <Route path="/student/enroll-courses" element={<StudentCourseCatalogPage />} />
           <Route path="/student/completed-courses" element={<StudentCompletedCoursesPage />} />
           <Route path="/student/opportunities" element={<OpportunitiesPage />} />
           <Route path="/student/courses/reports" element={<Navigate to="/student/courses" replace />} />
@@ -141,12 +143,13 @@ export function App() {
           <Route path="/student/attendance" element={<MyAttendancePage />} />
           <Route path="/student/knowledge" element={<TrackKnowledgePage />} />
           <Route path="/student/tutor-games/:gameId" element={<StudentTutorGamePage />} />
+          <Route path="/student/achievement" element={<MyCertificatesPage />} />
           <Route path="/student/certificates" element={<MyCertificatesPage />} />
           <Route path="/student/certificates/:certificateId" element={<CertificateDetailPage />} />
           <Route path="/student/online-classes" element={<LegacyStudentLearningRedirect tab="sessions" />} />
           <Route path="/student/experts-session" element={<LegacyStudentLearningRedirect tab="sessions" />} />
           <Route path="/student/my-attendance" element={<Navigate to="/student/attendance" replace />} />
-          <Route path="/student/my-certificates" element={<Navigate to="/student/certificates" replace />} />
+          <Route path="/student/my-certificates" element={<Navigate to="/student/achievement" replace />} />
           <Route path="/student/track-my-knowledge" element={<TrackKnowledgePage />} />
           <Route path="/student/videos-audios" element={<LegacyStudentLearningRedirect tab="media" />} />
         </Route>
@@ -164,6 +167,7 @@ export function App() {
           <Route path="/tutor/library" element={<LibraryPage />} />
           <Route path="/tutor/library/:itemId" element={<LibraryPage />} />
           <Route path="/tutor/sessions" element={<ExpertSessionsPage />} />
+          <Route path="/tutor/opportunities" element={<OpportunitiesPage />} />
           <Route path="/tutor/sessions/:sessionId/attendees" element={<SessionAttendeesPage />} />
           <Route path="/tutor/sessions/:sessionId/host" element={<SessionHostPage />} />
           <Route element={<RouteGuard roles={['TUTOR']} />}>
@@ -184,6 +188,7 @@ export function App() {
           <Route path="/org-admin/payments" element={<PaymentsManagementPage />} />
           <Route path="/org-admin/tutors/pending" element={<TutorApprovalsPage />} />
           <Route path="/org-admin/students/pending" element={<Navigate to="/org-admin" replace />} />
+          <Route path="/org-admin/students/register" element={<AdminStudentRegistrationPage />} />
           <Route path="/org-admin/create-tutor" element={<TutorManagementPage />} />
           <Route path="/org-admin/students" element={<StudentsPage />} />
           <Route path="/org-admin/tutors" element={<TutorDetailsPage />} />
@@ -202,6 +207,7 @@ export function App() {
           <Route path="/org-admin/learning/reports" element={<AssessmentReportsPage />} />
           <Route path="/org-admin/courses" element={<CoursesPage />} />
           <Route path="/org-admin/opportunities" element={<OpportunitiesPage />} />
+          <Route path="/org-admin/edit-customize" element={<EditCustomizePage />} />
           <Route path="/org-admin/courses/new" element={<CourseFormPage />} />
           <Route path="/org-admin/courses/:courseId/edit" element={<CourseFormPage />} />
           <Route path="/org-admin/courses/:courseId" element={<CourseDetailPage />} />
@@ -218,7 +224,9 @@ export function App() {
           <Route path="/super-admin/approvals" element={<MyApprovalsPage role="SUPER_ADMIN" />} />
           <Route path="/super-admin/payments" element={<PaymentsManagementPage />} />
           <Route path="/super-admin/organizations" element={<OrganizationApprovalsPage />} />
+          <Route path="/super-admin/courses" element={<CoursesPage />} />
           <Route path="/super-admin/opportunities" element={<OpportunitiesPage />} />
+          <Route path="/super-admin/edit-customize" element={<EditCustomizePage />} />
           <Route path="/super-admin/audit" element={<SuperAdminAuditPage />} />
           <Route path="/super-admin/learning/games" element={<LearningGamesManagementPage />} />
           <Route path="/super-admin/organizations/:organizationId/directories" element={<SuperAdminDirectoriesPage />} />

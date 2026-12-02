@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LearnerCategory } from '@prisma/client';
 
 const courseFields = {
   code: z.string().trim().min(2).max(24).regex(/^[A-Z0-9][A-Z0-9-]*$/, 'Use uppercase letters, numbers, and hyphens'),
@@ -6,6 +7,9 @@ const courseFields = {
   description: z.string().trim().max(5000).nullable().optional(),
   thumbnailUrl: z.string().trim().url().refine((value) => new URL(value).protocol === 'https:', 'Use a secure HTTPS thumbnail URL').nullable().optional(),
   category: z.string().trim().min(2).max(100),
+  learnerCategory: z.nativeEnum(LearnerCategory).optional(),
+  eligibleLearnerCategories: z.array(z.nativeEnum(LearnerCategory)).min(1).max(3).optional()
+    .refine((value) => !value || new Set(value).size === value.length, 'Choose each learner category only once'),
   plannedHours: z.number().int().min(1).max(10000),
   registrationMonthlyFee: z.number().positive().max(999_999_999.99).nullable().optional(),
   startDate: z.iso.date(),
@@ -38,6 +42,7 @@ export const updateCourseSchema = z.object({
 export const courseListQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
   status: z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']).optional(),
+  category: z.nativeEnum(LearnerCategory).optional(),
 });
 
 export const enrollmentListQuerySchema = z.object({
@@ -45,6 +50,7 @@ export const enrollmentListQuerySchema = z.object({
 });
 export const studentCourseListQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
+  category: z.nativeEnum(LearnerCategory).optional(),
 });
 
 export const createTopicSchema = z.object({

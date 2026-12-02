@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">Tamil Language</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <path d="M0 90C160 160 273 35 416 91s218 72 304 18V0H0Z" fill="#9B1D80" opacity=".8"/>
+  <circle cx="600" cy="318" r="126" fill="#8DC63F" opacity=".82"/>
+  <rect x="139" y="70" width="442" height="266" rx="27" fill="#fff"/>
+  <path d="M191 127h338m-338 151h338" stroke="#e1e4f0" stroke-linecap="round" stroke-width="7"/>
+  <text x="360" y="240" fill="#14246B" font-family="Noto Sans Tamil,Arial,sans-serif" font-size="82" font-weight="700" text-anchor="middle">தமிழ்</text>
+</svg>

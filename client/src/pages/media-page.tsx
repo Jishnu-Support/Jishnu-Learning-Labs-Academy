@@ -1,6 +1,7 @@
 import Hls from 'hls.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
+import { Music2 } from 'lucide-react';
 import { useAuth } from '../auth/auth-context';
 import { useSearchParams } from 'react-router-dom';
 import { ConfirmDialog, Toast } from '../components/feedback';
@@ -8,7 +9,7 @@ import { Field } from '../components/field';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
 import { Button } from '../components/ui/button';
-import { api, apiUrl, ApiError } from '../lib/api';
+import { api, apiUrl, ApiError, ensureFreshAccessToken, expireSession, refreshAfterUnauthorized, SESSION_EXPIRED_EVENT } from '../lib/api';
 
 type MediaType = 'VIDEO' | 'AUDIO';
 type MediaStatus = 'UPLOADING' | 'AWAITING_FILE' | 'PROCESSING' | 'READY' | 'FAILED';
@@ -20,6 +21,8 @@ type Media = {
   type: MediaType;
   source: MediaSource;
   youtubeVideoId: string | null;
+  mimeType: string | null;
+  originalExtension: string | null;
   status: MediaStatus;
   visibility: 'DRAFT' | 'PUBLISHED';
   freePreview: boolean;
@@ -27,7 +30,8 @@ type Media = {
   sizeBytes: number;
   courseId: string;
   topicId: string | null;
-  streamKey: string | null;
+  hasOriginalFile?: boolean;
+  originalAudioFallback?: boolean;
   course: { id: string; title: string; code: string };
   topic: { id: string; title: string } | null;
   uploadedBy: { id: string; name: string; role: string };
@@ -68,6 +72,15 @@ function extensionFor(file: File) {
   return file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
 }
 
+const allowedAudioExtensions = new Set([
+  '.mp3', '.wav', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.flac', '.wma', '.amr', '.weba', '.webm', '.mp4a', '.mpeg', '.mpg', '.mpga',
+]);
+const invalidAudioMessage = 'Please upload a valid audio file (MP3, WAV, M4A, AAC, OGG, FLAC, etc.)';
+
+function isValidAudioFile(file: File) {
+  return file.type.toLowerCase().startsWith('audio/') || allowedAudioExtensions.has(extensionFor(file));
+}
+
 function youtubeVideoId(value: string) {
   try {
     const url = new URL(value);
@@ -90,7 +103,7 @@ function sendFile(
   onProgress: (progress: number) => void,
   onRequest: (xhr: XMLHttpRequest) => void,
 ): Promise<void> {
-  return new Promise((resolvePromise, reject) => {
+  const sendAttempt = (attempt: number): Promise<void> => new Promise((resolvePromise, reject) => {
     const xhr = new XMLHttpRequest();
     onRequest(xhr);
     xhr.open('PUT', `${mediaBaseUrl}/${encodeURIComponent(mediaId)}/file`);
@@ -106,6 +119,14 @@ function sendFile(
         resolvePromise();
         return;
       }
+      if (xhr.status === 401 && attempt === 0) {
+        void refreshAfterUnauthorized().then((refreshed) => {
+          if (refreshed) sendAttempt(1).then(resolvePromise, reject);
+          else reject(new ApiError('Your session expired. Sign in again to continue.', xhr.status));
+        }, reject);
+        return;
+      }
+      if (xhr.status === 401) expireSession();
       let message = 'Upload could not be completed.';
       try {
         message = JSON.parse(xhr.responseText).error?.message ?? message;
@@ -117,6 +138,10 @@ function sendFile(
     xhr.onerror = () => reject(new Error('Network error while uploading. Retry when the connection is available.'));
     xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'));
     xhr.send(file);
+  });
+  return ensureFreshAccessToken().then((fresh) => {
+    if (!fresh) throw new ApiError('Your session expired. Sign in again to continue.', 401);
+    return sendAttempt(0);
   });
 }
 
@@ -143,12 +168,25 @@ function MediaPreview({ media, mediaBaseUrl }: { media: Media; mediaBaseUrl: str
   }, [media.type, source]);
 
   if (media.source === 'YOUTUBE' && media.youtubeVideoId) {
-    return <iframe className="media-player" src={`https://www.youtube-nocookie.com/embed/${media.youtubeVideoId}`} title={media.title} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" />;
+    return <div className="media-player-wrap youtube-player-wrap">
+      <iframe className="media-player" src={`https://www.youtube-nocookie.com/embed/${media.youtubeVideoId}`} title={media.title} loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" />
+    </div>;
   }
   if (media.type === 'AUDIO') {
-    return <audio controls preload="metadata" src={source}>Your browser cannot preview this audio.</audio>;
+    const extension = media.originalAudioFallback ? media.originalExtension ?? '.audio' : '.m4a';
+    return <div className="media-audio-card">
+      <div className="media-audio-heading"><Music2 size={20} aria-hidden="true" /><strong>{media.title}</strong>
+        <a className="media-audio-download" href={source} download={`${media.title}${extension}`}>Download audio</a>
+      </div>
+      <audio controls preload="metadata">
+        <source src={source} type={media.mimeType ?? 'audio/mp4'} />
+        Your browser cannot preview this audio.
+      </audio>
+    </div>;
   }
-  return <video ref={videoRef} controls preload="metadata" poster={`${mediaBaseUrl}/${encodeURIComponent(media.id)}/stream/thumbnail.jpg`} />;
+  return <div className="media-player-wrap video-player-wrap">
+    <video ref={videoRef} controls preload="metadata" />
+  </div>;
 }
 
 export function MediaPage({
@@ -176,9 +214,13 @@ export function MediaPage({
     source: embeddedSource ?? 'UPLOAD' as MediaSource,
   });
   const [draft, setDraft] = useState<UploadDraft>(defaultDraft);
+  const draftStorageKey = `jll-media-upload-draft:${apiPrefix}:${embeddedCourseId ?? ''}`;
+  const [restoredDraft, setRestoredDraft] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [pendingUpload, setPendingUpload] = useState<PendingUpload | null>(null);
   const xhrRef = useRef<XMLHttpRequest | null>(null);
+  const retryUploadIdRef = useRef<string | null>(null);
+  const [retryUploadId, setRetryUploadId] = useState<string | null>(null);
   const [failedUploadId, setFailedUploadId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -191,6 +233,54 @@ export function MediaPage({
   const [editDraft, setEditDraft] = useState({ title: '', description: '', courseId: '', topicId: '', freePreview: false });
   const [pendingDelete, setPendingDelete] = useState<Media | null>(null);
   const [preview, setPreview] = useState<Media | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(draftStorageKey);
+      if (!saved) return;
+      const parsed: unknown = JSON.parse(saved);
+      if (parsed && typeof parsed === 'object') {
+        const value = parsed as Partial<UploadDraft>;
+        if (
+          typeof value.title === 'string' &&
+          typeof value.description === 'string' &&
+          typeof value.courseId === 'string' &&
+          typeof value.topicId === 'string' &&
+          (value.type === 'VIDEO' || value.type === 'AUDIO') &&
+          (value.source === 'UPLOAD' || value.source === 'YOUTUBE') &&
+          typeof value.youtubeUrl === 'string' &&
+          typeof value.freePreview === 'boolean'
+        ) {
+          setDraft({
+            title: value.title,
+            description: value.description,
+            courseId: value.courseId,
+            topicId: value.topicId,
+            type: value.type,
+            source: value.source,
+            youtubeUrl: value.youtubeUrl,
+            freePreview: value.freePreview,
+          });
+          setRestoredDraft(true);
+        }
+      }
+      sessionStorage.removeItem(draftStorageKey);
+    } catch (error) {
+      console.error('Unable to restore the media upload draft', error);
+    }
+  }, [draftStorageKey]);
+
+  useEffect(() => {
+    const saveDraftBeforeRedirect = () => {
+      try {
+        sessionStorage.setItem(draftStorageKey, JSON.stringify(draft));
+      } catch (error) {
+        console.error('Unable to preserve the media upload draft', error);
+      }
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, saveDraftBeforeRedirect);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, saveDraftBeforeRedirect);
+  }, [draft, draftStorageKey]);
 
   const courses = useQuery({
     queryKey: ['media-courses', role, apiPrefix],
@@ -389,7 +479,13 @@ export function MediaPage({
 
   const chooseFile = (file: File | undefined) => {
     if (!file) return;
+    if (draft.type === 'AUDIO' && !isValidAudioFile(file)) {
+      setSelectedFile(null);
+      setErrorMessage(invalidAudioMessage);
+      return;
+    }
     setSelectedFile(file);
+    setRestoredDraft(false);
     setErrorMessage('');
   };
 
@@ -403,13 +499,31 @@ export function MediaPage({
   const retryUpload = async (event: ChangeEvent<HTMLInputElement>, media: Media) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    if (retryUploadIdRef.current === media.id) return;
+    if (media.type === 'AUDIO' && !isValidAudioFile(file)) {
+      setErrorMessage(invalidAudioMessage);
+      event.target.value = '';
+      return;
+    }
     if (media.sizeBytes > 0 && file.size !== media.sizeBytes) {
       setErrorMessage('Select the same file with its original size to retry this upload.');
       event.target.value = '';
       return;
     }
-    await transmit(media.id, file);
-    event.target.value = '';
+    retryUploadIdRef.current = media.id;
+    setRetryUploadId(media.id);
+    try {
+      if (media.status === 'FAILED' && !media.hasOriginalFile) {
+        await api(`${mediaBase}/${media.id}/retry-upload`, { method: 'POST' });
+      }
+      await transmit(media.id, file);
+    } catch (error) {
+      setErrorMessage(errorText(error));
+    } finally {
+      retryUploadIdRef.current = null;
+      setRetryUploadId(null);
+      event.target.value = '';
+    }
   };
 
   const beginEdit = (media: Media) => {
@@ -488,12 +602,12 @@ export function MediaPage({
             <input
               aria-label="Choose a media file"
               type="file"
-              accept={draft.type === 'VIDEO' ? '.mp4,.mov,.webm,.mkv,video/mp4,video/quicktime,video/webm,video/x-matroska' : '.mp3,.m4a,.aac,.wav,.ogg,audio/mpeg,audio/mp4,audio/aac,audio/wav,audio/ogg'}
+              accept={draft.type === 'VIDEO' ? '.mp4,.mov,.webm,.mkv,video/mp4,video/quicktime,video/webm,video/x-matroska' : 'audio/*,.mp3,.wav,.m4a,.aac,.ogg,.oga,.opus,.flac,.wma,.amr,.weba,.webm,.mp4a,.mpeg,.mpg,.mpga'}
               disabled={isUploading}
               onChange={(event) => chooseFile(event.target.files?.[0])}
             />
             <strong>{selectedFile ? selectedFile.name : 'Drop a file here or browse'}</strong>
-            <span>{selectedFile ? `${formatBytes(selectedFile.size)} · ${selectedFile.type || 'unknown MIME type'}` : draft.type === 'VIDEO' ? `MP4, MOV, WebM or MKV · max ${configuredLimits.data ? formatBytes(configuredLimits.data.limits.maxVideoBytes) : '…'}` : `MP3, M4A, AAC, WAV or OGG · max ${configuredLimits.data ? formatBytes(configuredLimits.data.limits.maxAudioBytes) : '…'}`}</span>
+            <span>{selectedFile ? `${formatBytes(selectedFile.size)} · ${selectedFile.type || 'unknown MIME type'}` : draft.type === 'VIDEO' ? `MP4, MOV, WebM or MKV · max ${configuredLimits.data ? formatBytes(configuredLimits.data.limits.maxVideoBytes) : '…'}` : `MP3, WAV, M4A, AAC, OGG, OGA, OPUS, FLAC, WMA, AMR, WEBA, WebM or MP4A · max ${configuredLimits.data ? formatBytes(configuredLimits.data.limits.maxAudioBytes) : '…'}`}</span>
           </label>
           )}
           {selectedFile && uploadLimit !== undefined && selectedFile.size > uploadLimit && <p className="notice notice-error">This file is above the configured upload limit.</p>}
@@ -505,6 +619,7 @@ export function MediaPage({
             </div>
           )}
           {errorMessage && <p className="notice notice-error" role="alert">{errorMessage}</p>}
+          {restoredDraft && <p className="notice" role="status">Your media form was restored after sign-in.{draft.source === 'UPLOAD' ? ' Please select the file again to continue.' : ' Continue editing the YouTube link.'}</p>}
           <div className="row-actions media-form-actions">
             {!isUploading && <Button type="button" disabled={!draft.title.trim() || !draft.courseId || courses.isLoading} onClick={() => void startUpload(false)}>Save as Draft</Button>}
             {!isUploading && <Button type="button" variant="primary" disabled={(draft.source === 'UPLOAD' && !selectedFile) || !draft.title.trim() || !draft.courseId || courses.isLoading} onClick={() => void startUpload(true)}>{draft.source === 'YOUTUBE' ? 'Save & Publish' : 'Upload & Publish'}</Button>}
@@ -540,11 +655,12 @@ export function MediaPage({
                 <div className="media-card-actions">
                   {(media.status === 'UPLOADING' || media.status === 'AWAITING_FILE') && (
                     <>
-                      <label className="button button-secondary media-retry-file">{media.status === 'AWAITING_FILE' ? 'Upload file' : 'Retry upload'}<input type="file" onChange={(event) => void retryUpload(event, media)} /></label>
+                      <label className="button button-secondary media-retry-file">{media.status === 'AWAITING_FILE' ? 'Upload file' : 'Retry upload'}<input type="file" disabled={retryUploadId === media.id} accept={media.type === 'AUDIO' ? 'audio/*,.mp3,.wav,.m4a,.aac,.ogg,.oga,.opus,.flac,.wma,.amr,.weba,.webm,.mp4a,.mpeg,.mpg,.mpga' : '.mp4,.mov,.webm,.mkv,video/mp4,video/quicktime,video/webm,video/x-matroska'} onChange={(event) => void retryUpload(event, media)} /></label>
                       {media.status === 'UPLOADING' && <Button type="button" variant="secondary" onClick={() => void api(`${mediaBase}/${media.id}/cancel`, { method: 'POST' }).then(refreshMedia).catch((error: unknown) => setErrorMessage(errorText(error)))}>Cancel</Button>}
                     </>
                   )}
-                  {media.status === 'FAILED' && <Button type="button" variant="secondary" disabled={uploadMutationInFlight} onClick={() => retryMutation.mutate(media.id)}>Retry processing</Button>}
+                  {media.status === 'FAILED' && !media.hasOriginalFile && <label className="button button-secondary media-retry-file">Retry upload<input type="file" disabled={retryUploadId === media.id} accept={media.type === 'AUDIO' ? 'audio/*,.mp3,.wav,.m4a,.aac,.ogg,.oga,.opus,.flac,.wma,.amr,.weba,.webm,.mp4a,.mpeg,.mpg,.mpga' : '.mp4,.mov,.webm,.mkv,video/mp4,video/quicktime,video/webm,video/x-matroska'} onChange={(event) => void retryUpload(event, media)} /></label>}
+                  {media.status === 'FAILED' && media.hasOriginalFile && <Button type="button" variant="secondary" disabled={uploadMutationInFlight} onClick={() => retryMutation.mutate(media.id)}>Retry processing</Button>}
                   {media.status === 'READY' && <Button type="button" variant="secondary" onClick={() => setPreview(media)}>Preview</Button>}
                   {media.status !== 'UPLOADING' && <Button type="button" variant="secondary" disabled={uploadMutationInFlight} onClick={() => beginEdit(media)}>Edit</Button>}
                   {media.status === 'READY' && <Button type="button" disabled={uploadMutationInFlight} onClick={() => visibilityMutation.mutate({ id: media.id, publish: media.visibility !== 'PUBLISHED' })}>{media.visibility === 'PUBLISHED' ? 'Unpublish' : 'Publish'}</Button>}

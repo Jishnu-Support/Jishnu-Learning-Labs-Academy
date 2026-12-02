@@ -22,6 +22,10 @@ export const createSessionSchema = z.object({
   startsAt: z.string().datetime(),
   durationMinutes: z.number().int().min(5).max(240),
   freePreview: z.boolean().optional().default(false),
+  meetingUrl: z.string().url().refine((value) => {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname === 'meet.google.com';
+  }, 'Enter a secure Google Meet link').nullable().optional(),
 });
 
 export const updateSessionSchema = createSessionSchema.partial();

@@ -30,7 +30,11 @@ function renderPracticePage(embeddedCourseId?: string) {
   );
 }
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  window.sessionStorage.removeItem('jll-practice-active:student-1:all');
+  window.sessionStorage.removeItem('jll-practice-active:student-1:course-1');
+});
 
 describe('StudentPracticePage', () => {
   it('starts an enrolled-course practice and only reveals the answer after submission', async () => {
@@ -44,14 +48,30 @@ describe('StudentPracticePage', () => {
         return {
           session: { id: 'session-1', totalQuestions: 1, answeredCount: 0, score: 0, status: 'IN_PROGRESS', expiresAt: null },
           remainingSeconds: null,
-          summary: { score: 0, maxScore: 1, accuracyPercent: 0, weakTopics: [] },
+          summary: {
+            score: 0, maxScore: 1, accuracyPercent: 0, weakTopics: [], totalQuestions: 1,
+            correctCount: 0, incorrectCount: 0, unansweredCount: 1, percentage: 0,
+            performanceLevel: 'Needs practice', timeTakenSeconds: 0,
+          },
           question: { id: 'question-1', type: 'MCQ_SINGLE', prompt: 'Choose A', options: ['A', 'B'], marks: 1, topic: 'Basics', difficulty: 'BEGINNER' },
         };
       }
       if (path === '/learning/student/practice-sessions/session-1/answers') {
         return {
           isCorrect: true, correctAnswer: 'A', explanation: 'A is correct.',
-          next: { session: { id: 'session-1', totalQuestions: 1, answeredCount: 1, score: 1, status: 'COMPLETED', expiresAt: null }, remainingSeconds: null, question: null, summary: { score: 1, maxScore: 1, accuracyPercent: 100, weakTopics: [] } },
+          next: {
+            session: { id: 'session-1', totalQuestions: 1, answeredCount: 1, score: 1, status: 'COMPLETED', expiresAt: null },
+            remainingSeconds: null, question: null,
+            summary: {
+              score: 1, maxScore: 1, accuracyPercent: 100, weakTopics: [], totalQuestions: 1,
+              correctCount: 1, incorrectCount: 0, unansweredCount: 0, percentage: 100,
+              performanceLevel: 'Excellent', timeTakenSeconds: 12,
+              review: [{
+                question: { id: 'question-1', type: 'MCQ_SINGLE', prompt: 'Choose A', options: ['A', 'B'], marks: 1, topic: 'Basics', difficulty: 'BEGINNER' },
+                submittedAnswer: 'A', correctAnswer: 'A', explanation: 'A is correct.', isCorrect: true, score: 1,
+              }],
+            },
+          },
         };
       }
       throw new Error(`Unexpected API request: ${path}`);
@@ -67,8 +87,10 @@ describe('StudentPracticePage', () => {
     fireEvent.click(screen.getByLabelText('A'));
     fireEvent.click(screen.getByRole('button', { name: 'Check answer' }));
     await waitFor(() => expect(screen.getByText(/Correct\. Answer: "A"/)).toBeInTheDocument());
-    expect(screen.getByText(/A is correct\./)).toBeInTheDocument();
-    expect(screen.getByText('Practice complete')).toBeInTheDocument();
+    expect(screen.getAllByText(/A is correct\./)).toHaveLength(2);
+    expect(screen.getByText('Practice results')).toBeInTheDocument();
+    expect(screen.getByText((_, element) => element?.tagName === 'P' && element.textContent?.includes('Correct answer: A') === true)).toBeInTheDocument();
+    expect(window.sessionStorage.getItem('jll-practice-active:student-1:all')).toBeNull();
   }, 10000);
 
   it('loads practice sets and history only for the course tab and locks its course selector', async () => {
@@ -85,5 +107,56 @@ describe('StudentPracticePage', () => {
     expect(screen.queryByLabelText('Enrolled course')).not.toBeInTheDocument();
     expect(vi.mocked(api)).toHaveBeenCalledWith('/learning/student/practice/history?courseId=course-1');
     expect(vi.mocked(api)).toHaveBeenCalledWith('/learning/student/practice-sets?courseId=course-1');
+  });
+
+  it('shows a warning from the server-provided timer when resuming timed practice', async () => {
+    window.sessionStorage.setItem('jll-practice-active:student-1:course-1', 'session-timed');
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path === '/student/courses/enrolled') return { enrollments: [{ course: { id: 'course-1', code: 'PY101', title: 'Python' } }] };
+      if (path === '/student/courses/course-1') return { course: { topics: [] } };
+      if (path === '/learning/student/practice/history?courseId=course-1') return { sessions: [] };
+      if (path === '/learning/student/practice-sets?courseId=course-1') return { practiceSets: [] };
+      if (path === '/learning/student/practice-sessions/session-timed') return {
+        session: { id: 'session-timed', totalQuestions: 2, answeredCount: 0, score: 0, status: 'IN_PROGRESS', expiresAt: new Date(Date.now() + 120_000).toISOString() },
+        remainingSeconds: 120,
+        question: { id: 'question-timed', type: 'SHORT_ANSWER', prompt: 'Answer quickly', options: null, marks: 1, topic: 'Basics', difficulty: 'BEGINNER' },
+        summary: {
+          score: 0, maxScore: 2, accuracyPercent: 0, weakTopics: [], totalQuestions: 2,
+          correctCount: 0, incorrectCount: 0, unansweredCount: 2, percentage: 0,
+          performanceLevel: 'Needs practice', timeTakenSeconds: 0,
+        },
+      };
+      throw new Error(`Unexpected API request: ${path}`);
+    });
+
+    renderPracticePage('course-1');
+    expect(await screen.findByText(/Only 2 minute\(s\) remain/)).toBeInTheDocument();
+    expect(screen.getByText('Answer quickly')).toBeInTheDocument();
+  });
+
+  it('resumes the saved active attempt after the page is mounted again', async () => {
+    window.sessionStorage.setItem('jll-practice-active:student-1:course-1', 'session-resume');
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path === '/student/courses/enrolled') return { enrollments: [{ course: { id: 'course-1', code: 'PY101', title: 'Python' } }] };
+      if (path === '/student/courses/course-1') return { course: { topics: [] } };
+      if (path === '/learning/student/practice/history?courseId=course-1') return { sessions: [] };
+      if (path === '/learning/student/practice-sets?courseId=course-1') return { practiceSets: [] };
+      if (path === '/learning/student/practice-sessions/session-resume') return {
+        session: { id: 'session-resume', totalQuestions: 2, answeredCount: 1, score: 1, status: 'IN_PROGRESS', expiresAt: null },
+        remainingSeconds: null, question: { id: 'question-next', type: 'SCENARIO', prompt: 'Apply the concept', options: null, marks: 1, topic: 'Basics', difficulty: 'INTERMEDIATE' },
+        summary: {
+          score: 1, maxScore: 2, accuracyPercent: 50, weakTopics: [], totalQuestions: 2,
+          correctCount: 1, incorrectCount: 0, unansweredCount: 1, percentage: 50,
+          performanceLevel: 'Needs practice', timeTakenSeconds: 5,
+        },
+      };
+      throw new Error(`Unexpected API request: ${path}`);
+    });
+
+    renderPracticePage('course-1');
+    expect(await screen.findByText('Apply the concept')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toBeInTheDocument();
+    expect(window.sessionStorage.getItem('jll-practice-active:student-1:course-1')).toBe('session-resume');
+    expect(vi.mocked(api)).toHaveBeenCalledWith('/learning/student/practice-sessions/session-resume');
   });
 });

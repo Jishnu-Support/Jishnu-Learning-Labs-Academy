@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">HTML</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <path d="M0 98c134 63 254-55 374-7s219 53 346-7V0H0Z" fill="#9B1D80" opacity=".83"/>
+  <circle cx="92" cy="316" r="120" fill="#8DC63F" opacity=".85"/>
+  <rect x="134" y="93" width="452" height="229" rx="22" fill="#fff"/>
+  <rect x="134" y="93" width="452" height="43" rx="22" fill="#e9eaf7"/>
+  <circle cx="163" cy="115" r="7" fill="#9B1D80"/><circle cx="188" cy="115" r="7" fill="#8DC63F"/>
+  <path d="m264 181-45 44 45 44m192-88 45 44-45 44m-79-108-45 132" fill="none" stroke="#14246B" stroke-linecap="round" stroke-linejoin="round" stroke-width="15"/>
+</svg>

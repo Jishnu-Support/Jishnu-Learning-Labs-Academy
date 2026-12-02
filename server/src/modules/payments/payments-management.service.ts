@@ -170,8 +170,11 @@ export async function confirmRegistrationPayment(actor: PaymentActor, paymentId:
     const studentProfile = payment.applicant.studentProfile;
     if (
       payment.status !== RegistrationPaymentStatus.PENDING
-      || payment.applicant.status !== AccountStatus.PENDING_PAYMENT
-      || (isStudent && (!studentProfile || studentProfile.status !== StudentStatus.PENDING))
+      || (isStudent
+        ? !studentProfile
+          || (studentProfile.status !== StudentStatus.PENDING && studentProfile.status !== StudentStatus.APPROVED)
+          || (payment.applicant.status !== AccountStatus.PENDING && payment.applicant.status !== AccountStatus.APPROVED)
+        : payment.applicant.status !== AccountStatus.PENDING)
     ) {
       throw new HttpError(409, 'This registration payment is no longer awaiting confirmation');
     }
@@ -181,29 +184,7 @@ export async function confirmRegistrationPayment(actor: PaymentActor, paymentId:
         where: { id: payment.id, organizationId, status: RegistrationPaymentStatus.PENDING },
         data: { status: RegistrationPaymentStatus.PAID, paidAt },
       });
-      const updatedStudent = await tx.user.updateMany({
-        where: { id: payment.applicantId, organizationId, role: payment.applicantRole, status: AccountStatus.PENDING_PAYMENT },
-        data: isStudent
-          ? { status: AccountStatus.APPROVED, rejectionReason: null, approvedById: actor.userId, approvedAt: paidAt, isActive: true }
-          : { status: AccountStatus.PENDING },
-      });
-      const updatedProfile = isStudent && studentProfile
-        ? await tx.studentProfile.updateMany({
-          where: {
-            id: studentProfile.id,
-            organizationId,
-            userId: payment.applicantId,
-            status: StudentStatus.PENDING,
-          },
-          data: {
-            status: StudentStatus.APPROVED,
-            rejectionReason: null,
-            approvedById: actor.userId,
-            approvedAt: paidAt,
-          },
-        })
-        : { count: 1 };
-      if (updatedPayment.count !== 1 || updatedStudent.count !== 1 || updatedProfile.count !== 1) {
+      if (updatedPayment.count !== 1) {
         throw new HttpError(409, 'This registration payment is no longer awaiting confirmation');
       }
       await tx.auditLog.create({
@@ -221,25 +202,13 @@ export async function confirmRegistrationPayment(actor: PaymentActor, paymentId:
           },
         },
       });
-      if (isStudent && studentProfile) {
-        await tx.auditLog.create({
-          data: {
-            organizationId,
-            actorId: actor.userId,
-            action: 'STUDENT_APPROVED',
-            targetType: 'StudentProfile',
-            targetId: studentProfile.id,
-            metadata: { status: AccountStatus.APPROVED, source: 'REGISTRATION_PAYMENT' },
-          },
-        });
-      }
     });
     await notifyAfterCommit(async () => {
       await notifyUsers(organizationId, [payment.applicantId], {
         type: NotificationType.PAYMENT_STATUS,
-        title: isStudent ? 'Your registration is approved' : 'Tutor registration payment verified',
+        title: isStudent ? 'Your registration payment is confirmed' : 'Tutor registration payment verified',
         body: isStudent
-          ? 'Your registration payment is confirmed. You can now sign in to the Student Portal.'
+          ? 'Your registration payment is confirmed. Your Student registration is still awaiting administrator approval.'
           : 'Your payment is confirmed. Your Tutor registration is now awaiting Org Admin approval.',
         link: isStudent ? '/student/login' : '/tutor/login',
         dedupeKey: `registration-payment-confirmed:${payment.id}:applicant`,
@@ -249,7 +218,9 @@ export async function confirmRegistrationPayment(actor: PaymentActor, paymentId:
       id: payment.id,
       status: RegistrationPaymentStatus.PAID,
       paidAt,
-      accountStatus: isStudent ? AccountStatus.APPROVED : AccountStatus.PENDING,
+      accountStatus: isStudent
+        ? (payment.applicant.status === AccountStatus.APPROVED ? AccountStatus.APPROVED : AccountStatus.PENDING)
+        : AccountStatus.PENDING,
     };
   }
 

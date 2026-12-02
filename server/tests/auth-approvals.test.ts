@@ -6,6 +6,7 @@ import { AccountStatus, OrganizationStatus, PrismaClient, RegistrationPaymentSta
 import { app } from '../src/app.js';
 import { env } from '../src/config/env.js';
 import * as organizationService from '../src/modules/organizations/organizations.service.js';
+import { localDiskStorage } from '../src/modules/notes/storage.service.js';
 import { createOrganizationRegistrationLimiter, createPublicBrandLimiter, publicBrandRouter } from '../src/modules/organizations/organizations.routes.js';
 
 const prisma = new PrismaClient();
@@ -13,6 +14,7 @@ const password = 'TestPass!1234';
 const prefix = `phase1a-${Date.now()}`;
 const createdUserIds: string[] = [];
 const createdOrganizationIds: string[] = [];
+const registrationPdf = Buffer.from('%PDF-1.4\n%registration-test\n');
 let previousPlatformOwnerId: string | null = null;
 
 async function makeOrganization(name: string, code: string) {
@@ -85,7 +87,7 @@ async function makeUser(
 async function registrationDetails(organizationCode: string, suffix: string) {
   const organization = await prisma.organization.findFirstOrThrow({ where: { code: organizationCode }, select: { id: true } });
   let course = await prisma.course.findFirst({
-    where: { organizationId: organization.id, status: 'PUBLISHED', registrationMonthlyFee: { gt: 0 } },
+    where: { organizationId: organization.id, status: 'PUBLISHED', learnerCategory: 'PROFESSIONAL', registrationMonthlyFee: { gt: 0 } },
     select: { id: true },
   });
   if (!course) {
@@ -122,10 +124,16 @@ async function registrationDetails(organizationCode: string, suffix: string) {
     password,
     fatherName: 'Sample Father',
     motherName: 'Sample Mother',
+    learnerCategory: 'PROFESSIONAL',
+    gender: 'FEMALE',
+    passedOutYear: '2021',
+    professionalRole: 'EMPLOYEE',
+    organizationName: 'Example Test Organization',
     interestedCourseId: course.id,
     paymentMethod: 'UPI',
     transactionReference: `TX-${prefix}-${suffix}`,
     reportedPaid: true,
+    piiConsent: true,
     termsAccepted: true,
   };
 }
@@ -148,8 +156,31 @@ function orgAdminLogin(organizationCode: string, email: string) {
   return request(app).post('/api/auth/org-admin/login').send({ organizationCode, email, password });
 }
 
+function studentRegistrationRequest(
+  input: Record<string, unknown>,
+  path = '/api/auth/students/register',
+  includeDocuments = true,
+) {
+  const req = request(app).post(path);
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined) req.field(key, String(value));
+  }
+  const category = input.learnerCategory;
+  const fields = category === 'SCHOOL'
+    ? ['aadhaarCard', 'schoolTenthMarksheet', 'schoolStudentIdCard']
+    : category === 'COLLEGE'
+      ? ['aadhaarCard', 'collegeTenthMarksheet', 'collegeTwelfthMarksheet', 'collegeIdCard']
+      : ['aadhaarCard', 'professionalTenthCertificate', 'professionalTwelfthCertificate', 'professionalDegreeCertificate'];
+  if (includeDocuments) {
+    for (const field of fields) {
+      req.attach(field, registrationPdf, { filename: `${field}.pdf`, contentType: 'application/pdf' });
+    }
+  }
+  return req;
+}
+
 async function registerStudent(organizationCode: string, studentId: string, suffix: string) {
-  const response = await request(app).post('/api/auth/students/register').send({
+  const response = await studentRegistrationRequest({
     organizationCode,
     studentId,
     ...await registrationDetails(organizationCode, suffix),
@@ -194,6 +225,11 @@ afterAll(async () => {
   const organizationIds = [...new Set(createdOrganizationIds)];
   const userIds = [...new Set(createdUserIds)];
   if (organizationIds.length) {
+    const storedRegistrationDocuments = await prisma.studentRegistrationDocument.findMany({
+      where: { organizationId: { in: organizationIds } },
+      select: { storageKey: true },
+    });
+    await Promise.all(storedRegistrationDocuments.map(({ storageKey }) => localDiskStorage.remove(storageKey)));
     await prisma.registrationPayment.deleteMany({ where: { organizationId: { in: organizationIds } } });
     await prisma.course.deleteMany({ where: { organizationId: { in: organizationIds } } });
     await prisma.note.deleteMany({ where: { organizationId: { in: organizationIds } } });
@@ -522,7 +558,33 @@ describe('multi-organization authentication and approvals', () => {
     expect(options.body.data.courses.map((course: { id: string }) => course.id)).toContain(firstFields.interestedCourseId);
     expect(options.body.data.courses.map((course: { id: string }) => course.id)).toContain(unpricedCourse.id);
     expect(options.body.data.courses.map((course: { id: string }) => course.id)).not.toContain(secondFields.interestedCourseId);
-    const termsNotAccepted = await request(app).post('/api/auth/students/register').send({
+    const publicOptions = await request(app).get('/api/auth/registration-courses');
+    expect(publicOptions.status).toBe(200);
+    expect(publicOptions.body.data.courses.map((course: { id: string }) => course.id)).toContain(firstFields.interestedCourseId);
+    expect(publicOptions.body.data.courses.map((course: { id: string }) => course.id)).toContain(secondFields.interestedCourseId);
+    const schoolCourse = await prisma.course.create({
+      data: {
+        organizationId: first.id,
+        code: `${prefix}-SCHOOL-MATH`,
+        title: 'School Maths',
+        category: 'Mathematics',
+        learnerCategory: 'SCHOOL',
+        eligibleLearnerCategories: ['SCHOOL'],
+        plannedHours: 10,
+        registrationMonthlyFee: 250,
+        startDate: new Date('2026-01-01T00:00:00.000Z'),
+        endDate: new Date('2027-01-01T00:00:00.000Z'),
+        status: 'PUBLISHED',
+      },
+    });
+    const schoolOptions = await request(app).get('/api/auth/registration-courses?category=SCHOOL');
+    expect(schoolOptions.status).toBe(200);
+    expect(schoolOptions.body.data.courses.map((course: { id: string }) => course.id)).toContain(schoolCourse.id);
+    expect(schoolOptions.body.data.courses.map((course: { id: string }) => course.id)).not.toContain(firstFields.interestedCourseId);
+    const invalidCategory = await request(app).get('/api/auth/registration-courses?category=UNKNOWN');
+    expect(invalidCategory.status).toBe(400);
+
+    const termsNotAccepted = await studentRegistrationRequest({
       organizationCode: first.code,
       studentId: `${prefix}-terms-not-accepted`,
       ...firstFields,
@@ -530,7 +592,7 @@ describe('multi-organization authentication and approvals', () => {
     });
     expect(termsNotAccepted.status).toBe(400);
 
-    const paymentDetailsMissing = await request(app).post('/api/auth/students/register').send({
+    const paymentDetailsMissing = await studentRegistrationRequest({
       organizationCode: first.code,
       studentId: `${prefix}-payment-details-missing`,
       ...firstFields,
@@ -539,14 +601,21 @@ describe('multi-organization authentication and approvals', () => {
     });
     expect(paymentDetailsMissing.status).toBe(400);
 
-    const identityDetailsMissing = await request(app).post('/api/auth/students/register').send({
+    const optionalIdentityDetails = await registrationDetails(first.code!, 'optional-identity-student');
+    const identityDetailsMissing = await studentRegistrationRequest({
       organizationCode: first.code,
-      studentId: `${prefix}-identity-details-missing`,
-      ...firstFields,
+      ...optionalIdentityDetails,
     });
-    expect(identityDetailsMissing.status).toBe(400);
+    expect(identityDetailsMissing.status, JSON.stringify(identityDetailsMissing.body)).toBe(201);
+    const optionalIdentityStudentId = identityDetailsMissing.body.data.user.id as string;
+    createdUserIds.push(optionalIdentityStudentId);
+    const optionalIdentityProfile = await prisma.studentProfile.findUniqueOrThrow({
+      where: { userId: optionalIdentityStudentId },
+      select: { aadhaarEncrypted: true, apaarIdEncrypted: true },
+    });
+    expect(optionalIdentityProfile).toEqual({ aadhaarEncrypted: null, apaarIdEncrypted: null });
 
-    const invalidIdentityDetails = await request(app).post('/api/auth/students/register').send({
+    const invalidIdentityDetails = await studentRegistrationRequest({
       organizationCode: first.code,
       studentId: `${prefix}-identity-details-invalid`,
       ...firstFields,
@@ -564,7 +633,15 @@ describe('multi-organization authentication and approvals', () => {
     });
     expect(tutorPaymentNotConfirmed.status).toBe(400);
 
-    const wrongTenantCourse = await request(app).post('/api/auth/students/register').send({
+    const categoryMismatch = await studentRegistrationRequest({
+      organizationCode: first.code,
+      studentId: `${prefix}-category-mismatch`,
+      ...firstFields,
+      learnerCategory: 'SCHOOL',
+    });
+    expect(categoryMismatch.status).toBe(400);
+
+    const wrongTenantCourse = await studentRegistrationRequest({
       organizationCode: first.code,
       studentId: `${prefix}-wrong-course`,
       ...firstFields,
@@ -573,7 +650,7 @@ describe('multi-organization authentication and approvals', () => {
     expect(wrongTenantCourse.status).toBe(400);
 
     const identityValues = { aadhaarNumber: '2000-0000-0009', apaarId: '9876 5432 1098', piiConsent: true };
-    const studentRegistration = await request(app).post('/api/auth/students/register').send({
+    const studentRegistration = await studentRegistrationRequest({
       organizationCode: first.code,
       studentId: `${prefix}-private-student`,
       ...firstFields,
@@ -588,10 +665,10 @@ describe('multi-organization authentication and approvals', () => {
       where: { userId: studentId },
       select: {
         aadhaarEncrypted: true, aadhaarLast4: true, apaarIdEncrypted: true, apaarIdLast4: true,
-        piiConsentAt: true, termsAcceptedAt: true, interestedCourse: true,
+        piiConsentAt: true, termsAcceptedAt: true, interestedCourse: true, learnerCategory: true,
       },
     });
-    expect(studentProfile).toMatchObject({ aadhaarLast4: '0009', apaarIdLast4: '1098' });
+    expect(studentProfile).toMatchObject({ aadhaarLast4: '0009', apaarIdLast4: '1098', learnerCategory: 'PROFESSIONAL' });
     expect(studentProfile.interestedCourse).toContain('Registration Course');
     expect(studentProfile.aadhaarEncrypted).not.toContain(identityValues.aadhaarNumber);
     expect(studentProfile.apaarIdEncrypted).not.toContain(identityValues.apaarId);
@@ -603,7 +680,7 @@ describe('multi-organization authentication and approvals', () => {
     });
     expect(JSON.stringify(accountAudit.metadata)).not.toContain(identityValues.aadhaarNumber);
     expect(JSON.stringify(accountAudit.metadata)).not.toContain(identityValues.apaarId);
-    const duplicateEmail = await request(app).post('/api/auth/students/register').send({
+    const duplicateEmail = await studentRegistrationRequest({
       organizationCode: first.code,
       studentId: `${prefix}-duplicate-email`,
       ...firstFields,
@@ -621,6 +698,11 @@ describe('multi-organization authentication and approvals', () => {
     expect(JSON.stringify(tutorRegistration.body)).not.toContain(identityValues.aadhaarNumber);
     const tutorId = tutorRegistration.body.data.user.id as string;
     createdUserIds.push(tutorId);
+    const tutorProfile = await prisma.tutorProfile.findUniqueOrThrow({
+      where: { userId: tutorId },
+      select: { learnerCategory: true },
+    });
+    expect(tutorProfile.learnerCategory).toBe('PROFESSIONAL');
     const admin = await makeUser(first.id, Role.ORG_ADMIN, 'registration-review-admin');
     const adminCookie = cookieHeader(await orgAdminLogin(first.code!, admin.email));
     const tutorRegistrationPayment = await prisma.registrationPayment.findFirstOrThrow({
@@ -638,17 +720,260 @@ describe('multi-organization authentication and approvals', () => {
     expect(JSON.stringify(visibleTutor)).not.toContain(identityValues.aadhaarNumber);
     const tutorIdentifier = 'TUT-REGISTRATION-REVIEW';
     await makeUser(first.id, Role.TUTOR, 'registration-review-tutor', AccountStatus.APPROVED, tutorIdentifier);
-    const tutorCookie = cookieHeader(await tutorLogin(first.code!, tutorIdentifier));
     const registrationPaymentConfirmation = await confirmOfflineRegistrationPayment(first.id, studentId, adminCookie);
     expect(registrationPaymentConfirmation.status).toBe(200);
-    expect(registrationPaymentConfirmation.body.data.accountStatus).toBe(AccountStatus.APPROVED);
-    const studentList = await request(app).get('/api/tutor/registrations?status=APPROVED').set('Cookie', tutorCookie);
+    expect(registrationPaymentConfirmation.body.data.accountStatus).toBe(AccountStatus.PENDING);
+    const studentList = await request(app).get('/api/org-admin/students/registrations?status=PENDING').set('Cookie', adminCookie);
     const visibleStudent = studentList.body.data.registrations.find((registration: { user: { id: string } }) => registration.user.id === studentId);
     expect(visibleStudent).toBeDefined();
     expect(visibleStudent).not.toHaveProperty('aadhaarNumber');
     expect(visibleStudent).not.toHaveProperty('apaarId');
     expect(visibleStudent).not.toHaveProperty('fatherName');
     expect(visibleStudent).not.toHaveProperty('motherName');
+  });
+
+  it('stores the required documents and category details for School, College, and Professional students', async () => {
+    const organization = await makeOrganization(`${prefix} Category Registration`, `${prefix}-category-registration`);
+    const schoolCourse = await prisma.course.create({
+      data: {
+        organizationId: organization.id,
+        code: `${prefix}-SCHOOL`,
+        title: 'School Course',
+        category: 'School',
+        learnerCategory: 'SCHOOL',
+        eligibleLearnerCategories: ['SCHOOL'],
+        plannedHours: 10,
+        registrationMonthlyFee: 250,
+        startDate: new Date('2026-01-01T00:00:00.000Z'),
+        endDate: new Date('2027-01-01T00:00:00.000Z'),
+        status: 'PUBLISHED',
+      },
+    });
+    const collegeCourse = await prisma.course.create({
+      data: {
+        organizationId: organization.id,
+        code: `${prefix}-COLLEGE`,
+        title: 'College Course',
+        category: 'College',
+        learnerCategory: 'COLLEGE',
+        eligibleLearnerCategories: ['COLLEGE'],
+        plannedHours: 10,
+        registrationMonthlyFee: 250,
+        startDate: new Date('2026-01-01T00:00:00.000Z'),
+        endDate: new Date('2027-01-01T00:00:00.000Z'),
+        status: 'PUBLISHED',
+      },
+    });
+    const professionalFields = await registrationDetails(organization.code!, 'category-professional');
+    const schoolFields = {
+      ...await registrationDetails(organization.code!, 'category-school'),
+      learnerCategory: 'SCHOOL',
+      interestedCourseId: schoolCourse.id,
+      gender: 'MALE',
+      passedOutYear: undefined,
+      professionalRole: undefined,
+      organizationName: undefined,
+    };
+    const collegeFields = {
+      ...await registrationDetails(organization.code!, 'category-college'),
+      learnerCategory: 'COLLEGE',
+      interestedCourseId: collegeCourse.id,
+      gender: 'FEMALE',
+      collegeName: 'Example College',
+      registerNumber: 'COL-REG-1001',
+      pursuingYear: '2',
+      passedOutYear: undefined,
+      professionalRole: undefined,
+      organizationName: undefined,
+    };
+    const categoryInputs = [
+      { input: schoolFields, expected: ['AADHAAR_CARD', 'SCHOOL_10TH_MARKSHEET', 'SCHOOL_STUDENT_ID_CARD'] },
+      { input: collegeFields, expected: ['AADHAAR_CARD', 'COLLEGE_10TH_MARKSHEET', 'COLLEGE_12TH_MARKSHEET', 'COLLEGE_ID_CARD'] },
+      {
+        input: { ...professionalFields, gender: 'FEMALE', professionalRole: 'HOMEMAKER', organizationName: undefined },
+        expected: [
+          'AADHAAR_CARD',
+          'PROFESSIONAL_10TH_CERTIFICATE',
+          'PROFESSIONAL_12TH_CERTIFICATE',
+          'PROFESSIONAL_DEGREE_CERTIFICATE',
+        ],
+      },
+    ];
+    for (const { input, expected } of categoryInputs) {
+      const registration = await studentRegistrationRequest(input);
+      expect(registration.status, JSON.stringify(registration.body)).toBe(201);
+      const userId = registration.body.data.user.id as string;
+      createdUserIds.push(userId);
+      const profile = await prisma.studentProfile.findUniqueOrThrow({
+        where: { userId },
+        select: {
+          learnerCategory: true,
+          gender: true,
+          collegeName: true,
+          registerNumber: true,
+          pursuingYear: true,
+          passedOutYear: true,
+          professionalRole: true,
+          organizationName: true,
+          registrationDocuments: { select: { type: true } },
+        },
+      });
+      expect(profile.registrationDocuments.map(({ type }) => type).sort()).toEqual(expected.sort());
+      if (input.learnerCategory === 'COLLEGE') {
+        expect(profile).toMatchObject({
+          learnerCategory: 'COLLEGE',
+          gender: 'FEMALE',
+          collegeName: 'Example College',
+          registerNumber: 'COL-REG-1001',
+          pursuingYear: '2',
+        });
+      }
+      if (input.learnerCategory === 'PROFESSIONAL') {
+        expect(profile).toMatchObject({ professionalRole: 'HOMEMAKER', organizationName: null });
+      }
+    }
+
+    const duplicateCollege = await studentRegistrationRequest({
+      ...collegeFields,
+      email: `${prefix}-duplicate-college-registration@example.test`,
+    });
+    expect(duplicateCollege.status).toBe(409);
+
+    const missingDocuments = await studentRegistrationRequest({
+      ...schoolFields,
+      email: `${prefix}-missing-documents@example.test`,
+    }, '/api/auth/students/register', false);
+    expect(missingDocuments.status).toBe(400);
+  });
+
+  it('registers students from the authenticated Org Admin tenant and audits private document access', async () => {
+    const organization = await makeOrganization(`${prefix} Admin Student Registration`, `${prefix}-admin-student-registration`);
+    const otherOrganization = await makeOrganization(`${prefix} Other Student Registration`, `${prefix}-other-student-registration`);
+    const { password: registrationPassword, ...fields } = await registrationDetails(organization.code!, 'admin-created-student');
+    expect(registrationPassword).toBe(password);
+    const admin = await makeUser(organization.id, Role.ORG_ADMIN, 'admin-student-registration-admin');
+    const otherAdmin = await makeUser(otherOrganization.id, Role.ORG_ADMIN, 'other-student-registration-admin');
+    const superAdmin = await makeUser(null, Role.SUPER_ADMIN, 'student-registration-document-super-admin');
+    const adminCookie = cookieHeader(await orgAdminLogin(organization.code!, admin.email));
+    const otherAdminCookie = cookieHeader(await orgAdminLogin(otherOrganization.code!, otherAdmin.email));
+    const superAdminCookie = cookieHeader(await request(app).post('/api/auth/super-admin/login').send({
+      email: superAdmin.email,
+      password,
+    }));
+
+    const registration = await studentRegistrationRequest({
+      ...fields,
+      organizationCode: otherOrganization.code,
+      gender: 'MALE',
+      passedOutYear: '2022',
+      professionalRole: 'ENTREPRENEUR',
+      organizationName: undefined,
+    }, '/api/students/register').set('Cookie', adminCookie);
+    expect(registration.status, JSON.stringify(registration.body)).toBe(201);
+    expect(registration.body.data).not.toHaveProperty('registrationAccessToken');
+    expect(registration.body.data).not.toHaveProperty('passwordHash');
+    expect(registration.body.data.temporaryPassword).toEqual(expect.any(String));
+    const student = await prisma.user.findFirstOrThrow({
+      where: { email: fields.email },
+      select: {
+        id: true,
+        organizationId: true,
+        status: true,
+        mustChangePassword: true,
+        studentProfile: { select: { id: true, studentId: true, learnerCategory: true, professionalRole: true } },
+      },
+    });
+    createdUserIds.push(student.id);
+    expect(student).toMatchObject({
+      organizationId: organization.id,
+      status: AccountStatus.PENDING,
+      mustChangePassword: true,
+      studentProfile: { learnerCategory: 'PROFESSIONAL', professionalRole: 'ENTREPRENEUR' },
+    });
+    const payment = await prisma.registrationPayment.findFirstOrThrow({
+      where: { organizationId: organization.id, applicantId: student.id },
+      select: { status: true, reportedPaid: true },
+    });
+    expect(payment).toEqual({ status: RegistrationPaymentStatus.PENDING, reportedPaid: true });
+
+    const document = await prisma.studentRegistrationDocument.findFirstOrThrow({
+      where: { organizationId: organization.id, studentProfileId: student.studentProfile!.id },
+      select: { id: true, type: true },
+    });
+    const studentDetails = await request(app)
+      .get(`/api/students/${encodeURIComponent(student.studentProfile!.studentId)}`)
+      .set('Cookie', adminCookie);
+    expect(studentDetails.status).toBe(200);
+    expect(studentDetails.body.data.student.registrationDocuments.map((item: { type: string }) => item.type).sort()).toEqual([
+      'AADHAAR_CARD',
+      'PROFESSIONAL_10TH_CERTIFICATE',
+      'PROFESSIONAL_12TH_CERTIFICATE',
+      'PROFESSIONAL_DEGREE_CERTIFICATE',
+    ]);
+    expect(studentDetails.body.data.student.registrationDocuments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: document.id, type: document.type }),
+    ]));
+    const adminDocument = await request(app)
+      .get(`/api/students/${encodeURIComponent(student.studentProfile!.studentId)}/registration-documents/${document.id}`)
+      .set('Cookie', adminCookie);
+    expect(adminDocument.status).toBe(200);
+    expect(adminDocument.headers['content-type']).toContain('application/pdf');
+    expect(adminDocument.headers['cache-control']).toBe('private, no-store');
+    expect((await request(app)
+      .get(`/api/students/${encodeURIComponent(student.studentProfile!.studentId)}/registration-documents/${document.id}`)
+      .set('Cookie', otherAdminCookie)).status).toBe(404);
+
+    const superAdminDocumentPath = `/api/super-admin/organizations/${organization.id}/directories/students/${encodeURIComponent(student.studentProfile!.studentId)}/registration-documents/${document.id}`;
+    expect((await request(app).get(superAdminDocumentPath).set('Cookie', superAdminCookie)).status).toBe(400);
+    const auditedSuperAdminDocument = await request(app)
+      .get(superAdminDocumentPath)
+      .set('Cookie', superAdminCookie)
+      .set('X-Access-Reason', 'Verify student registration records');
+    expect(auditedSuperAdminDocument.status).toBe(200);
+    expect(await prisma.auditLog.count({
+      where: { organizationId: organization.id, actorId: admin.id, action: 'STUDENT_REGISTRATION_DOCUMENT_ACCESSED', targetId: document.id },
+    })).toBe(1);
+    expect(await prisma.auditLog.count({
+      where: { organizationId: organization.id, actorId: superAdmin.id, action: 'STUDENT_REGISTRATION_DOCUMENT_ACCESSED', targetId: document.id },
+    })).toBe(1);
+  });
+
+  it('registers a Student without Organization Code or Student ID and persists the simulated Cash payment', async () => {
+    const organization = await makeOrganization(`${prefix} Public Registration`, `${prefix}-public-registration`);
+    const fields = await registrationDetails(organization.code!, 'public-registration-student');
+    const options = await request(app).get('/api/auth/registration-courses');
+    expect(options.status).toBe(200);
+    expect(options.body.data.courses.map((course: { id: string }) => course.id)).toContain(fields.interestedCourseId);
+
+    const registration = await studentRegistrationRequest({
+      ...fields,
+      paymentMethod: 'CASH',
+      transactionReference: `DEMO-SIM-${prefix}`,
+      reportedPaid: true,
+    });
+    expect(registration.status, JSON.stringify(registration.body)).toBe(201);
+    const userId = registration.body.data.user.id as string;
+    createdUserIds.push(userId);
+    expect(registration.body.data.registration).toMatchObject({
+      studentId: expect.stringMatching(/^STU-[A-F0-9]{16}$/),
+      course: { id: fields.interestedCourseId },
+      organization: { code: organization.code },
+      paymentMethod: 'CASH',
+      paymentStatus: RegistrationPaymentStatus.PENDING,
+      demoPaymentCompleted: true,
+      transactionReference: `DEMO-SIM-${prefix}`,
+    });
+    const storedPayment = await prisma.registrationPayment.findFirstOrThrow({
+      where: { organizationId: organization.id, applicantId: userId },
+      select: { status: true, paymentMethod: true, transactionReference: true, reportedPaid: true, amount: true },
+    });
+    expect(storedPayment).toMatchObject({
+      status: RegistrationPaymentStatus.PENDING,
+      paymentMethod: 'CASH',
+      transactionReference: `DEMO-SIM-${prefix}`,
+      reportedPaid: true,
+    });
+    expect(storedPayment.amount.toNumber()).toBe(250);
   });
 
   it('confirms Student and Tutor payments, activates Students, and keeps Tutor approval manual', async () => {
@@ -668,13 +993,13 @@ describe('multi-organization authentication and approvals', () => {
     expect(registration.status).toBe(201);
     const student = registration.body.data.user as { id: string; status: AccountStatus; studentProfile: { studentId: string } };
     const statusToken = registration.body.data.registrationAccessToken as string;
-    expect(student.status).toBe(AccountStatus.PENDING_PAYMENT);
-    expect((await studentLogin(first.code!, student.studentProfile.studentId)).body.error.message).toContain('awaiting payment verification');
+    expect(student.status).toBe(AccountStatus.PENDING);
+    expect((await studentLogin(first.code!, student.studentProfile.studentId)).body.error.message).toContain('pending Tutor approval');
     const pendingStatus = await request(app).post('/api/auth/students/registration-status').send({ token: statusToken });
     expect(pendingStatus.status).toBe(200);
     expect(pendingStatus.body.data).toMatchObject({
       paymentStatus: 'PENDING',
-      accountStatus: 'PENDING_PAYMENT',
+      accountStatus: 'PENDING',
       course: { title: expect.stringContaining('Registration Course') },
       amount: 250,
     });
@@ -702,28 +1027,25 @@ describe('multi-organization authentication and approvals', () => {
     expect(superAdminPayments.status).toBe(200);
     expect(superAdminPayments.body.data.payments.some((item: { id: string }) => item.id === payment.id)).toBe(true);
     expect((await request(app).put(`/api/payments/registration/${payment.id}/confirm`).set('Cookie', otherAdminCookie)).status).toBe(404);
-    expect((await request(app).post(`/api/tutor/registrations/${student.studentProfile.studentId}/approve`).set('Cookie', tutorCookie).send({})).status).toBe(409);
+    expect((await request(app).post(`/api/tutor/registrations/${student.studentProfile.studentId}/approve`).set('Cookie', tutorCookie).send({})).status).toBe(404);
 
     const confirmation = await request(app).put(`/api/payments/registration/${payment.id}/confirm`).set('Cookie', adminCookie);
     expect(confirmation.status).toBe(200);
-    expect(confirmation.body.data.accountStatus).toBe(AccountStatus.APPROVED);
+    expect(confirmation.body.data.accountStatus).toBe(AccountStatus.PENDING);
     expect(await prisma.auditLog.count({ where: { organizationId: first.id, actorId: adminA.id, action: 'STUDENT_REGISTRATION_PAYMENT_CONFIRMED' } })).toBe(1);
-    expect(await prisma.auditLog.count({
-      where: { organizationId: first.id, actorId: adminA.id, action: 'STUDENT_APPROVED', targetId: (await prisma.studentProfile.findUniqueOrThrow({ where: { userId: student.id } })).id },
-    })).toBe(1);
-    expect((await studentLogin(first.code!, student.studentProfile.studentId)).status).toBe(200);
+    expect((await studentLogin(first.code!, student.studentProfile.studentId)).status).toBe(403);
     expect((await request(app)
       .post(`/api/tutor/registrations/${encodeURIComponent(student.studentProfile.studentId)}/approve`)
       .set('Cookie', tutorCookie)
-      .send({})).status).toBe(409);
+      .send({})).status).toBe(404);
     const approvedStatus = await request(app).post('/api/auth/students/registration-status').send({ token: statusToken });
-    expect(approvedStatus.body.data).toMatchObject({ paymentStatus: 'PAID', accountStatus: AccountStatus.APPROVED });
+    expect(approvedStatus.body.data).toMatchObject({ paymentStatus: 'PAID', accountStatus: AccountStatus.PENDING });
 
     const newTutorIdentifier = `TUT-PAYMENT-REVIEW-${Date.now()}`;
     const tutorRegistration = await registerTutor(first.code!, newTutorIdentifier, 'payment-tutor-review');
     expect(tutorRegistration.status).toBe(201);
     const registeredTutor = tutorRegistration.body.data.user as { id: string; status: AccountStatus };
-    expect(registeredTutor.status).toBe(AccountStatus.PENDING_PAYMENT);
+    expect(registeredTutor.status).toBe(AccountStatus.PENDING);
     const tutorPayment = await prisma.registrationPayment.findFirstOrThrow({
       where: { organizationId: first.id, applicantId: registeredTutor.id },
       select: { id: true },
@@ -884,7 +1206,7 @@ describe('multi-organization authentication and approvals', () => {
 
     const pendingTutorLogin = await tutorLogin(first.code!, pendingTutorIdentifier);
     expect(pendingTutorLogin.status).toBe(403);
-    expect(pendingTutorLogin.body.error.message).toContain('awaiting payment verification');
+    expect(pendingTutorLogin.body.error.message).toContain('pending organization admin approval');
     const orgAdmin = await orgAdminLogin(first.code!, adminA.email);
     expect(orgAdmin.status).toBe(200);
     const orgAdminB = await orgAdminLogin(second.code!, adminB.email);
@@ -916,28 +1238,28 @@ describe('multi-organization authentication and approvals', () => {
       .post(`/api/org-admin/students/registrations/${encodeURIComponent('ADMIN-STUDENT')}/approve`)
       .set('Cookie', cookieHeader(orgAdmin))
       .send({});
-    expect(adminStudentApproval.status).toBe(403);
-    expect((await studentLogin(first.code!, 'ADMIN-STUDENT')).status).toBe(403);
+    expect(adminStudentApproval.status).toBe(200);
+    expect((await studentLogin(first.code!, 'ADMIN-STUDENT')).status).toBe(200);
 
     const tutorCookie = cookieHeader(tutorLoginResponse);
     const registrationPaymentConfirmation = await confirmOfflineRegistrationPayment(first.id, pendingStudentRegistration.body.data.user.id as string, cookieHeader(orgAdmin));
     expect(registrationPaymentConfirmation.status).toBe(200);
-    expect(registrationPaymentConfirmation.body.data.accountStatus).toBe(AccountStatus.APPROVED);
+    expect(registrationPaymentConfirmation.body.data.accountStatus).toBe(AccountStatus.PENDING);
     const tutorTutorApprovalAttempt = await request(app)
       .post(`/api/org-admin/tutors/${pendingTutorId}/approve`)
       .set('Cookie', tutorCookie)
       .send({});
     expect(tutorTutorApprovalAttempt.status).toBe(403);
     const approveStudent = await request(app)
-      .post(`/api/tutor/registrations/${encodeURIComponent(pendingStudentId)}/approve`)
-      .set('Cookie', tutorCookie)
+      .post(`/api/org-admin/students/registrations/${encodeURIComponent(pendingStudentId)}/approve`)
+      .set('Cookie', cookieHeader(orgAdmin))
       .send({});
-    expect(approveStudent.status).toBe(409);
+    expect(approveStudent.status).toBe(200);
     expect((await studentLogin(first.code!, `${prefix}-pending-student-a`)).status).toBe(200);
     expect((await tutorLogin(first.code!, pendingTutorIdentifier)).status).toBe(200);
     const acceptedStudents = await request(app)
-      .get('/api/tutor/registrations?status=APPROVED')
-      .set('Cookie', tutorCookie);
+      .get('/api/org-admin/students/registrations?status=APPROVED')
+      .set('Cookie', cookieHeader(orgAdmin));
     const acceptedStudent = acceptedStudents.body.data.registrations.find((registration: { studentId: string }) => registration.studentId === pendingStudentId);
     expect(acceptedStudent).toBeDefined();
     expect(acceptedStudent).not.toHaveProperty('aadhaarNumber');
@@ -948,12 +1270,12 @@ describe('multi-organization authentication and approvals', () => {
     const rejectedUserId = rejectedRegistration.body.data.user.id as string;
     const rejectedPaymentConfirmation = await confirmOfflineRegistrationPayment(first.id, rejectedRegistration.body.data.user.id as string, cookieHeader(orgAdmin));
     expect(rejectedPaymentConfirmation.status).toBe(200);
-    expect(rejectedPaymentConfirmation.body.data.accountStatus).toBe(AccountStatus.APPROVED);
+    expect(rejectedPaymentConfirmation.body.data.accountStatus).toBe(AccountStatus.PENDING);
     const postPaymentRejectionAttempt = await request(app)
       .post(`/api/tutor/registrations/${encodeURIComponent(rejectedStudentId)}/reject`)
       .set('Cookie', tutorCookie)
       .send({});
-    expect(postPaymentRejectionAttempt.status).toBe(409);
+    expect(postPaymentRejectionAttempt.status).toBe(404);
     await prisma.user.update({
       where: { id: rejectedUserId },
       data: { status: AccountStatus.REJECTED, rejectionReason: null },
@@ -980,7 +1302,7 @@ describe('multi-organization authentication and approvals', () => {
       .post(`/api/tutor/registrations/${encodeURIComponent(pendingStudentId)}/approve`)
       .set('Cookie', tutorCookie)
       .send({});
-    expect(tutorApprovalAttempt.status).toBe(409);
+    expect(tutorApprovalAttempt.status).toBe(404);
     const studentCookie = cookieHeader(await studentLogin(first.code!, `${prefix}-pending-student-a`));
     const studentApprovalAttempt = await request(app)
       .post(`/api/tutor/registrations/${encodeURIComponent(pendingStudentId)}/approve`)
@@ -994,8 +1316,7 @@ describe('multi-organization authentication and approvals', () => {
     const pendingStudents = await request(app)
       .get('/api/tutor/registrations?status=PENDING')
       .set('Cookie', tutorCookie);
-    expect(pendingStudents.status).toBe(200);
-    expect(pendingStudents.body.data.registrations.some((registration: { studentId: string }) => registration.studentId === pendingStudentId)).toBe(false);
+    expect(pendingStudents.status).toBe(403);
     const acceptedTutors = await request(app)
       .get('/api/org-admin/tutors/registrations?status=APPROVED')
       .set('Cookie', cookieHeader(orgAdmin));

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">Mathematics</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <path d="M0 0h720v112c-142 53-239-49-383-5S111 146 0 100Z" fill="#9B1D80" opacity=".8"/>
+  <circle cx="101" cy="316" r="130" fill="#8DC63F" opacity=".82"/>
+  <rect x="264" y="46" width="198" height="318" rx="25" fill="#fff"/>
+  <rect x="290" y="74" width="146" height="65" rx="12" fill="#e9eaf7"/>
+  <text x="363" y="122" fill="#14246B" font-family="Arial,sans-serif" font-size="43" font-weight="700" text-anchor="middle">∑ x²</text>
+  <g fill="#9B1D80">
+    <rect x="291" y="166" width="41" height="41" rx="10"/><rect x="343" y="166" width="41" height="41" rx="10"/><rect x="395" y="166" width="41" height="41" rx="10"/>
+    <rect x="291" y="219" width="41" height="41" rx="10"/><rect x="343" y="219" width="41" height="41" rx="10"/><rect x="395" y="219" width="41" height="41" rx="10"/>
+  </g>
+  <path d="M310 295h110" stroke="#8DC63F" stroke-linecap="round" stroke-width="16"/>
+</svg>

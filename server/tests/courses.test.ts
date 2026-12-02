@@ -3,6 +3,7 @@ import request from 'supertest';
 import bcrypt from 'bcrypt';
 import {
   AccountStatus,
+  LearnerCategory,
   OrganizationStatus,
   PrismaClient,
   Role,
@@ -56,6 +57,7 @@ async function makeUser(
           create: {
             organizationId,
             studentId: `${prefix}-${suffix}`,
+            learnerCategory: LearnerCategory.PROFESSIONAL,
             status: status === AccountStatus.APPROVED ? StudentStatus.APPROVED : StudentStatus.PENDING,
           },
         },
@@ -155,6 +157,66 @@ afterAll(async () => {
 });
 
 describe('course management and student enrollment', () => {
+  it('filters by registration category and rejects incompatible enrollment while allowing shared courses', async () => {
+    const schoolCourse = await prisma.course.create({
+      data: {
+        organizationId: organization.id, code: 'CATEGORY-SCHOOL-1', title: 'School Mathematics', category: 'Mathematics',
+        learnerCategory: 'SCHOOL', eligibleLearnerCategories: ['SCHOOL'], plannedHours: 10,
+        startDate: new Date('2026-01-01T00:00:00.000Z'), endDate: new Date('2027-01-01T00:00:00.000Z'), status: 'PUBLISHED',
+      },
+    });
+    const collegeCourse = await prisma.course.create({
+      data: {
+        organizationId: organization.id, code: 'CATEGORY-COLLEGE-1', title: 'College Java', category: 'Programming',
+        learnerCategory: 'COLLEGE', eligibleLearnerCategories: ['COLLEGE'], plannedHours: 10,
+        startDate: new Date('2026-01-01T00:00:00.000Z'), endDate: new Date('2027-01-01T00:00:00.000Z'), status: 'PUBLISHED',
+      },
+    });
+    const professionalCourse = await prisma.course.create({
+      data: {
+        organizationId: organization.id, code: 'CATEGORY-PRO-1', title: 'Professional DevOps', category: 'Cloud',
+        learnerCategory: 'PROFESSIONAL', eligibleLearnerCategories: ['PROFESSIONAL'], plannedHours: 10,
+        startDate: new Date('2026-01-01T00:00:00.000Z'), endDate: new Date('2027-01-01T00:00:00.000Z'), status: 'PUBLISHED',
+      },
+    });
+    const sharedCreated = await request(app).post('/api/courses').set('Cookie', adminCookie).send({
+      ...courseInput('CATEGORY-SHARED-1', [instructor.id]),
+      title: 'Full Stack Development',
+      category: 'Web Development',
+      learnerCategory: 'COLLEGE',
+      eligibleLearnerCategories: ['COLLEGE', 'PROFESSIONAL'],
+    });
+    expect(sharedCreated.status).toBe(201);
+    expect(sharedCreated.body.data.course.eligibleLearnerCategories).toEqual(['COLLEGE', 'PROFESSIONAL']);
+    const sharedCourse = sharedCreated.body.data.course;
+    const sharedTopic = await request(app).post(`/api/courses/${sharedCourse.id}/topics`)
+      .set('Cookie', instructorCookie)
+      .send({ title: 'Shared course topic', plannedHours: 1 });
+    expect(sharedTopic.status).toBe(201);
+    expect((await request(app).post(`/api/courses/${sharedCourse.id}/publish`).set('Cookie', instructorCookie)).status).toBe(200);
+    const profile = await prisma.studentProfile.findUniqueOrThrow({ where: { userId: student.id } });
+    await prisma.studentProfile.update({ where: { id: profile.id }, data: { learnerCategory: LearnerCategory.SCHOOL } });
+
+    const schoolBrowse = await request(app).get('/api/student/courses/browse').set('Cookie', studentCookie);
+    expect(schoolBrowse.body.data.courses.map((course: { id: string }) => course.id)).toEqual([schoolCourse.id]);
+    expect((await request(app).post(`/api/student/courses/${collegeCourse.id}/enroll`).set('Cookie', studentCookie)).status).toBe(403);
+
+    await prisma.studentProfile.update({ where: { id: profile.id }, data: { learnerCategory: LearnerCategory.COLLEGE } });
+    const collegeBrowse = await request(app).get('/api/student/courses/browse').set('Cookie', studentCookie);
+    expect(new Set(collegeBrowse.body.data.courses.map((course: { id: string }) => course.id))).toEqual(new Set([collegeCourse.id, sharedCourse.id]));
+    expect((await request(app).get('/api/student/courses/browse?category=PROFESSIONAL').set('Cookie', studentCookie)).status).toBe(403);
+    expect((await request(app).post(`/api/student/courses/${professionalCourse.id}/enroll`).set('Cookie', studentCookie)).status).toBe(403);
+
+    await prisma.studentProfile.update({ where: { id: profile.id }, data: { learnerCategory: LearnerCategory.PROFESSIONAL } });
+    const professionalBrowse = await request(app).get('/api/student/courses/browse').set('Cookie', studentCookie);
+    expect(new Set(professionalBrowse.body.data.courses.map((course: { id: string }) => course.id))).toEqual(new Set([professionalCourse.id, sharedCourse.id]));
+    expect((await request(app).get(`/api/student/courses/${schoolCourse.id}`).set('Cookie', studentCookie)).status).toBe(404);
+    const enrollment = await request(app).post(`/api/student/courses/${sharedCourse.id}/enroll`).set('Cookie', studentCookie);
+    expect(enrollment.status).toBe(201);
+    expect((await request(app).get('/api/student/courses/enrolled').set('Cookie', studentCookie)).body.data.enrollments
+      .map((item: { course: { id: string } }) => item.course.id)).toContain(sharedCourse.id);
+  });
+
   it('creates tenant-scoped courses, enforces organization-unique codes, and protects instructor ownership', async () => {
     const created = await request(app).post('/api/courses').set('Cookie', adminCookie).send(courseInput('FOUNDATION-1', [instructor.id]));
     expect(created.status).toBe(201);

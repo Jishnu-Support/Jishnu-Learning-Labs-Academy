@@ -8,16 +8,24 @@ import { PracticeAnswerInput } from '../components/practice-answer-input';
 import { Button } from '../components/ui/button';
 import { ApiError, api } from '../lib/api';
 
-type QuestionType = 'MCQ_SINGLE' | 'MCQ_MULTIPLE' | 'TRUE_FALSE' | 'MATCH' | 'FILL_BLANK' | 'SHORT_ANSWER';
+type QuestionType = 'MCQ_SINGLE' | 'MCQ_MULTIPLE' | 'TRUE_FALSE' | 'MATCH' | 'FILL_BLANK' | 'FILL_IN_BLANK' | 'SHORT_ANSWER' | 'SCENARIO' | 'PRACTICAL_APPLICATION';
 type Course = { id: string; code: string; title: string };
 type Question = {
   id: string; courseId: string; topicId: string | null; type: QuestionType; prompt: string; topic: string; difficulty: string; marks: number;
-  options: unknown; correctAnswer: unknown; explanation?: string | null;
+  options: unknown; correctAnswer: unknown; explanation?: string | null; published?: boolean;
   course: Course;
 };
 type Assessment = {
   id: string; title: string; instructions: string; totalMarks: number; passMark: number; durationMinutes: number;
   status: string; opensAt: string | null; closesAt: string | null; maxAttempts: number;
+  kind?: 'MOCK_TEST' | 'FINAL_REVIEW';
+  sequenceOrder?: number;
+  sequentialUnlock?: boolean;
+  unlockMode?: 'SUBMIT' | 'PASS';
+  passingPercentage?: number;
+  manuallyLocked?: boolean;
+  finalUnlockMode?: 'ALL_MOCKS_COMPLETED' | 'ALL_MOCKS_PASSED' | 'MANUAL_APPROVAL';
+  progressionLocked?: boolean;
   resultReleaseMode: 'IMMEDIATE' | 'MANUAL'; answerReviewAllowed: boolean; course: Course;
   shuffleQuestions: boolean; shuffleOptions: boolean; weight: number | null;
   locked?: boolean;
@@ -33,13 +41,34 @@ type PracticeSession = {
   session: { id: string; totalQuestions: number; answeredCount: number; score: number; status: string; expiresAt: string | null; practiceSet?: { title: string } | null };
   remainingSeconds: number | null;
   question: LearningQuestion | null;
-  summary: { score: number; maxScore: number; accuracyPercent: number; weakTopics: string[] };
+  summary: {
+    score: number; maxScore: number; accuracyPercent: number; weakTopics: string[];
+    totalQuestions: number; correctCount: number; incorrectCount: number; unansweredCount: number;
+    percentage: number; performanceLevel: string; timeTakenSeconds: number;
+    review?: Array<{
+      question: LearningQuestion; submittedAnswer: unknown; correctAnswer: unknown;
+      explanation: string | null; isCorrect: boolean; score: number;
+    }>;
+  };
 };
 type PracticeSetSummary = {
   id: string; title: string; courseId: string; topic: string; difficulty: string; published: boolean; questionCount: number;
+  timeLimitMinutes: number | null;
   course: Course; locked?: boolean;
 };
 type PracticeSetDetail = PracticeSetSummary & { questions: Array<Question & { courseTopic: { id: string; title: string } | null }> };
+type ImportedQuestionDraft = {
+  type: QuestionType; prompt: string; options?: unknown; correctAnswer?: unknown; topic: string;
+  difficulty: string; marks: number; explanation?: string | null;
+};
+type QuestionImport = {
+  id: string; courseId: string; originalName: string; questions: ImportedQuestionDraft[];
+  publishedQuestionIds: string[] | null; status: string; course: Course; createdAt: string;
+};
+type EditableImportedQuestion = {
+  type: QuestionType; prompt: string; optionsText: string; correctAnswerText: string; topic: string;
+  difficulty: string; marks: string; explanation: string;
+};
 type Attempt = {
   id: string; status: string; remainingSeconds: number; timeTakenSeconds: number | null;
   score: number | null; percentage: number | null; passed: boolean | null;
@@ -48,14 +77,19 @@ type Attempt = {
   questions: LearningQuestion[];
 };
 
-const questionTypes: QuestionType[] = ['MCQ_SINGLE', 'MCQ_MULTIPLE', 'TRUE_FALSE', 'MATCH', 'FILL_BLANK', 'SHORT_ANSWER'];
+const questionTypes: QuestionType[] = ['MCQ_SINGLE', 'MCQ_MULTIPLE', 'TRUE_FALSE', 'MATCH', 'FILL_BLANK', 'FILL_IN_BLANK', 'SHORT_ANSWER', 'SCENARIO', 'PRACTICAL_APPLICATION'];
 const initialQuestion = {
   courseId: '', topicId: '', type: 'MCQ_SINGLE' as QuestionType, prompt: '', options: '["Option A","Option B"]',
-  correctAnswer: '"Option A"', topic: 'General', difficulty: 'BEGINNER', marks: '1', explanation: '',
+  correctAnswer: '"Option A"', topic: 'General', difficulty: 'BEGINNER', marks: '1', explanation: '', published: 'true',
 };
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="field"><span>{label}</span>{children}</label>;
+}
+
+function practiceAnswerLabel(value: unknown) {
+  if (value === null || value === undefined || value === '') return 'Not answered';
+  return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
 function dashboardPath(role?: string) {
@@ -145,9 +179,15 @@ export function PracticeQuestionBankPage({ embeddedCourseId, apiPrefix = '' }: {
   const [filterType, setFilterType] = useState('');
   const [filterDifficulty, setFilterDifficulty] = useState('');
   const [csv, setCsv] = useState('');
+  const [importCourseId, setImportCourseId] = useState(embeddedCourseId ?? '');
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [editingImportId, setEditingImportId] = useState('');
+  const [editingImportQuestions, setEditingImportQuestions] = useState<EditableImportedQuestion[]>([]);
+  const [editingSetDurationId, setEditingSetDurationId] = useState('');
+  const [editingSetDuration, setEditingSetDuration] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const [practiceSetForm, setPracticeSetForm] = useState({ courseId: embeddedCourseId ?? '', title: '', topic: '', difficulty: 'BEGINNER', questionIds: [] as string[] });
+  const [practiceSetForm, setPracticeSetForm] = useState({ courseId: embeddedCourseId ?? '', title: '', topic: '', difficulty: 'BEGINNER', questionIds: [] as string[], timeLimitMinutes: '' });
   const [previewSetId, setPreviewSetId] = useState('');
   const [previewAnswers, setPreviewAnswers] = useState<Record<string, unknown>>({});
   const [previewChecked, setPreviewChecked] = useState(false);
@@ -177,6 +217,10 @@ export function PracticeQuestionBankPage({ embeddedCourseId, apiPrefix = '' }: {
     queryKey: ['learning', 'practice-sets', apiPrefix],
     queryFn: () => api<{ practiceSets: PracticeSetSummary[] }>(`${teacherBase}/practice-sets`),
   });
+  const questionImports = useQuery({
+    queryKey: ['learning', 'question-imports', apiPrefix],
+    queryFn: () => api<{ imports: QuestionImport[] }>(`${teacherBase}/questions/imports`),
+  });
   const setQuestions = useQuery({
     queryKey: ['learning', 'practice-set-questions', apiPrefix, practiceSetForm.courseId, practiceSetForm.difficulty],
     queryFn: () => api<{ questions: Question[] }>(`${teacherBase}/questions?courseId=${encodeURIComponent(practiceSetForm.courseId)}&difficulty=${encodeURIComponent(practiceSetForm.difficulty)}`),
@@ -194,6 +238,7 @@ export function PracticeQuestionBankPage({ embeddedCourseId, apiPrefix = '' }: {
         courseId: form.courseId, topicId: form.topicId || null, type: form.type, prompt: form.prompt,
         options: parseJsonOrText(form.options), correctAnswer: parseJsonOrText(form.correctAnswer), topic: form.topic,
         difficulty: form.difficulty, marks: Number(form.marks), explanation: form.explanation || null,
+        published: form.published === 'true',
       };
       return editingId
         ? api(`${teacherBase}/questions/${editingId}`, { method: 'PATCH', body: JSON.stringify(payload) })
@@ -223,15 +268,93 @@ export function PracticeQuestionBankPage({ embeddedCourseId, apiPrefix = '' }: {
     },
     onError: (reason) => setError(formatError(reason)),
   });
+  const uploadQuestions = useMutation({
+    mutationFn: () => {
+      if (!importFile || !importCourseId) throw new Error('Choose a course and document first.');
+      const body = new FormData();
+      body.append('courseId', importCourseId);
+      body.append('file', importFile);
+      return api<{ import: QuestionImport }>(`${teacherBase}/questions/imports`, { method: 'POST', body });
+    },
+    onSuccess: async ({ import: saved }) => {
+      setImportFile(null);
+      setMessage(`Extracted ${saved.questions.length} question(s) from ${saved.originalName}. Review them before publishing.`);
+      setError('');
+      await client.invalidateQueries({ queryKey: ['learning', 'question-imports', apiPrefix] });
+    },
+    onError: (reason) => setError(formatError(reason)),
+  });
+  const saveImportedQuestions = useMutation({
+    mutationFn: () => api<{ import: QuestionImport }>(`${teacherBase}/questions/imports/${editingImportId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        questions: editingImportQuestions.map((question) => ({
+          type: question.type,
+          prompt: question.prompt,
+          options: question.optionsText.trim() ? parseJsonOrText(question.optionsText) : null,
+          correctAnswer: question.correctAnswerText.trim() ? parseJsonOrText(question.correctAnswerText) : undefined,
+          topic: question.topic,
+          difficulty: question.difficulty,
+          marks: Number(question.marks),
+          explanation: question.explanation || null,
+        })),
+      }),
+    }),
+    onSuccess: async () => {
+      setEditingImportId('');
+      setEditingImportQuestions([]);
+      setMessage('Imported question draft saved.');
+      setError('');
+      await client.invalidateQueries({ queryKey: ['learning', 'question-imports', apiPrefix] });
+    },
+    onError: (reason) => setError(formatError(reason)),
+  });
+  const publishImportedQuestions = useMutation({
+    mutationFn: (id: string) => api(`${teacherBase}/questions/imports/${id}/publish`, { method: 'POST' }),
+    onSuccess: async () => {
+      setMessage('Imported questions published to the question bank.');
+      setError('');
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['learning', 'question-imports', apiPrefix] }),
+        client.invalidateQueries({ queryKey: ['learning', 'questions', apiPrefix] }),
+      ]);
+    },
+    onError: (reason) => setError(formatError(reason)),
+  });
+  const removeQuestionImport = useMutation({
+    mutationFn: (id: string) => api(`${teacherBase}/questions/imports/${id}`, { method: 'DELETE' }),
+    onSuccess: async () => {
+      setEditingImportId('');
+      setEditingImportQuestions([]);
+      await client.invalidateQueries({ queryKey: ['learning', 'question-imports', apiPrefix] });
+    },
+    onError: (reason) => setError(formatError(reason)),
+  });
   const createSet = useMutation({
     mutationFn: () => api<{ practiceSet: PracticeSetSummary }>(`${teacherBase}/practice-sets`, {
       method: 'POST',
-      body: JSON.stringify({ ...practiceSetForm, published: false }),
+      body: JSON.stringify({
+        ...practiceSetForm,
+        timeLimitMinutes: practiceSetForm.timeLimitMinutes ? Number(practiceSetForm.timeLimitMinutes) : null,
+        published: false,
+      }),
     }),
     onSuccess: async () => {
-      setPracticeSetForm({ courseId: embeddedCourseId ?? '', title: '', topic: '', difficulty: 'BEGINNER', questionIds: [] });
+      setPracticeSetForm({ courseId: embeddedCourseId ?? '', title: '', topic: '', difficulty: 'BEGINNER', questionIds: [], timeLimitMinutes: '' });
       setMessage('Practice set saved as a draft.');
       setError('');
+      await client.invalidateQueries({ queryKey: ['learning', 'practice-sets', apiPrefix] });
+    },
+    onError: (reason) => setError(formatError(reason)),
+  });
+  const updateSetDuration = useMutation({
+    mutationFn: (setId: string) => api(`${teacherBase}/practice-sets/${setId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ timeLimitMinutes: editingSetDuration ? Number(editingSetDuration) : null }),
+    }),
+    onSuccess: async () => {
+      setEditingSetDurationId('');
+      setEditingSetDuration('');
       await client.invalidateQueries({ queryKey: ['learning', 'practice-sets', apiPrefix] });
     },
     onError: (reason) => setError(formatError(reason)),
@@ -255,11 +378,30 @@ export function PracticeQuestionBankPage({ embeddedCourseId, apiPrefix = '' }: {
       courseId: embeddedCourseId ?? question.courseId, topicId: question.topicId ?? '', type: question.type, prompt: question.prompt,
       options: JSON.stringify(question.options), correctAnswer: JSON.stringify(question.correctAnswer),
       topic: question.topic, difficulty: question.difficulty, marks: String(question.marks), explanation: question.explanation ?? '',
+      published: question.published === false ? 'false' : 'true',
     });
   };
   const update = (key: keyof typeof initialQuestion, value: string) => setForm((current) => ({ ...current, [key]: value }));
+  const reviewImport = (questionImport: QuestionImport) => {
+    setEditingImportId(questionImport.id);
+    setEditingImportQuestions(questionImport.questions.map((question) => ({
+      type: question.type,
+      prompt: question.prompt,
+      optionsText: question.options == null ? '' : JSON.stringify(question.options),
+      correctAnswerText: question.correctAnswer == null ? '' : JSON.stringify(question.correctAnswer),
+      topic: question.topic,
+      difficulty: question.difficulty,
+      marks: String(question.marks),
+      explanation: question.explanation ?? '',
+    })));
+  };
+  const updateImportedQuestion = (index: number, key: keyof EditableImportedQuestion, value: string) => {
+    setEditingImportQuestions((current) => current.map((question, itemIndex) =>
+      itemIndex === index ? { ...question, [key]: value } : question));
+  };
 
   const visiblePracticeSets = (practiceSets.data?.practiceSets ?? []).filter((set) => !embeddedCourseId || set.course.id === embeddedCourseId);
+  const visibleImports = (questionImports.data?.imports ?? []).filter((item) => !embeddedCourseId || item.courseId === embeddedCourseId);
   return <div className={embeddedCourseId ? 'course-embedded-content' : 'portal-layout'}>{!embeddedCourseId && <PortalSidebar role={role} />}<section className="portal-content">
     {!embeddedCourseId && <PageHeader title="Practice Q/A" backTo={dashboardPath(role)} breadcrumbs={['Learning', 'Question bank']} />}
     {!embeddedCourseId && <p className="muted">Build and maintain a tenant-scoped practice question bank.</p>}
@@ -284,6 +426,7 @@ export function PracticeQuestionBankPage({ embeddedCourseId, apiPrefix = '' }: {
         <Field label="Topic"><input className="input" value={form.topic} onChange={(event) => update('topic', event.target.value)} /></Field>
         <Field label="Difficulty"><select className="input" value={form.difficulty} onChange={(event) => update('difficulty', event.target.value)}>{['BEGINNER', 'INTERMEDIATE', 'ADVANCED'].map((value) => <option key={value}>{value}</option>)}</select></Field>
         <Field label="Marks"><input className="input" type="number" min="1" value={form.marks} onChange={(event) => update('marks', event.target.value)} /></Field>
+        <Field label="Status"><select className="input" value={form.published} onChange={(event) => update('published', event.target.value)}><option value="false">Save as draft</option><option value="true">Publish immediately</option></select></Field>
       </div>
       <Field label="Question"><textarea className="input" value={form.prompt} onChange={(event) => update('prompt', event.target.value)} /></Field>
       <Field label="Options (JSON; use an array of pairs for Match)"><textarea className="input" value={form.options} onChange={(event) => update('options', event.target.value)} /></Field>
@@ -299,9 +442,53 @@ export function PracticeQuestionBankPage({ embeddedCourseId, apiPrefix = '' }: {
       <Field label="CSV content"><textarea className="input" value={csv} onChange={(event) => setCsv(event.target.value)} /></Field>
       <Button variant="secondary" disabled={!csv || importCsv.isPending} onClick={() => importCsv.mutate()}>Import CSV</Button>
     </div>}
+    <section className="card practice-question-import">
+      <h2>Upload Practice Questions</h2>
+      <p className="muted">Upload PDF, JPEG/JPG, DOC, or DOCX files. Questions are extracted locally, then saved as private drafts for review.</p>
+      <div className="form-grid">
+        {!embeddedCourseId && <Field label="Course"><select className="input" value={importCourseId} onChange={(event) => setImportCourseId(event.target.value)}><option value="">Select a course</option>{courses.data?.courses.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></Field>}
+        <Field label="Question document"><input className="input" type="file" accept=".pdf,.jpg,.jpeg,.doc,.docx,application/pdf,image/jpeg,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => setImportFile(event.target.files?.[0] ?? null)} /></Field>
+      </div>
+      {importFile && <p className="muted">Selected file: {importFile.name}</p>}
+      <Button type="button" disabled={!importCourseId || !importFile || uploadQuestions.isPending} onClick={() => uploadQuestions.mutate()}>
+        {uploadQuestions.isPending ? 'Uploading and extracting…' : 'Upload and extract questions'}
+      </Button>
+      {uploadQuestions.isPending && <div className="practice-import-progress" role="status"><progress aria-label="Uploading and extracting questions" /><span>Uploading securely and processing locally. Large or scanned files may take a little longer.</span></div>}
+      {questionImports.isError && <p className="notice notice-error" role="alert">{formatError(questionImports.error)}</p>}
+      <div className="practice-import-list">
+        {visibleImports.map((item) => <article className="practice-import-card" key={item.id}>
+          <div className="practice-import-heading">
+            <div><p className="eyebrow">{item.course.code} · {item.status === 'PUBLISHED' ? 'Published' : 'Draft'}</p><h3>{item.originalName}</h3><p className="muted">{item.questions.length} question(s)</p></div>
+            {item.status === 'DRAFT' && <div className="practice-set-actions">
+              <Button type="button" variant="secondary" onClick={() => reviewImport(item)}>{editingImportId === item.id ? 'Reviewing' : 'Review and edit'}</Button>
+              <Button type="button" disabled={publishImportedQuestions.isPending} onClick={() => publishImportedQuestions.mutate(item.id)}>Publish</Button>
+              <Button type="button" variant="secondary" disabled={removeQuestionImport.isPending} onClick={() => { if (window.confirm(`Delete the imported draft "${item.originalName}"?`)) removeQuestionImport.mutate(item.id); }}>Delete</Button>
+            </div>}
+          </div>
+          {item.status === 'PUBLISHED' && <p className="notice">Published to the question bank; eligible students can now use these questions in practice.</p>}
+          {editingImportId === item.id && item.status === 'DRAFT' && <div className="practice-import-editor">
+            {editingImportQuestions.map((question, index) => <article className="card" key={`${item.id}-${index}`}>
+              <p className="eyebrow">Question {index + 1}</p>
+              <div className="form-grid">
+                <Field label="Question type"><select className="input" value={question.type} onChange={(event) => updateImportedQuestion(index, 'type', event.target.value)}>{questionTypes.map((type) => <option key={type}>{type}</option>)}</select></Field>
+                <Field label="Topic"><input className="input" value={question.topic} onChange={(event) => updateImportedQuestion(index, 'topic', event.target.value)} /></Field>
+                <Field label="Difficulty"><select className="input" value={question.difficulty} onChange={(event) => updateImportedQuestion(index, 'difficulty', event.target.value)}>{['BEGINNER', 'INTERMEDIATE', 'ADVANCED'].map((value) => <option key={value}>{value}</option>)}</select></Field>
+                <Field label="Marks"><input className="input" type="number" min="1" max="100" value={question.marks} onChange={(event) => updateImportedQuestion(index, 'marks', event.target.value)} /></Field>
+              </div>
+              <Field label="Question"><textarea className="input" value={question.prompt} onChange={(event) => updateImportedQuestion(index, 'prompt', event.target.value)} /></Field>
+              <Field label="Options (JSON)"><textarea className="input" value={question.optionsText} onChange={(event) => updateImportedQuestion(index, 'optionsText', event.target.value)} /></Field>
+              <Field label="Correct answer (JSON or text)"><textarea className="input" value={question.correctAnswerText} onChange={(event) => updateImportedQuestion(index, 'correctAnswerText', event.target.value)} /></Field>
+              <Field label="Explanation"><textarea className="input" value={question.explanation} onChange={(event) => updateImportedQuestion(index, 'explanation', event.target.value)} /></Field>
+            </article>)}
+            <div className="button-row"><Button type="button" disabled={saveImportedQuestions.isPending} onClick={() => saveImportedQuestions.mutate()}>{saveImportedQuestions.isPending ? 'Saving…' : 'Save draft'}</Button><Button type="button" variant="secondary" onClick={() => { setEditingImportId(''); setEditingImportQuestions([]); }}>Close review</Button></div>
+          </div>}
+        </article>)}
+      </div>
+      {!visibleImports.length && !questionImports.isPending && <p className="empty-state">No uploaded question documents yet.</p>}
+    </section>
     {questions.error && <p className="notice notice-error" role="alert">{formatError(questions.error)}</p>}
     <div className="course-list practice-question-list">{questions.data?.questions.map((question) => <article className="card practice-question-card" key={question.id}>
-      <div className="practice-question-content"><p className="eyebrow">{question.course.code} · {question.topic} · {question.type} · {question.difficulty}</p><h3>{question.prompt}</h3></div>
+    <div className="practice-question-content"><p className="eyebrow">{question.course.code} · {question.topic} · {question.type} · {question.difficulty} · {question.published === false ? 'Draft' : 'Published'}</p><h3>{question.prompt}</h3></div>
       <div className="practice-question-actions"><Button type="button" variant="secondary" onClick={() => setPreviewQuestion(question)}>View</Button><Button type="button" variant="secondary" onClick={() => startEdit(question)}>Edit</Button><Button type="button" variant="secondary" onClick={() => { if (window.confirm('Delete this Practice Q/A?')) remove.mutate(question.id); }}>Delete</Button></div>
     </article>)}</div>
     <section className="practice-sets-section">
@@ -314,14 +501,17 @@ export function PracticeQuestionBankPage({ embeddedCourseId, apiPrefix = '' }: {
           <Field label="Title"><input className="input" value={practiceSetForm.title} onChange={(event) => setPracticeSetForm((current) => ({ ...current, title: event.target.value }))} /></Field>
           <Field label="Difficulty"><select className="input" value={practiceSetForm.difficulty} onChange={(event) => setPracticeSetForm((current) => ({ ...current, difficulty: event.target.value, topic: '', questionIds: [] }))}>{['BEGINNER', 'INTERMEDIATE', 'ADVANCED'].map((value) => <option key={value}>{value}</option>)}</select></Field>
           <Field label="Topic"><select className="input" value={practiceSetForm.topic} onChange={(event) => setPracticeSetForm((current) => ({ ...current, topic: event.target.value, questionIds: [] }))}><option value="">Select a topic</option>{[...new Set((setQuestions.data?.questions ?? []).map((question) => question.topic))].map((topic) => <option key={topic}>{topic}</option>)}</select></Field>
+          <Field label="Time limit (minutes, optional)"><input className="input" type="number" min="1" max="1440" value={practiceSetForm.timeLimitMinutes} onChange={(event) => setPracticeSetForm((current) => ({ ...current, timeLimitMinutes: event.target.value }))} placeholder="No limit" /></Field>
         </div>
         <fieldset className="practice-set-question-picker"><legend>Questions ({setQuestionOptions.length})</legend>{setQuestions.isPending ? <p className="muted">Loading questions…</p> : setQuestionOptions.length ? setQuestionOptions.map((question) => <label key={question.id}><input type="checkbox" checked={practiceSetForm.questionIds.includes(question.id)} onChange={(event) => setPracticeSetForm((current) => ({ ...current, questionIds: event.target.checked ? [...current.questionIds, question.id] : current.questionIds.filter((id) => id !== question.id) }))} /><span>{question.prompt}</span></label>) : <p className="muted">Choose a course, difficulty, and topic with active questions.</p>}</fieldset>
         <Button type="button" disabled={createSet.isPending || !practiceSetForm.courseId || practiceSetForm.title.trim().length < 2 || !practiceSetForm.topic || !practiceSetForm.questionIds.length} onClick={() => createSet.mutate()}>{createSet.isPending ? 'Saving…' : 'Save as draft'}</Button>
       </div>
       {practiceSets.isError && <p className="notice notice-error" role="alert">{formatError(practiceSets.error)}</p>}
       <div className="practice-set-list">{visiblePracticeSets.map((set) => <article className="card practice-set-card" key={set.id}>
-        <div><p className="eyebrow">{set.course.code} · {set.topic} · {set.difficulty}</p><h3>{set.title}</h3><p className="muted">{set.questionCount} questions · {set.published ? 'Published' : 'Draft'}</p></div>
-        <div className="practice-set-actions"><Button type="button" variant="secondary" onClick={() => { setPreviewSetId(set.id); setPreviewChecked(false); setPreviewAnswers({}); }}>View</Button><Button type="button" variant="secondary" disabled={setPublication.isPending} onClick={() => setPublication.mutate({ id: set.id, published: !set.published })}>{set.published ? 'Unpublish' : 'Publish'}</Button><Button type="button" variant="secondary" onClick={() => { if (window.confirm(`Delete practice set "${set.title}"?`)) removeSet.mutate(set.id); }}>Delete</Button></div>
+        <div><p className="eyebrow">{set.course.code} · {set.topic} · {set.difficulty}</p><h3>{set.title}</h3><p className="muted">{set.questionCount} questions · {set.published ? 'Published' : 'Draft'} · {set.timeLimitMinutes ? `${set.timeLimitMinutes} minute limit` : 'No time limit'}</p>
+          {editingSetDurationId === set.id && <div className="practice-set-duration-editor"><Field label="Time limit in minutes"><input className="input" type="number" min="1" max="1440" value={editingSetDuration} onChange={(event) => setEditingSetDuration(event.target.value)} placeholder="No limit" /></Field><Button type="button" disabled={updateSetDuration.isPending} onClick={() => updateSetDuration.mutate(set.id)}>{updateSetDuration.isPending ? 'Saving…' : 'Save time limit'}</Button><Button type="button" variant="secondary" onClick={() => setEditingSetDurationId('')}>Cancel</Button></div>}
+        </div>
+        <div className="practice-set-actions"><Button type="button" variant="secondary" onClick={() => { setPreviewSetId(set.id); setPreviewChecked(false); setPreviewAnswers({}); }}>View</Button>{!set.published && <Button type="button" variant="secondary" onClick={() => { setEditingSetDurationId(set.id); setEditingSetDuration(set.timeLimitMinutes === null ? '' : String(set.timeLimitMinutes)); }}>Edit time limit</Button>}<Button type="button" variant="secondary" disabled={setPublication.isPending} onClick={() => setPublication.mutate({ id: set.id, published: !set.published })}>{set.published ? 'Unpublish' : 'Publish'}</Button><Button type="button" variant="secondary" onClick={() => { if (window.confirm(`Delete practice set "${set.title}"?`)) removeSet.mutate(set.id); }}>Delete</Button></div>
       </article>)}</div>
     </section>
     {!embeddedCourseId && <Link to={`${base}/assessments`}>Manage assessments</Link>}
@@ -359,6 +549,16 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
   const [regradeQuestionId, setRegradeQuestionId] = useState('');
   const [regradeAnswer, setRegradeAnswer] = useState('');
   const [error, setError] = useState('');
+  const [assessmentTab, setAssessmentTab] = useState<'MOCK_TEST' | 'FINAL_REVIEW'>('MOCK_TEST');
+  const [kind, setKind] = useState<'MOCK_TEST' | 'FINAL_REVIEW'>('MOCK_TEST');
+  const [sequenceOrder, setSequenceOrder] = useState('0');
+  const [sequentialUnlock, setSequentialUnlock] = useState(true);
+  const [unlockMode, setUnlockMode] = useState<'SUBMIT' | 'PASS'>('SUBMIT');
+  const [passingPercentage, setPassingPercentage] = useState('60');
+  const [manuallyLocked, setManuallyLocked] = useState(false);
+  const [finalUnlockMode, setFinalUnlockMode] = useState<'ALL_MOCKS_COMPLETED' | 'ALL_MOCKS_PASSED' | 'MANUAL_APPROVAL'>('ALL_MOCKS_COMPLETED');
+  const [progressStudentId, setProgressStudentId] = useState('');
+  const [progressReason, setProgressReason] = useState('');
   const assessments = useQuery({ queryKey: ['learning', 'assessments', apiPrefix], queryFn: () => api<{ assessments: Assessment[] }>(`${teacherBase}/assessments`) });
   const bankQuestions = useQuery({
     queryKey: ['learning', 'assessment-bank', apiPrefix, courseId],
@@ -375,6 +575,13 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
     queryFn: () => api<{ assessment: AssessmentDetail }>(`${teacherBase}/assessments/${previewAssessmentId}`),
     enabled: Boolean(previewAssessmentId),
   });
+  const progress = useQuery({
+    queryKey: ['learning', 'assessment-progress', apiPrefix, courseId, progressStudentId],
+    queryFn: () => api<{ assessments: Assessment[]; progress: Array<{ assessmentId: string; studentId: string; unlocked: boolean; completed: boolean; passed: boolean; bestPercentage: number | null; attemptCount: number; student: { id: string; name: string; studentProfile: { studentId: string } | null } }> }>(`${teacherBase}/assessment-progress?${new URLSearchParams({
+      ...(courseId ? { courseId } : {}),
+      ...(progressStudentId ? { studentId: progressStudentId } : {}),
+    })}`),
+  });
   const create = useMutation({
     mutationFn: async () => {
       const questions = JSON.parse(questionsJson) as Array<Record<string, unknown> & { id?: string }>;
@@ -382,6 +589,13 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
         courseId, title, instructions, totalMarks: Number(totalMarks), passMark: Number(passMark), durationMinutes: Number(durationMinutes),
         opensAt: opensAt ? new Date(opensAt).toISOString() : null, closesAt: closesAt ? new Date(closesAt).toISOString() : null,
         maxAttempts: Number(maxAttempts), shuffleQuestions, shuffleOptions, resultReleaseMode, answerReviewAllowed,
+        kind,
+        sequenceOrder: Number(sequenceOrder),
+        sequentialUnlock,
+        unlockMode,
+        passingPercentage: Number(passingPercentage),
+        manuallyLocked,
+        finalUnlockMode,
       };
       if (!editingAssessmentId) {
         return api(`${teacherBase}/assessments`, {
@@ -434,6 +648,13 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       setMaxAttempts(String(assessment.maxAttempts)); setOpensAt(assessment.opensAt?.slice(0, 16) ?? ''); setClosesAt(assessment.closesAt?.slice(0, 16) ?? '');
       setResultReleaseMode(assessment.resultReleaseMode); setShuffleQuestions(assessment.shuffleQuestions); setShuffleOptions(assessment.shuffleOptions);
       setAnswerReviewAllowed(assessment.answerReviewAllowed); setQuestionsJson(JSON.stringify(assessment.questions, null, 2));
+      setKind(assessment.kind ?? 'MOCK_TEST');
+      setSequenceOrder(String(assessment.sequenceOrder ?? 0));
+      setSequentialUnlock(assessment.sequentialUnlock ?? true);
+      setUnlockMode(assessment.unlockMode ?? 'SUBMIT');
+      setPassingPercentage(String(assessment.passingPercentage ?? 60));
+      setManuallyLocked(assessment.manuallyLocked ?? false);
+      setFinalUnlockMode(assessment.finalUnlockMode ?? 'ALL_MOCKS_COMPLETED');
     } catch (reason) {
       setError(formatError(reason));
     }
@@ -443,11 +664,45 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
     onSuccess: async () => { await client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }); if (selectedId) await client.invalidateQueries({ queryKey: ['learning', 'assessment-results', apiPrefix, selectedId] }); },
     onError: (reason) => setError(formatError(reason)),
   });
+  const overrideProgress = useMutation({
+    mutationFn: ({ assessmentId, unlocked, restoreSequence }: { assessmentId: string; unlocked: boolean; restoreSequence?: boolean }) => api(`${teacherBase}/assessments/${assessmentId}/progress/override`, {
+      method: 'POST',
+      body: JSON.stringify({
+        studentId: progressStudentId,
+        unlocked,
+        restoreSequence: Boolean(restoreSequence),
+        reason: progressReason.trim() || (restoreSequence ? 'Tutor restored sequential progression' : unlocked ? 'Tutor manually unlocked assessment' : 'Tutor manually locked assessment'),
+      }),
+    }),
+    onSuccess: async () => {
+      setError('');
+      await progress.refetch();
+    },
+    onError: (reason) => setError(formatError(reason)),
+  });
   const visibleAssessments = (assessments.data?.assessments ?? []).filter((assessment) => !embeddedCourseId || assessment.course.id === embeddedCourseId);
+  const visibleByTab = visibleAssessments.filter((assessment) => (assessment.kind ?? 'MOCK_TEST') === assessmentTab);
   return <div className={embeddedCourseId ? 'course-embedded-content' : 'portal-layout'}>{!embeddedCourseId && <PortalSidebar role={role} />}<section className="portal-content">
     {!embeddedCourseId && <PageHeader title="Assessments" backTo={dashboardPath(role)} breadcrumbs={['Learning', 'Assessments']} />}
     {!embeddedCourseId && <p className="muted">Create draft assessments, publish an immutable question snapshot, and review student results.</p>}
     {error && <p className="notice notice-error" role="alert">{error}</p>}
+    <div className="assessment-progression-tabs" role="tablist" aria-label="Assessment type">
+      <Button type="button" variant={assessmentTab === 'MOCK_TEST' ? 'primary' : 'secondary'} onClick={() => { setAssessmentTab('MOCK_TEST'); setKind('MOCK_TEST'); }}>Mock Tests</Button>
+      <Button type="button" variant={assessmentTab === 'FINAL_REVIEW' ? 'primary' : 'secondary'} onClick={() => { setAssessmentTab('FINAL_REVIEW'); setKind('FINAL_REVIEW'); }}>Final Review Assessment</Button>
+    </div>
+    <div className="assessment-progress-monitor card">
+      <div className="assessment-progress-monitor-heading"><div><p className="eyebrow">Student progression</p><h2>Lock / unlock monitoring</h2></div></div>
+      <div className="form-grid">
+        <Field label="Student ID / user ID"><input className="input" value={progressStudentId} onChange={(event) => setProgressStudentId(event.target.value)} placeholder="Enter Student user ID or profile ID" /></Field>
+        <Field label="Override reason"><input className="input" value={progressReason} onChange={(event) => setProgressReason(event.target.value)} placeholder="Reason for Tutor audit record" /></Field>
+      </div>
+      {progressStudentId && progress.data && <div className="assessment-progress-list">
+        {progress.data.progress.map((record) => {
+          const assessment = progress.data.assessments.find((item) => item.id === record.assessmentId);
+          return <article key={record.assessmentId}><div><strong>{assessment?.title ?? 'Assessment'}</strong><small>{assessment?.kind === 'FINAL_REVIEW' ? 'Final Review' : `Mock Test ${(assessment?.sequenceOrder ?? 0) + 1}`}</small></div><span className={record.completed ? 'assessment-state completed' : record.unlocked ? 'assessment-state unlocked' : 'assessment-state locked'}>{record.completed ? 'Completed' : record.unlocked ? 'Unlocked' : 'Locked'}</span><small>{record.attemptCount} attempt(s) · {record.bestPercentage == null ? 'No score' : `${record.bestPercentage}%`}</small></article>;
+        })}
+      </div>}
+    </div>
     <div className="card"><h2>{editingAssessmentId ? 'Edit draft assessment' : 'Create Your Own Assessment'}</h2><div className="form-grid">
       {!embeddedCourseId && <Field label="Course"><select className="input" value={courseId} onChange={(event) => { setCourseId(event.target.value); setSelectedBankQuestions([]); }}><option value="">Select a course</option>{courses.data?.courses.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></Field>}
       <Field label="Title"><input className="input" value={title} onChange={(event) => setTitle(event.target.value)} /></Field>
@@ -458,6 +713,9 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       <Field label="Opens at"><input className="input" type="datetime-local" value={opensAt} onChange={(event) => setOpensAt(event.target.value)} /></Field>
       <Field label="Closes at"><input className="input" type="datetime-local" value={closesAt} onChange={(event) => setClosesAt(event.target.value)} /></Field>
       <Field label="Result release"><select className="input" value={resultReleaseMode} onChange={(event) => setResultReleaseMode(event.target.value as 'IMMEDIATE' | 'MANUAL')}><option value="IMMEDIATE">Immediate</option><option value="MANUAL">Manual</option></select></Field>
+      <Field label="Assessment type"><select className="input" value={kind} onChange={(event) => setKind(event.target.value as 'MOCK_TEST' | 'FINAL_REVIEW')}><option value="MOCK_TEST">Mock Test</option><option value="FINAL_REVIEW">Final Review Assessment</option></select></Field>
+      {kind === 'MOCK_TEST' && <><Field label="Mock sequence number"><input className="input" type="number" min="0" value={sequenceOrder} onChange={(event) => setSequenceOrder(event.target.value)} /></Field><Field label="Unlock after previous test"><select className="input" value={unlockMode} onChange={(event) => setUnlockMode(event.target.value as 'SUBMIT' | 'PASS')}><option value="SUBMIT">Submitted — unlock immediately</option><option value="PASS">Passed minimum percentage</option></select></Field><Field label="Required passing percentage"><input className="input" type="number" min="0" max="100" value={passingPercentage} onChange={(event) => setPassingPercentage(event.target.value)} /></Field><label className="checkbox-field"><input type="checkbox" checked={sequentialUnlock} onChange={(event) => setSequentialUnlock(event.target.checked)} /> Enable sequential unlocking</label></>}
+      {kind === 'FINAL_REVIEW' && <><Field label="Final unlock condition"><select className="input" value={finalUnlockMode} onChange={(event) => setFinalUnlockMode(event.target.value as 'ALL_MOCKS_COMPLETED' | 'ALL_MOCKS_PASSED' | 'MANUAL_APPROVAL')}><option value="ALL_MOCKS_COMPLETED">Completion of all mock tests</option><option value="ALL_MOCKS_PASSED">Passing all mock tests</option><option value="MANUAL_APPROVAL">Manual Tutor approval</option></select></Field></>}
     </div>    <Field label="Write your questions (JSON array; all question types are supported, and the question bank is optional)"><textarea className="input" value={questionsJson} onChange={(event) => setQuestionsJson(event.target.value)} /></Field>
       <Field label="Instructions"><textarea className="input" value={instructions} onChange={(event) => setInstructions(event.target.value)} /></Field>
       <label className="checkbox-field"><input type="checkbox" checked={shuffleQuestions} onChange={(event) => setShuffleQuestions(event.target.checked)} /> Shuffle questions per attempt</label>
@@ -467,8 +725,14 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       <Button disabled={!title || !courseId || create.isPending} onClick={() => create.mutate()}>{create.isPending ? 'Saving…' : editingAssessmentId ? 'Save draft changes' : 'Create Your Own Assessment'}</Button>
       {editingAssessmentId && <Button variant="secondary" onClick={() => { setEditingAssessmentId(''); setOriginalQuestionIds([]); }}>Cancel edit</Button>}
     </div>
-    {visibleAssessments.map((assessment) => <article className="card" key={assessment.id}>
+    {visibleByTab.map((assessment) => <article className="card assessment-progression-card" key={assessment.id}>
       <p className="eyebrow">{assessment.course.code} · {assessment.status}</p><h2>{assessment.title}</h2><p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes</p>
+      <div className="assessment-progression-meta">
+        <span className="status-pill">{(assessment.kind ?? 'MOCK_TEST') === 'MOCK_TEST' ? `Mock Test ${String((assessment.sequenceOrder ?? 0) + 1).padStart(2, '0')}` : 'Final Review'}</span>
+        {(assessment.kind ?? 'MOCK_TEST') === 'MOCK_TEST' && <span className="muted">{assessment.sequentialUnlock === false ? 'Sequential unlocking disabled' : assessment.unlockMode === 'PASS' ? `Unlock on ${assessment.passingPercentage ?? 60}% pass` : 'Unlock on submission'}</span>}
+        {(assessment.kind ?? 'MOCK_TEST') === 'FINAL_REVIEW' && <span className="muted">{assessment.finalUnlockMode === 'ALL_MOCKS_PASSED' ? 'Requires passing all mock tests' : assessment.finalUnlockMode === 'MANUAL_APPROVAL' ? 'Requires manual Tutor approval' : 'Requires completing all mock tests'}</span>}
+        {assessment.manuallyLocked && <span className="notice notice-error">Manually locked</span>}
+      </div>
       <div className="button-row">{assessment.status === 'DRAFT' && <Button onClick={() => action.mutate({ id: assessment.id, operation: 'publish' })}>Publish</Button>}
         {assessment.status === 'DRAFT' && <Button variant="secondary" onClick={() => void editDraft(assessment.id)}>Edit draft</Button>}
         {assessment.status === 'PUBLISHED' && <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'close' })}>Close assessment</Button>}
@@ -478,6 +742,11 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
         <Button variant="secondary" onClick={() => setSelectedId(assessment.id)}>View results</Button>
         {assessment.resultReleaseMode === 'MANUAL' && <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'release' })}>Release results</Button>}
       </div>
+      {progressStudentId && <div className="assessment-progression-actions">
+        <Button type="button" variant="secondary" disabled={overrideProgress.isPending} onClick={() => overrideProgress.mutate({ assessmentId: assessment.id, unlocked: true })}>Unlock for student</Button>
+        <Button type="button" variant="secondary" disabled={overrideProgress.isPending} onClick={() => overrideProgress.mutate({ assessmentId: assessment.id, unlocked: false })}>Lock for student</Button>
+        {(assessment.kind ?? 'MOCK_TEST') === 'MOCK_TEST' && <Button type="button" variant="secondary" disabled={overrideProgress.isPending} onClick={() => overrideProgress.mutate({ assessmentId: assessment.id, unlocked: true, restoreSequence: true })}>Restore sequence</Button>}
+      </div>}
     </article>)}
     {preview.data && <div className="card"><h2>Preview mode: {preview.data.assessment.title}</h2><p>This is a read-only student preview. No attempt is created or saved.</p>
       {preview.data.assessment.questions.map((question, index) => <article className="card" key={question.id}><h3>{index + 1}. {String(question.prompt)}</h3><p>{String(question.type)} · {String(question.marks)} marks</p>
@@ -502,6 +771,7 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
 export function StudentPracticePage({ embeddedCourseId }: { embeddedCourseId?: string } = {}) {
   const { user } = useAuth();
   const courses = useStudentCourses();
+  const sessionStorageKey = `jll-practice-active:${user?.id ?? 'anonymous'}:${embeddedCourseId ?? 'all'}`;
   const [courseId, setCourseId] = useState(embeddedCourseId ?? '');
   const [topicId, setTopicId] = useState('');
   const [difficulty, setDifficulty] = useState('');
@@ -512,17 +782,82 @@ export function StudentPracticePage({ embeddedCourseId }: { embeddedCourseId?: s
   const [practiceSeconds, setPracticeSeconds] = useState<number | null>(null);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
+  const [loadingHistoryId, setLoadingHistoryId] = useState('');
   const courseDetails = useQuery({
     queryKey: ['student', 'course', 'practice-topics', courseId],
     queryFn: () => api<{ course: { topics: Array<{ id: string; title: string }> } }>(`/student/courses/${courseId}`),
     enabled: Boolean(courseId),
   });
-  const history = useQuery({ queryKey: ['learning', 'practice-history', embeddedCourseId], queryFn: () => api<{ sessions: Array<{ id: string; course: Course; practiceSet: { title: string } | null; score: number; totalQuestions: number; answeredCount: number; createdAt: string }> }>(`/learning/student/practice/history${embeddedCourseId ? `?courseId=${encodeURIComponent(embeddedCourseId)}` : ''}`) });
+  const history = useQuery({ queryKey: ['learning', 'practice-history', embeddedCourseId], queryFn: () => api<{ sessions: Array<{
+    id: string; course: Course; practiceSet: { title: string } | null; score: number; maxScore: number;
+    percentage: number; totalQuestions: number; answeredCount: number; createdAt: string; completedAt: string | null;
+    status: string; timeTakenSeconds: number | null; topic: string; difficulty: string;
+  }> }>(`/learning/student/practice/history${embeddedCourseId ? `?courseId=${encodeURIComponent(embeddedCourseId)}` : ''}`) });
   const practiceSets = useQuery({
     queryKey: ['learning', 'student-practice-sets', embeddedCourseId],
     queryFn: () => api<{ practiceSets: PracticeSetSummary[] }>(`/learning/student/practice-sets${embeddedCourseId ? `?courseId=${encodeURIComponent(embeddedCourseId)}` : ''}`),
   });
-  const handleStart = (next: PracticeSession) => { setSession(next); setPracticeSeconds(next.remainingSeconds); setAnswer(''); setFeedback(''); setError(''); };
+  const removeActiveSession = () => {
+    try {
+      window.sessionStorage.removeItem(sessionStorageKey);
+    } catch (reason) {
+      setError(formatError(reason));
+    }
+  };
+  const handleStart = (next: PracticeSession) => {
+    setSession(next);
+    setPracticeSeconds(next.remainingSeconds);
+    setAnswer('');
+    setFeedback('');
+    setError('');
+    if (next.session.status === 'IN_PROGRESS') {
+      try {
+        window.sessionStorage.setItem(sessionStorageKey, next.session.id);
+      } catch (reason) {
+        setError(formatError(reason));
+      }
+    } else {
+      removeActiveSession();
+    }
+  };
+  useEffect(() => {
+    if (!user?.id) return;
+    let active = true;
+    let savedSessionId: string | null;
+    try {
+      savedSessionId = window.sessionStorage.getItem(sessionStorageKey);
+    } catch (reason) {
+      setError(formatError(reason));
+      return;
+    }
+    if (!savedSessionId) return;
+    void api<PracticeSession>(`/learning/student/practice-sessions/${savedSessionId}`)
+      .then((saved) => {
+        if (!active) return;
+        if (saved.session.status !== 'IN_PROGRESS') {
+          try {
+            window.sessionStorage.removeItem(sessionStorageKey);
+          } catch (reason) {
+            setError(formatError(reason));
+          }
+        }
+        setSession(saved);
+        setPracticeSeconds(saved.remainingSeconds);
+      })
+      .catch((reason: unknown) => {
+        if (!active) return;
+        if (reason instanceof ApiError && reason.status === 404) {
+          try {
+            window.sessionStorage.removeItem(sessionStorageKey);
+          } catch (storageError) {
+            setError(formatError(storageError));
+          }
+          return;
+        }
+        setError(formatError(reason));
+      });
+    return () => { active = false; };
+  }, [sessionStorageKey, user?.id]);
   const start = useMutation({
     mutationFn: () => api<PracticeSession>('/learning/student/practice/start', { method: 'POST', body: JSON.stringify({
       courseId, count: Number(count), ...(topicId ? { topicId } : {}), ...(difficulty ? { difficulty } : {}),
@@ -543,6 +878,7 @@ export function StudentPracticePage({ embeddedCourseId }: { embeddedCourseId?: s
     onSuccess: async (result) => {
       setFeedback(`${result.isCorrect ? 'Correct.' : 'Not quite.'} Answer: ${JSON.stringify(result.correctAnswer)}${result.explanation ? ` — ${result.explanation}` : ''}`);
       setSession(result.next); setPracticeSeconds(result.next.remainingSeconds); setAnswer('');
+      if (result.next.session.status !== 'IN_PROGRESS') removeActiveSession();
       await history.refetch();
     },
     onError: (reason) => setError(formatError(reason)),
@@ -558,28 +894,90 @@ export function StudentPracticePage({ embeddedCourseId }: { embeddedCourseId?: s
       .then((next) => { setSession(next); setPracticeSeconds(next.remainingSeconds); })
       .catch((reason: unknown) => setError(formatError(reason)));
   }, [practiceSeconds, session, session?.session.id, session?.session.status]);
+  useEffect(() => {
+    if (!session || session.session.status !== 'IN_PROGRESS') return;
+    const refreshFromServer = () => {
+      void api<PracticeSession>(`/learning/student/practice-sessions/${session.session.id}`)
+        .then((next) => { setSession(next); setPracticeSeconds(next.remainingSeconds); })
+        .catch((reason: unknown) => setError(formatError(reason)));
+    };
+    window.addEventListener('online', refreshFromServer);
+    return () => window.removeEventListener('online', refreshFromServer);
+  }, [session]);
+  const openHistorySession = async (id: string) => {
+    setLoadingHistoryId(id);
+    setError('');
+    try {
+      const saved = await api<PracticeSession>(`/learning/student/practice-sessions/${id}`);
+      setSession(saved);
+      setPracticeSeconds(saved.remainingSeconds);
+      setAnswer('');
+      setFeedback('');
+      if (saved.session.status === 'IN_PROGRESS') {
+        try {
+          window.sessionStorage.setItem(sessionStorageKey, saved.session.id);
+        } catch (reason) {
+          setError(formatError(reason));
+        }
+      } else {
+        removeActiveSession();
+      }
+    } catch (reason) {
+      setError(formatError(reason));
+    } finally {
+      setLoadingHistoryId('');
+    }
+  };
   const content = <section className="portal-content">
     {!embeddedCourseId && <PageHeader title="Practice Q/A" backTo="/student/courses" breadcrumbs={['My Course', 'Practice Q/A']} />}
     {error && <p className="notice notice-error" role="alert">{error}</p>}
     {!session && <>
-      <section className="practice-sets-section"><h2>Published Practice Sets</h2>{practiceSets.isError && <p className="notice notice-error" role="alert">{formatError(practiceSets.error)}</p>}<div className="practice-set-list">{practiceSets.data?.practiceSets.map((set) => <article className="card practice-set-card" key={set.id}><div><p className="eyebrow">{set.course.code} · {set.topic} · {set.difficulty}</p><h3>{set.title}</h3><p className="muted">{set.questionCount} questions</p></div>{set.locked ? <Link className="button" to="/student/payments">Pay My Fee</Link> : <Button type="button" disabled={startSet.isPending} onClick={() => startSet.mutate(set.id)}>{startSet.isPending ? 'Starting…' : 'Start set'}</Button>}</article>)}</div>{practiceSets.data && !practiceSets.data.practiceSets.length && <p className="empty-state card">No published sets are available for this course yet.</p>}</section>
+      <section className="practice-sets-section"><h2>Published Practice Sets</h2>{practiceSets.isError && <p className="notice notice-error" role="alert">{formatError(practiceSets.error)}</p>}<div className="practice-set-list">{practiceSets.data?.practiceSets.map((set) => <article className="card practice-set-card" key={set.id}><div><p className="eyebrow">{set.course.code} · {set.topic} · {set.difficulty}</p><h3>{set.title}</h3><p className="muted">{set.questionCount} questions · {set.timeLimitMinutes ? `${set.timeLimitMinutes} minute time limit` : 'No time limit'}</p></div>{set.locked ? <Link className="button" to="/student/payments">Pay My Fee</Link> : <Button type="button" disabled={startSet.isPending} onClick={() => startSet.mutate(set.id)}>{startSet.isPending ? 'Starting…' : 'Start set'}</Button>}</article>)}</div>{practiceSets.data && !practiceSets.data.practiceSets.length && <p className="empty-state card">No published sets are available for this course yet.</p>}</section>
       <div className="card"><h2>Random practice</h2><div className="form-grid">
       {!embeddedCourseId && <Field label="Enrolled course"><select className="input" value={courseId} onChange={(event) => setCourseId(event.target.value)}><option value="">Select a course</option>{courses.data?.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></Field>}
       <Field label="Topic"><select className="input" value={topicId} onChange={(event) => setTopicId(event.target.value)}><option value="">All topics</option>{courseDetails.data?.course.topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.title}</option>)}</select></Field>
-      <Field label="Difficulty"><select className="input" value={difficulty} onChange={(event) => setDifficulty(event.target.value)}><option value="">All levels</option>{['BEGINNER', 'INTERMEDIATE', 'ADVANCED'].map((value) => <option key={value}>{value}</option>)}</select></Field>
+      <Field label="Difficulty"><select className="input" value={difficulty} onChange={(event) => setDifficulty(event.target.value)}><option value="">Mixed difficulty</option>{['BEGINNER', 'INTERMEDIATE', 'ADVANCED'].map((value) => <option key={value}>{value}</option>)}</select></Field>
       <Field label="Number of questions"><input className="input" type="number" min="1" max="50" value={count} onChange={(event) => setCount(event.target.value)} /></Field>
       <Field label="Optional timer (minutes)"><input className="input" type="number" min="1" max="120" value={timeLimitMinutes} onChange={(event) => setTimeLimitMinutes(event.target.value)} placeholder="No limit" /></Field>
     </div><Button disabled={!courseId || start.isPending} onClick={() => start.mutate()}>Start random practice</Button></div>
     </>}
-    {session && <div className="card practice-session-card"><p className="eyebrow">{session.session.practiceSet?.title ?? 'Random practice'} · Question {session.session.answeredCount + (session.question ? 1 : 0)} of {session.session.totalQuestions}{practiceSeconds !== null ? ` · ${Math.floor(practiceSeconds / 60)}:${String(practiceSeconds % 60).padStart(2, '0')} remaining` : ''}</p>
+    {session && <div className="card practice-session-card"><p className="eyebrow">{session.session.practiceSet?.title ?? 'Practice session'} · {session.session.status === 'IN_PROGRESS' ? `Question ${session.session.answeredCount + (session.question ? 1 : 0)} of ${session.session.totalQuestions}${practiceSeconds !== null ? ` · ${Math.floor(practiceSeconds / 60)}:${String(practiceSeconds % 60).padStart(2, '0')} remaining` : ''}` : 'Completed'}</p>
+      {practiceSeconds !== null && practiceSeconds > 0 && practiceSeconds <= 300 && <p className="notice notice-warning" role="status">Only {Math.ceil(practiceSeconds / 60)} minute(s) remain. Your saved answers will be submitted when time expires.</p>}
+      {practiceSeconds === 0 && session.session.status === 'IN_PROGRESS' && <p className="notice notice-warning" role="status">Time has expired. Saving your results…</p>}
       {session.question ? <><h2>{session.question.prompt}</h2>
         <PracticeAnswerInput question={session.question} value={answer} onChange={setAnswer} />
-        {feedback && <p className="notice">{feedback}</p>}<Button disabled={!hasAnswer(answer) || submit.isPending} onClick={() => submit.mutate()}>{submit.isPending ? 'Checking…' : 'Check answer'}</Button>
-      </> : <><h2>Practice complete</h2>{feedback && <p className="notice">{feedback}</p>}<p>Your score: {session.summary.score}/{session.summary.maxScore} · Accuracy {session.summary.accuracyPercent}%</p>
+        {feedback && <p className="notice">{feedback}</p>}<Button disabled={!hasAnswer(answer) || submit.isPending || practiceSeconds === 0} onClick={() => submit.mutate()}>{submit.isPending ? 'Checking…' : 'Check answer'}</Button>
+      </> : <><h2>Practice results</h2>{feedback && <p className="notice">{feedback}</p>}
+        <div className="practice-result-grid">
+          <p><strong>{session.summary.totalQuestions}</strong><span>Total questions</span></p>
+          <p><strong>{session.summary.correctCount}</strong><span>Correct</span></p>
+          <p><strong>{session.summary.incorrectCount}</strong><span>Incorrect</span></p>
+          <p><strong>{session.summary.unansweredCount}</strong><span>Unanswered</span></p>
+          <p><strong>{session.summary.score}/{session.summary.maxScore}</strong><span>Total marks</span></p>
+          <p><strong>{session.summary.percentage}%</strong><span>{session.summary.performanceLevel}</span></p>
+          <p><strong>{Math.floor(session.summary.timeTakenSeconds / 60)}:{String(session.summary.timeTakenSeconds % 60).padStart(2, '0')}</strong><span>Time taken</span></p>
+        </div>
         <p>Topics to review: {session.summary.weakTopics.length ? session.summary.weakTopics.join(', ') : 'None identified yet.'}</p>
-        <Button onClick={() => setSession(null)}>Start another practice</Button></>}
+        {session.summary.review?.length ? <section className="practice-review"><h3>Question review</h3>{session.summary.review.map((item, index) => <details className="practice-review-item" key={item.question.id}>
+          <summary>{index + 1}. {item.question.prompt} · {item.isCorrect ? 'Correct' : item.submittedAnswer === null ? 'Unanswered' : 'Incorrect'} · {item.score}/{item.question.marks} marks</summary>
+          <p><strong>Your answer:</strong> {practiceAnswerLabel(item.submittedAnswer)}</p>
+          <p><strong>Correct answer:</strong> {practiceAnswerLabel(item.correctAnswer)}</p>
+          {item.explanation && <p><strong>Explanation:</strong> {item.explanation}</p>}
+        </details>)}</section> : null}
+        <Button onClick={() => { setSession(null); setFeedback(''); setError(''); }}>Start another practice</Button>
+      </>}
     </div>}
-    <div className="card practice-history"><h2>Practice history</h2>{history.data?.sessions.map((item) => <p key={item.id}>{item.practiceSet?.title ?? 'Random practice'} · {item.course.code} · {item.answeredCount}/{item.totalQuestions} questions · {item.score} points</p>)}</div>
+    <div className="card practice-history"><h2>Practice history</h2>
+      {history.error && <p className="notice notice-error" role="alert">{formatError(history.error)}</p>}
+      {history.data?.sessions.map((item) => <article className="practice-history-item" key={item.id}>
+        <div><h3>{item.practiceSet?.title ?? 'Random practice'} · {item.course.code}</h3>
+          <p>{item.topic || 'Mixed topics'} · {item.difficulty || 'Legacy attempt'} · {item.answeredCount}/{item.totalQuestions} answered · {item.score}/{item.maxScore} marks · {item.percentage}%{item.timeTakenSeconds !== null ? ` · ${Math.floor(item.timeTakenSeconds / 60)}m ${item.timeTakenSeconds % 60}s` : ''}</p>
+          <p className="muted">{new Date(item.createdAt).toLocaleString()} · {item.status === 'COMPLETED' ? 'Completed' : 'In progress'}</p>
+        </div>
+        <Button variant="secondary" disabled={loadingHistoryId === item.id} onClick={() => void openHistorySession(item.id)}>{loadingHistoryId === item.id ? 'Loading…' : item.status === 'COMPLETED' ? 'Review attempt' : 'Resume attempt'}</Button>
+      </article>)}
+      {history.data && history.data.sessions.length === 0 && <p className="empty-state">No practice attempts yet.</p>}
+    </div>
   </section>;
   return embeddedCourseId ? content : <div className="portal-layout"><PortalSidebar role={user?.role ?? 'STUDENT'} />{content}</div>;
 }
@@ -588,6 +986,7 @@ export function StudentAssessmentsPage({ embeddedCourseId }: { embeddedCourseId?
   const { user } = useAuth();
   const navigate = useNavigate();
   const [tab, setTab] = useState<'UPCOMING' | 'OPEN' | 'COMPLETED'>('OPEN');
+  const [assessmentKindTab, setAssessmentKindTab] = useState<'MOCK_TEST' | 'FINAL_REVIEW'>('MOCK_TEST');
   const query = useQuery({ queryKey: ['learning', 'student-assessments', embeddedCourseId], queryFn: () => api<{ assessments: Assessment[] }>(`/learning/student/assessments${embeddedCourseId ? `?courseId=${encodeURIComponent(embeddedCourseId)}` : ''}`) });
   const start = useMutation({
     mutationFn: (id: string) => api<{ attempt: Attempt }>(`/learning/student/assessments/${id}/attempts`, { method: 'POST' }),
@@ -596,15 +995,36 @@ export function StudentAssessmentsPage({ embeddedCourseId }: { embeddedCourseId?
     }),
   });
   const assessments = query.data?.assessments.filter((item) => {
+    if ((item.kind ?? 'MOCK_TEST') !== assessmentKindTab) return false;
     if (tab === 'UPCOMING') return item.availability === 'UPCOMING';
     if (tab === 'OPEN') return item.availability === 'OPEN' && (item.attempts?.filter((attempt) => attempt.status !== 'IN_PROGRESS').length ?? 0) < item.maxAttempts;
     return item.attempts?.some((attempt) => attempt.status !== 'IN_PROGRESS');
   }) ?? [];
   const content = <section className="portal-content">
     {!embeddedCourseId && <PageHeader title="My Assessment" backTo="/student/courses" breadcrumbs={['My Course', 'Assessments']} />}
+    <div className="assessment-kind-tabs" role="tablist" aria-label="Assessment type">
+      <Button type="button" variant={assessmentKindTab === 'MOCK_TEST' ? 'primary' : 'secondary'} onClick={() => setAssessmentKindTab('MOCK_TEST')}>Mock Tests</Button>
+      <Button type="button" variant={assessmentKindTab === 'FINAL_REVIEW' ? 'primary' : 'secondary'} onClick={() => setAssessmentKindTab('FINAL_REVIEW')}>Final Review Assessment</Button>
+    </div>
     <div className="button-row">{(['UPCOMING', 'OPEN', 'COMPLETED'] as const).map((value) => <Button key={value} variant={tab === value ? 'primary' : 'secondary'} onClick={() => setTab(value)}>{value[0] + value.slice(1).toLowerCase()}</Button>)}</div>
     {query.error && <p className="notice notice-error" role="alert">{formatError(query.error)}</p>}
-    {assessments.map((assessment) => <article className="card" key={assessment.id}><p className="eyebrow">{assessment.course.code} · {assessment.availability}</p><h2>{assessment.title}</h2>
+    {assessmentKindTab === 'MOCK_TEST' && assessments.length > 0 && (
+      <div className="mock-progress-map" aria-label="Mock test progression">
+        {[...assessments].sort((a, b) => (a.sequenceOrder ?? 0) - (b.sequenceOrder ?? 0)).map((assessment, index) => {
+          const completed = assessment.attempts?.some((attempt) => attempt.status === 'SUBMITTED' || attempt.status === 'EXPIRED') && assessment.attempts?.some((attempt) => attempt.passed);
+          const locked = assessment.progressionLocked === true;
+          return <article key={assessment.id} className={`mock-level-card ${completed ? 'completed' : locked ? 'locked' : 'unlocked'}`}>
+            <span className="mock-level-index">{String(index + 1).padStart(2, '0')}</span>
+            <div className={`mock-level-lock ${completed ? 'is-completed' : locked ? 'is-locked' : 'is-unlocked'}`} aria-label={completed ? 'Completed' : locked ? 'Locked' : 'Unlocked'}>{completed ? '✓' : locked ? '🔒' : '◆'}</div>
+            <h2>{assessment.title}</h2>
+            <p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes</p>
+            {completed ? <span className="mock-level-state">Completed</span> : locked ? <span className="mock-level-state">Locked</span> : <span className="mock-level-state">Unlocked</span>}
+            {!locked && !completed && <Button disabled={start.isPending} onClick={() => start.mutate(assessment.id)}>Start Mock Test</Button>}
+          </article>;
+        })}
+      </div>
+    )}
+    {assessmentKindTab === 'FINAL_REVIEW' && assessments.map((assessment) => <article className="card final-review-card" key={assessment.id}><p className="eyebrow">{assessment.course.code} · {assessment.availability}</p><h2>{assessment.title}</h2>
       <p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes · Attempts {assessment.attempts?.length ?? 0}/{assessment.maxAttempts}</p>
       {assessment.attempts?.filter((attempt) => attempt.status !== 'IN_PROGRESS').map((attempt) => <p key={attempt.id}>Score: {attempt.score ?? 'Results pending'} {attempt.submittedAt && <Link to={`/student/assessment/${attempt.id}/result`} state={{ returnTo: embeddedCourseId ? `/student/courses/${embeddedCourseId}/assessments` : '/student/courses' }}>View result</Link>} {attempt.passed && <Link className="button button-secondary" to="/student/certificates">Collect certificate</Link>}</p>)}
       {assessment.locked ? <Link className="button" to="/student/payments">Pay My Fee</Link> : assessment.availability === 'OPEN' && <Button disabled={start.isPending} onClick={() => start.mutate(assessment.id)}>Start / resume assessment</Button>}
@@ -621,8 +1041,15 @@ export function StudentAssessmentAttemptPage() {
   const returnTo = assessmentReturnTo(location.state);
   const queryClient = useQueryClient();
   const expiresAt = useRef<number | null>(null);
+  const autoSubmittedAttemptId = useRef('');
   const [seconds, setSeconds] = useState(0);
-  const query = useQuery({ queryKey: ['learning', 'attempt', attemptId], queryFn: () => api<{ attempt: Attempt }>(`/learning/student/attempts/${attemptId}`), enabled: Boolean(attemptId) });
+  const [unlockCelebration, setUnlockCelebration] = useState<{ score: number | null; percentage: number | null } | null>(null);
+  const query = useQuery({
+    queryKey: ['learning', 'attempt', attemptId],
+    queryFn: () => api<{ attempt: Attempt }>(`/learning/student/attempts/${attemptId}`),
+    enabled: Boolean(attemptId),
+    refetchInterval: (current) => current.state.data?.attempt.status === 'IN_PROGRESS' ? 15_000 : false,
+  });
   const attempt = query.data?.attempt;
   const attemptStatus = attempt?.status;
   const attemptRemainingSeconds = attempt?.remainingSeconds;
@@ -632,7 +1059,12 @@ export function StudentAssessmentAttemptPage() {
   });
   const submit = useMutation({
     mutationFn: () => api(`/learning/student/attempts/${attemptId}/submit`, { method: 'POST' }),
-    onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['learning', 'attempt', attemptId] }); navigate(`/student/assessment/${attemptId}/result`, { replace: true, state: { returnTo } }); },
+    onSuccess: async (response: unknown) => {
+      await queryClient.invalidateQueries({ queryKey: ['learning', 'attempt', attemptId] });
+      const body = response as { attempt?: { score?: number | null; percentage?: number | null } } | undefined;
+      setUnlockCelebration({ score: body?.attempt?.score ?? null, percentage: body?.attempt?.percentage ?? null });
+    },
+    onError: () => { autoSubmittedAttemptId.current = ''; },
   });
   useEffect(() => {
     if (attemptRemainingSeconds === undefined) return;
@@ -643,15 +1075,23 @@ export function StudentAssessmentAttemptPage() {
   useEffect(() => {
     if (attemptStatus !== 'IN_PROGRESS') return;
     const timer = window.setInterval(() => {
-      setSeconds((value) => Math.max(0, value - 1));
+      setSeconds(expiresAt.current === null ? 0 : Math.max(0, Math.ceil((expiresAt.current - Date.now()) / 1000)));
     }, 1000);
     return () => window.clearInterval(timer);
   }, [attemptStatus, attemptId, submitAttemptMutation]);
   useEffect(() => {
-    if (attemptStatus === 'IN_PROGRESS' && seconds === 0 && expiresAt.current !== null && Date.now() >= expiresAt.current) {
+    if (attemptStatus === 'IN_PROGRESS' && seconds === 0 && expiresAt.current !== null &&
+      Date.now() >= expiresAt.current && autoSubmittedAttemptId.current !== attemptId) {
+      autoSubmittedAttemptId.current = attemptId;
       submitAttemptMutation();
     }
-  }, [attemptStatus, seconds, submitAttemptMutation]);
+  }, [attemptStatus, seconds, attemptId, submitAttemptMutation]);
+  const refetchAttempt = query.refetch;
+  useEffect(() => {
+    const refreshFromServer = () => { void refetchAttempt(); };
+    window.addEventListener('online', refreshFromServer);
+    return () => window.removeEventListener('online', refreshFromServer);
+  }, [refetchAttempt]);
   useEffect(() => {
     const events = ['copy', 'paste', 'contextmenu'] as const;
     const logEvent = (event: Event) => {
@@ -666,8 +1106,19 @@ export function StudentAssessmentAttemptPage() {
   const formattedTime = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   if (query.error) return <section className="portal-content"><PageHeader title="Assessment unavailable" backTo={returnTo} /><p className="notice notice-error">{formatError(query.error)}</p></section>;
   return <div className="portal-layout"><PortalSidebar role="STUDENT" /><section className="portal-content">
+    {unlockCelebration && <div className="assessment-celebration-backdrop" role="presentation"><section className="assessment-celebration-popup" role="dialog" aria-modal="true" aria-label="Mock test unlocked">
+      <div className="assessment-celebration-stars" aria-hidden="true"><span>★</span><span>★</span><span>★</span></div>
+      <p className="eyebrow">Assessment completed</p>
+      <h2>Congratulations!</h2>
+      <p>You have unlocked your next Mock Test!</p>
+      <div className="assessment-celebration-score"><strong>{unlockCelebration.score ?? '—'}</strong><span>{unlockCelebration.percentage == null ? 'Score' : `${unlockCelebration.percentage}%`}</span></div>
+      <Button onClick={() => navigate(`/student/assessment/${attemptId}/result`, { replace: true, state: { returnTo } })}>Continue</Button>
+    </section></div>}
     <PageHeader title={attempt?.assessment.title ?? 'Assessment'} backTo={returnTo} hasUnsavedChanges={attempt?.status === 'IN_PROGRESS'} breadcrumbs={['My Course', 'Assessments', 'In progress']} />
     {attempt && <><p className="eyebrow">Server timer · {formattedTime} remaining · {attempt.assessment.totalMarks} marks</p>
+      {attempt.status === 'IN_PROGRESS' && seconds > 0 && seconds <= 300 && <p className="notice notice-warning" role="status">Only {Math.ceil(seconds / 60)} minute(s) remain. Your answers are saved as you go.</p>}
+      {submit.isError && <p className="notice notice-error" role="alert">{formatError(submit.error)}. Reconnect and retry submission; the server will retain the original expiry time.</p>}
+      {save.isError && <p className="notice notice-error" role="alert">{formatError(save.error)}. Reconnect to save your latest answer.</p>}
       {attempt.status === 'IN_PROGRESS' ? attempt.questions.map((question, index) => <article className="card" key={question.id}>
         <p className="eyebrow">Question {index + 1} · {question.marks} marks</p><h2>{question.prompt}</h2>
         {Array.isArray(question.options) && <ul>{question.options.map((option, optionIndex) => <li key={optionIndex}>{typeof option === 'string' ? option : JSON.stringify(option)}</li>)}</ul>}
@@ -675,7 +1126,7 @@ export function StudentAssessmentAttemptPage() {
           const value = event.target.value; setAnswers((current) => ({ ...current, [question.id]: value })); save.mutate({ questionId: question.id, answer: value });
         }} /></Field>
       </article>) : <p>This attempt has been submitted.</p>}
-      {attempt.status === 'IN_PROGRESS' && <Button disabled={submit.isPending} onClick={() => { if (window.confirm('Submit this assessment now?')) submit.mutate(); }}>Submit assessment</Button>}
+      {attempt.status === 'IN_PROGRESS' && <Button disabled={submit.isPending} onClick={() => { if (seconds === 0 || window.confirm('Submit this assessment now?')) submit.mutate(); }}>{submit.isPending ? 'Submitting…' : seconds === 0 ? 'Retry automatic submission' : 'Submit assessment'}</Button>}
     </>}
   </section></div>;
 }

@@ -1,7 +1,11 @@
 import {
-  AssessmentAttemptStatus, AssessmentStatus, EnrollmentStatus, PracticeSessionStatus,
-  NotificationType, Prisma, QuestionDifficulty, QuestionType, ResultReleaseMode, Role,
+  AssessmentAttemptStatus, AssessmentStatus, EnrollmentStatus, PracticeQuestionImportStatus, PracticeSessionStatus,
+  AssessmentKind, AssessmentUnlockMode, FinalReviewUnlockMode,
+  AssessmentProgressSource, NotificationType, Prisma, QuestionDifficulty, QuestionType, ResultReleaseMode, Role,
 } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { extname } from 'node:path';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { prisma } from '../../config/prisma.js';
@@ -9,19 +13,30 @@ import { HttpError } from '../../utils/http-error.js';
 import { notifyAfterCommit, notifyCourseStudents, notifyUsers } from '../notifications/notifications.service.js';
 import { canAccessContent, requireContentAccess } from '../student-portal/content-access.service.js';
 import { tryIssueStudentCertificate } from '../student-portal/student-portal.service.js';
-import { generatedAssessmentQuestionSchema, questionSchema } from './learning.schemas.js';
+import { localMediaStorage } from '../media/media.storage.js';
+import {
+  generatedAssessmentQuestionSchema, importedQuestionDraftSchema, questionSchema,
+} from './learning.schemas.js';
+import { extractPracticeQuestionDrafts, safeQuestionImportFileName } from './question-import-extraction.service.js';
 
 type Actor = { organizationId: string; userId: string; role: Role };
 type QuestionInput = {
   courseId?: string; topicId?: string | null; type: QuestionType; prompt: string;
   options?: unknown; correctAnswer: unknown; topic: string; difficulty: QuestionDifficulty;
-  marks: number; explanation?: string | null; sourceQuestionId?: string; order?: number;
+  marks: number; explanation?: string | null; published?: boolean; sourceQuestionId?: string; order?: number;
 };
 type AssessmentInput = {
   courseId?: string; title?: string; instructions?: string; totalMarks?: number; passMark?: number;
   durationMinutes?: number; opensAt?: string | null; closesAt?: string | null; maxAttempts?: number;
   shuffleQuestions?: boolean; shuffleOptions?: boolean; resultReleaseMode?: ResultReleaseMode;
   answerReviewAllowed?: boolean; weight?: number | null;
+  kind?: AssessmentKind;
+  sequenceOrder?: number;
+  sequentialUnlock?: boolean;
+  unlockMode?: AssessmentUnlockMode;
+  passingPercentage?: number;
+  manuallyLocked?: boolean;
+  finalUnlockMode?: FinalReviewUnlockMode;
 };
 type PracticeSetInput = {
   courseId?: string;
@@ -29,8 +44,11 @@ type PracticeSetInput = {
   topic?: string;
   difficulty?: QuestionDifficulty;
   questionIds?: string[];
+  timeLimitMinutes?: number | null;
   published?: boolean;
 };
+type ImportedQuestionDraft = z.infer<typeof importedQuestionDraftSchema>;
+type QuestionImportUpload = { originalname: string; buffer: Buffer };
 type SnapshotQuestion = {
   id: string; type: QuestionType; prompt: string; options: unknown; correctAnswer: unknown;
   explanation: string | null; marks: number; topic: string; difficulty: QuestionDifficulty;
@@ -173,6 +191,129 @@ function normalize(value: unknown): string {
   return String(value ?? '').trim().toLocaleLowerCase();
 }
 
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+function isSnapshotQuestion(value: unknown): value is SnapshotQuestion {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const question = value as Record<string, unknown>;
+  return typeof question.id === 'string' &&
+    Object.values(QuestionType).some((type) => type === question.type) &&
+    typeof question.prompt === 'string' &&
+    typeof question.marks === 'number' &&
+    typeof question.topic === 'string' &&
+    Object.values(QuestionDifficulty).some((difficulty) => difficulty === question.difficulty) &&
+    (question.explanation === null || typeof question.explanation === 'string') &&
+    Object.prototype.hasOwnProperty.call(question, 'options') &&
+    Object.prototype.hasOwnProperty.call(question, 'correctAnswer');
+}
+
+function snapshotQuestions(value: Prisma.JsonValue): SnapshotQuestion[] | null {
+  if (!Array.isArray(value) || !value.length) return null;
+  const questions: SnapshotQuestion[] = [];
+  for (const item of value) {
+    if (!isSnapshotQuestion(item)) return null;
+    questions.push(item);
+  }
+  return questions;
+}
+
+function questionIdsFromJson(value: Prisma.JsonValue): string[] | null {
+  if (!Array.isArray(value) || !value.length || !value.every((item) => typeof item === 'string')) return null;
+  return value as string[];
+}
+
+function questionSignature(question: SnapshotQuestion): string {
+  return `${question.type}|${normalize(question.prompt)}`;
+}
+
+function randomizedPracticeQuestion(question: SnapshotQuestion): SnapshotQuestion {
+  if (!Array.isArray(question.options)) return question;
+  if (question.type === QuestionType.MATCH) {
+    const pairs = question.options.filter((item): item is { left: string; right: string } =>
+      Boolean(item) && typeof item === 'object' && !Array.isArray(item) &&
+      'left' in item && typeof item.left === 'string' && 'right' in item && typeof item.right === 'string');
+    if (pairs.length !== question.options.length) return question;
+    const lefts = shuffled(pairs.map(({ left }) => left));
+    let rights = shuffled(pairs.map(({ right }) => right));
+    const correctPairs = question.correctAnswer && typeof question.correctAnswer === 'object' && !Array.isArray(question.correctAnswer)
+      ? question.correctAnswer as Record<string, unknown>
+      : {};
+    if (rights.length > 1 && lefts.every((left, index) => normalize(correctPairs[left]) === normalize(rights[index]))) {
+      rights = [...rights.slice(1), rights[0]!];
+    }
+    return { ...question, options: lefts.map((left, index) => ({ left, right: rights[index]! })) };
+  }
+  if (question.options.every((option) => typeof option === 'string')) {
+    return { ...question, options: shuffled(question.options) };
+  }
+  return question;
+}
+
+async function recentPracticeQuestions(actor: Actor, courseId: string) {
+  const sessions = await prisma.practiceSession.findMany({
+    where: { organizationId: actor.organizationId, courseId },
+    select: { questionIds: true },
+    orderBy: { createdAt: 'desc' },
+    take: 6,
+  });
+  const ids = new Set<string>();
+  const signatures = new Set<string>();
+  for (const session of sessions) {
+    const savedQuestions = snapshotQuestions(session.questionIds);
+    if (savedQuestions) {
+      for (const question of savedQuestions) {
+        ids.add(question.id);
+        signatures.add(questionSignature(question));
+      }
+    } else {
+      for (const id of questionIdsFromJson(session.questionIds) ?? []) ids.add(id);
+    }
+  }
+  const legacyIds = [...ids];
+  if (legacyIds.length) {
+    const rows = await prisma.practiceQuestion.findMany({
+      where: { id: { in: legacyIds }, organizationId: actor.organizationId, courseId },
+    });
+    for (const row of rows) signatures.add(questionSignature(questionSnapshot(row)));
+  }
+  return { ids, signatures };
+}
+
+function choosePracticeQuestions(
+  questions: SnapshotQuestion[],
+  recent: { ids: Set<string>; signatures: Set<string> },
+  count: number,
+  difficulty?: QuestionDifficulty,
+): SnapshotQuestion[] {
+  const unique = [...new Map(questions.map((question) => [questionSignature(question), question])).values()];
+  const fresh = unique.filter((question) => !recent.ids.has(question.id) && !recent.signatures.has(questionSignature(question)));
+  const preferred = fresh.length >= count ? fresh : [...fresh, ...unique.filter((question) =>
+    recent.ids.has(question.id) || recent.signatures.has(questionSignature(question)))];
+  if (difficulty) return shuffled(preferred).slice(0, count);
+
+  const buckets = new Map<QuestionDifficulty, SnapshotQuestion[]>();
+  for (const level of [QuestionDifficulty.BEGINNER, QuestionDifficulty.INTERMEDIATE, QuestionDifficulty.ADVANCED]) {
+    buckets.set(level, shuffled(preferred.filter((question) => question.difficulty === level)));
+  }
+  const selected: SnapshotQuestion[] = [];
+  const levels = shuffled([...buckets.keys()]);
+  while (selected.length < count && levels.some((level) => buckets.get(level)!.length)) {
+    for (const level of levels) {
+      const question = buckets.get(level)!.pop();
+      if (question) selected.push(question);
+      if (selected.length >= count) break;
+    }
+  }
+  return shuffled(selected);
+}
+
 function acceptedList(value: unknown): string[] {
   if (typeof value === 'string') return [value];
   if (Array.isArray(value)) return value.map((item) => String(item));
@@ -203,7 +344,8 @@ function grade(question: SnapshotQuestion, submitted: unknown): number {
     const b = Array.isArray(submitted) ? submitted.map(normalize).sort() : [];
     return a.length === b.length && a.every((value, index) => value === b[index]) ? question.marks : 0;
   }
-  if (question.type === QuestionType.SHORT_ANSWER) {
+  if (question.type === QuestionType.SHORT_ANSWER || question.type === QuestionType.SCENARIO ||
+      question.type === QuestionType.PRACTICAL_APPLICATION) {
     return acceptedList(expected).some((value) => normalize(value) === normalize(submitted)) ? question.marks : 0;
   }
   return normalize(expected) === normalize(submitted) ? question.marks : 0;
@@ -231,6 +373,7 @@ function questionData(input: QuestionInput, organizationId: string, createdById:
     difficulty: input.difficulty,
     marks: input.marks,
     explanation: input.explanation ?? null,
+    published: input.published ?? true,
   };
 }
 
@@ -290,6 +433,15 @@ export async function updateQuestion(actor: Actor, questionId: string, input: Pa
   await managedCourse(actor, courseId);
   const validated = questionSchema.parse({ ...current, ...input, courseId });
   await validateTopic(actor, courseId, validated.topicId);
+  if (!validated.published && current.published) {
+    const publishedSets = await prisma.practiceSet.findMany({
+      where: { organizationId: actor.organizationId, courseId, published: true, deletedAt: null },
+      select: { questionIds: true },
+    });
+    if (publishedSets.some((set) => questionIdsFromJson(set.questionIds)?.includes(current.id))) {
+      throw new HttpError(409, 'Unpublish every practice set using this question before unpublishing it');
+    }
+  }
   return prisma.$transaction(async (tx) => {
     const updated = await tx.practiceQuestion.update({
       where: { id: current.id },
@@ -304,9 +456,10 @@ export async function updateQuestion(actor: Actor, questionId: string, input: Pa
         difficulty: validated.difficulty,
         marks: validated.marks,
         explanation: validated.explanation ?? null,
+        published: validated.published,
       },
     });
-    await audit(tx, actor, 'PRACTICE_QUESTION_UPDATED', 'PracticeQuestion', updated.id);
+    await audit(tx, actor, 'PRACTICE_QUESTION_UPDATED', 'PracticeQuestion', updated.id, { published: updated.published });
     return updated;
   });
 }
@@ -316,13 +469,193 @@ export async function deleteQuestion(actor: Actor, questionId: string) {
   const question = await prisma.practiceQuestion.findFirst({
     where: { id: questionId, organizationId: actor.organizationId, deletedAt: null,
       ...(actor.role === Role.TUTOR ? { course: { instructors: { some: { instructorId: actor.userId } } } } : {}) },
-    select: { id: true },
+    select: { id: true, courseId: true, published: true },
   });
   if (!question) throw new HttpError(404, 'Question not found');
+  if (question.published) {
+    const publishedSets = await prisma.practiceSet.findMany({
+      where: { organizationId: actor.organizationId, courseId: question.courseId, published: true, deletedAt: null },
+      select: { questionIds: true },
+    });
+    if (publishedSets.some((set) => questionIdsFromJson(set.questionIds)?.includes(question.id))) {
+      throw new HttpError(409, 'Unpublish every practice set using this question before deleting it');
+    }
+  }
   await prisma.$transaction(async (tx) => {
     await tx.practiceQuestion.update({ where: { id: question.id }, data: { deletedAt: new Date() } });
     await audit(tx, actor, 'PRACTICE_QUESTION_DELETED', 'PracticeQuestion', question.id);
   });
+}
+
+function safeQuestionImport(record: {
+  id: string;
+  organizationId: string;
+  courseId: string;
+  createdById: string;
+  originalName: string;
+  storageKey: string;
+  questions: Prisma.JsonValue;
+  publishedQuestionIds: Prisma.JsonValue | null;
+  status: PracticeQuestionImportStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  return {
+    id: record.id,
+    courseId: record.courseId,
+    originalName: record.originalName,
+    questions: record.questions,
+    publishedQuestionIds: record.publishedQuestionIds,
+    status: record.status,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+export async function listQuestionImports(actor: Actor, courseId?: string) {
+  assertTeacher(actor);
+  if (courseId) await managedCourse(actor, courseId);
+  const imports = await prisma.practiceQuestionImport.findMany({
+    where: {
+      organizationId: actor.organizationId,
+      ...(courseId ? { courseId } : {}),
+      ...(actor.role === Role.TUTOR ? { course: { instructors: { some: { instructorId: actor.userId } } } } : {}),
+    },
+    include: { course: { select: { id: true, code: true, title: true } } },
+    orderBy: { updatedAt: 'desc' },
+  });
+  return imports.map(({ course, ...record }) => ({ ...safeQuestionImport(record), course }));
+}
+
+export async function createQuestionImport(actor: Actor, courseId: string, file: QuestionImportUpload) {
+  assertTeacher(actor);
+  await managedCourse(actor, courseId);
+  const originalName = safeQuestionImportFileName(file.originalname);
+  const questions = await extractPracticeQuestionDrafts(originalName, file.buffer);
+  const validatedQuestions = z.array(importedQuestionDraftSchema).min(1).max(100).parse(questions);
+  const importId = randomUUID();
+  const incoming = await localMediaStorage.createIncomingFile();
+  let storageKey: string | undefined;
+  try {
+    await localMediaStorage.writeIncoming(Readable.from([file.buffer]), incoming.path, file.buffer.length);
+    const adoptedKey = await localMediaStorage.adoptIncoming(
+      incoming.path,
+      actor.organizationId,
+      importId,
+      extname(originalName).toLowerCase(),
+    );
+    storageKey = adoptedKey;
+    const record = await prisma.$transaction(async (tx) => {
+      const saved = await tx.practiceQuestionImport.create({
+        data: {
+          id: importId,
+          organizationId: actor.organizationId,
+          courseId,
+          createdById: actor.userId,
+          originalName,
+          storageKey: adoptedKey,
+          questions: json(validatedQuestions),
+        },
+      });
+      await audit(tx, actor, 'PRACTICE_QUESTION_IMPORT_CREATED', 'PracticeQuestionImport', saved.id, {
+        courseId,
+        questionCount: validatedQuestions.length,
+      });
+      return saved;
+    });
+    return safeQuestionImport(record);
+  } catch (error) {
+    if (storageKey) await localMediaStorage.removeKey(storageKey);
+    else await localMediaStorage.removeIncoming(incoming.path);
+    throw error;
+  }
+}
+
+export async function updateQuestionImport(actor: Actor, importId: string, questions: ImportedQuestionDraft[]) {
+  assertTeacher(actor);
+  const current = await prisma.practiceQuestionImport.findFirst({
+    where: {
+      id: importId,
+      organizationId: actor.organizationId,
+      status: PracticeQuestionImportStatus.DRAFT,
+      ...(actor.role === Role.TUTOR ? { course: { instructors: { some: { instructorId: actor.userId } } } } : {}),
+    },
+  });
+  if (!current) throw new HttpError(404, 'Editable practice question import not found');
+  const validatedQuestions = z.array(importedQuestionDraftSchema).min(1).max(100).parse(questions);
+  const updated = await prisma.practiceQuestionImport.update({
+    where: { id: current.id },
+    data: { questions: json(validatedQuestions) },
+  });
+  return safeQuestionImport(updated);
+}
+
+export async function publishQuestionImport(actor: Actor, importId: string) {
+  assertTeacher(actor);
+  const current = await prisma.practiceQuestionImport.findFirst({
+    where: {
+      id: importId,
+      organizationId: actor.organizationId,
+      status: PracticeQuestionImportStatus.DRAFT,
+      ...(actor.role === Role.TUTOR ? { course: { instructors: { some: { instructorId: actor.userId } } } } : {}),
+    },
+  });
+  if (!current) throw new HttpError(404, 'Draft practice question import not found');
+  await managedCourse(actor, current.courseId);
+  const drafts = z.array(importedQuestionDraftSchema).min(1).max(100).parse(current.questions);
+  const saved = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.practiceQuestionImport.updateMany({
+      where: {
+        id: current.id,
+        organizationId: actor.organizationId,
+        status: PracticeQuestionImportStatus.DRAFT,
+      },
+      data: { status: PracticeQuestionImportStatus.PUBLISHED },
+    });
+    if (claimed.count !== 1) throw new HttpError(409, 'This question import has already been published');
+    const questionIds: string[] = [];
+    for (const draft of drafts) {
+      const input = questionSchema.parse({
+        ...draft,
+        courseId: current.courseId,
+        published: true,
+        correctAnswer: draft.correctAnswer ?? '',
+      });
+      const question = await tx.practiceQuestion.create({
+        data: questionData(input, actor.organizationId, actor.userId),
+      });
+      questionIds.push(question.id);
+    }
+    const updated = await tx.practiceQuestionImport.update({
+      where: { id: current.id },
+      data: { publishedQuestionIds: json(questionIds) },
+    });
+    await audit(tx, actor, 'PRACTICE_QUESTION_IMPORT_PUBLISHED', 'PracticeQuestionImport', updated.id, {
+      courseId: current.courseId,
+      questionIds,
+    });
+    return updated;
+  });
+  return safeQuestionImport(saved);
+}
+
+export async function deleteQuestionImport(actor: Actor, importId: string) {
+  assertTeacher(actor);
+  const current = await prisma.practiceQuestionImport.findFirst({
+    where: {
+      id: importId,
+      organizationId: actor.organizationId,
+      status: PracticeQuestionImportStatus.DRAFT,
+      ...(actor.role === Role.TUTOR ? { course: { instructors: { some: { instructorId: actor.userId } } } } : {}),
+    },
+    select: { id: true, storageKey: true },
+  });
+  if (!current) throw new HttpError(404, 'Draft practice question import not found');
+  await prisma.$transaction(async (tx) => {
+    await tx.practiceQuestionImport.delete({ where: { id: current.id } });
+    await audit(tx, actor, 'PRACTICE_QUESTION_IMPORT_DELETED', 'PracticeQuestionImport', current.id);
+  });
+  await localMediaStorage.removeKey(current.storageKey);
 }
 
 function assessmentData(input: AssessmentInput) {
@@ -340,6 +673,13 @@ function assessmentData(input: AssessmentInput) {
     ...(input.resultReleaseMode !== undefined ? { resultReleaseMode: input.resultReleaseMode } : {}),
     ...(input.answerReviewAllowed !== undefined ? { answerReviewAllowed: input.answerReviewAllowed } : {}),
     ...(input.weight !== undefined ? { weight: input.weight } : {}),
+    ...(input.kind !== undefined ? { kind: input.kind } : {}),
+    ...(input.sequenceOrder !== undefined ? { sequenceOrder: input.sequenceOrder } : {}),
+    ...(input.sequentialUnlock !== undefined ? { sequentialUnlock: input.sequentialUnlock } : {}),
+    ...(input.unlockMode !== undefined ? { unlockMode: input.unlockMode } : {}),
+    ...(input.passingPercentage !== undefined ? { passingPercentage: input.passingPercentage } : {}),
+    ...(input.manuallyLocked !== undefined ? { manuallyLocked: input.manuallyLocked } : {}),
+    ...(input.finalUnlockMode !== undefined ? { finalUnlockMode: input.finalUnlockMode } : {}),
   };
 }
 
@@ -356,13 +696,17 @@ async function validatePracticeSetQuestions(
   topic: string,
   difficulty: QuestionDifficulty,
   questionIds: string[],
+  requirePublished = false,
 ) {
   const questions = await prisma.practiceQuestion.findMany({
     where: { id: { in: questionIds }, organizationId: actor.organizationId, courseId, topic, difficulty, deletedAt: null },
-    select: { id: true },
+    select: { id: true, published: true },
   });
   if (questions.length !== questionIds.length) {
     throw new HttpError(400, 'Every set question must be active and match its course, topic, and difficulty');
+  }
+  if (requirePublished && questions.some((question) => !question.published)) {
+    throw new HttpError(400, 'Publish all practice questions before publishing the practice set');
   }
 }
 
@@ -422,12 +766,14 @@ export async function createPracticeSet(actor: Actor, input: PracticeSetInput) {
   const difficulty = input.difficulty!;
   const questionIds = input.questionIds!;
   await managedCourse(actor, courseId);
-  await validatePracticeSetQuestions(actor, courseId, topic, difficulty, questionIds);
+  const published = input.published ?? false;
+  await validatePracticeSetQuestions(actor, courseId, topic, difficulty, questionIds, published);
   return prisma.$transaction(async (tx) => {
     const set = await tx.practiceSet.create({
       data: {
         organizationId: actor.organizationId, courseId, createdById: actor.userId,
-        title, topic, difficulty, questionIds: json(questionIds), published: input.published ?? false,
+        title, topic, difficulty, questionIds: json(questionIds), published,
+        timeLimitMinutes: input.timeLimitMinutes ?? null,
       },
     });
     await audit(tx, actor, 'PRACTICE_SET_CREATED', 'PracticeSet', set.id, { courseId, questionCount: questionIds.length });
@@ -437,20 +783,29 @@ export async function createPracticeSet(actor: Actor, input: PracticeSetInput) {
 
 export async function updatePracticeSet(actor: Actor, setId: string, input: PracticeSetInput) {
   const current = await findManagedPracticeSet(actor, setId);
+  if (current.published && input.timeLimitMinutes !== undefined && input.timeLimitMinutes !== current.timeLimitMinutes) {
+    throw new HttpError(409, 'Unpublish the practice set before changing its time limit');
+  }
   const title = input.title ?? current.title;
   const topic = input.topic ?? current.topic;
   const difficulty = input.difficulty ?? current.difficulty;
   const questionIds = input.questionIds ?? (Array.isArray(current.questionIds) ? current.questionIds.filter((id): id is string => typeof id === 'string') : []);
-  await validatePracticeSetQuestions(actor, current.courseId, topic, difficulty, questionIds);
+  const published = input.published ?? current.published;
+  await validatePracticeSetQuestions(actor, current.courseId, topic, difficulty, questionIds, published);
   return prisma.$transaction(async (tx) => {
     const updated = await tx.practiceSet.update({
       where: { id: current.id },
       data: {
         title, topic, difficulty, questionIds: json(questionIds),
+        ...(input.timeLimitMinutes !== undefined ? { timeLimitMinutes: input.timeLimitMinutes } : {}),
         ...(input.published !== undefined ? { published: input.published } : {}),
       },
     });
-    await audit(tx, actor, 'PRACTICE_SET_UPDATED', 'PracticeSet', updated.id, { published: updated.published, questionCount: questionIds.length });
+    await audit(tx, actor, 'PRACTICE_SET_UPDATED', 'PracticeSet', updated.id, {
+      published: updated.published,
+      questionCount: questionIds.length,
+      timeLimitMinutes: updated.timeLimitMinutes,
+    });
     return updated;
   });
 }
@@ -477,9 +832,118 @@ async function managedAssessment(actor: Actor, assessmentId: string) {
   return assessment;
 }
 
+async function getAssessmentProgress(
+  organizationId: string,
+  courseId: string,
+  studentId: string,
+  assessmentId: string,
+) {
+  return prisma.assessmentProgress.findUnique({
+    where: {
+      organizationId_studentId_assessmentId: {
+        organizationId,
+        studentId,
+        assessmentId,
+      },
+    },
+  });
+}
+
+async function isAssessmentUnlocked(
+  organizationId: string,
+  courseId: string,
+  studentId: string,
+  assessment: {
+    id: string;
+    kind: AssessmentKind;
+    sequenceOrder: number;
+    sequentialUnlock: boolean;
+    unlockMode: AssessmentUnlockMode;
+    passingPercentage: number;
+    manuallyLocked: boolean;
+    finalUnlockMode: FinalReviewUnlockMode;
+  },
+) {
+  const progress = await getAssessmentProgress(organizationId, courseId, studentId, assessment.id);
+  if (progress?.overrideLocked) return false;
+  if (progress?.unlocked && !progress.overrideLocked) return true;
+  if (assessment.manuallyLocked) return false;
+  if (assessment.kind === AssessmentKind.FINAL_REVIEW) {
+    if (assessment.finalUnlockMode === FinalReviewUnlockMode.MANUAL_APPROVAL) {
+      return progress?.overrideSource === AssessmentProgressSource.SUBMISSION;
+    }
+    const mocks = await prisma.assessment.findMany({
+      where: {
+        organizationId,
+        courseId,
+        kind: AssessmentKind.MOCK_TEST,
+        status: AssessmentStatus.PUBLISHED,
+        manuallyLocked: false,
+      },
+      select: { id: true, passMark: true, totalMarks: true },
+      orderBy: [{ sequenceOrder: 'asc' }, { createdAt: 'asc' }],
+    });
+    if (!mocks.length) return false;
+    for (const mock of mocks) {
+      const mockProgress = await getAssessmentProgress(organizationId, courseId, studentId, mock.id);
+      if (!mockProgress?.completed) return false;
+      if (assessment.finalUnlockMode === FinalReviewUnlockMode.ALL_MOCKS_PASSED && !mockProgress.passed) return false;
+    }
+    return true;
+  }
+  if (!assessment.sequentialUnlock) return true;
+  if (assessment.sequenceOrder <= 0) {
+    await prisma.assessmentProgress.upsert({
+      where: {
+        organizationId_studentId_assessmentId: {
+          organizationId,
+          studentId,
+          assessmentId: assessment.id,
+        },
+      },
+      create: {
+        organizationId,
+        courseId,
+        studentId,
+        assessmentId: assessment.id,
+        unlocked: true,
+      },
+      update: {
+        unlocked: assessment.manuallyLocked ? false : true,
+        overrideLocked: assessment.manuallyLocked,
+      },
+    });
+    return !assessment.manuallyLocked;
+  }
+  const prerequisites = await prisma.assessment.findMany({
+    where: {
+      organizationId,
+      courseId,
+      kind: AssessmentKind.MOCK_TEST,
+      sequenceOrder: { lt: assessment.sequenceOrder },
+      status: AssessmentStatus.PUBLISHED,
+    },
+    select: { id: true, unlockMode: true, passingPercentage: true, passMark: true, totalMarks: true },
+    orderBy: [{ sequenceOrder: 'asc' }, { createdAt: 'asc' }],
+  });
+  for (const prerequisite of prerequisites) {
+    const prerequisiteProgress = await getAssessmentProgress(organizationId, courseId, studentId, prerequisite.id);
+    if (!prerequisiteProgress?.completed) return false;
+    if (prerequisite.unlockMode === AssessmentUnlockMode.PASS) {
+      const required = prerequisite.passingPercentage > 0
+        ? prerequisite.passingPercentage
+        : prerequisite.totalMarks > 0
+          ? Math.ceil((prerequisite.passMark / prerequisite.totalMarks) * 100)
+          : 100;
+      if (!prerequisiteProgress.passed || (prerequisiteProgress.bestPercentage ?? 0) < required) return false;
+    }
+  }
+  return true;
+}
+
 export async function listAssessments(actor: Actor) {
   assertTeacher(actor);
-  return prisma.assessment.findMany({
+  const items = await prisma.assessment.findMany({
     where: {
       organizationId: actor.organizationId,
       ...(actor.role === Role.TUTOR ? {
@@ -514,6 +978,13 @@ export async function createAssessment(actor: Actor, input: AssessmentInput & { 
         resultReleaseMode: input.resultReleaseMode ?? ResultReleaseMode.IMMEDIATE,
         answerReviewAllowed: input.answerReviewAllowed ?? true, weight: input.weight ?? null,
         opensAt: input.opensAt ? new Date(input.opensAt) : null, closesAt: input.closesAt ? new Date(input.closesAt) : null,
+        kind: input.kind ?? 'MOCK_TEST',
+        sequenceOrder: input.sequenceOrder ?? 0,
+        sequentialUnlock: input.sequentialUnlock ?? true,
+        unlockMode: input.unlockMode ?? 'SUBMIT',
+        passingPercentage: input.passingPercentage ?? 0,
+        manuallyLocked: input.manuallyLocked ?? false,
+        finalUnlockMode: input.finalUnlockMode ?? 'ALL_MOCKS_COMPLETED',
       },
     });
     if (input.questions.length) {
@@ -663,6 +1134,36 @@ export async function publishAssessment(actor: Actor, assessmentId: string) {
       where: { id: assessment.id },
       data: { status: AssessmentStatus.PUBLISHED, publishedSnapshot: json(snapshot) },
     });
+    if (assessment.kind === AssessmentKind.MOCK_TEST && assessment.sequenceOrder <= 0) {
+      const students = await tx.enrollment.findMany({
+        where: {
+          organizationId: actor.organizationId,
+          courseId: assessment.courseId,
+          status: EnrollmentStatus.ACTIVE,
+        },
+        select: { studentId: true },
+      });
+      await Promise.all(students.map(({ studentId }) => tx.assessmentProgress.upsert({
+        where: {
+          organizationId_studentId_assessmentId: {
+            organizationId: actor.organizationId,
+            studentId,
+            assessmentId: assessment.id,
+          },
+        },
+        create: {
+          organizationId: actor.organizationId,
+          courseId: assessment.courseId,
+          studentId,
+          assessmentId: assessment.id,
+          unlocked: true,
+        },
+        update: {
+          unlocked: assessment.manuallyLocked ? false : true,
+          overrideLocked: assessment.manuallyLocked,
+        },
+      })));
+    }
     await audit(tx, actor, 'ASSESSMENT_PUBLISHED', 'Assessment', assessment.id, { totalMarks: total });
     return result;
   });
@@ -710,30 +1211,36 @@ async function assertEnrolled(actor: Actor, courseId: string) {
 
 export async function startPractice(actor: Actor, input: { courseId: string; topicId?: string; difficulty?: QuestionDifficulty; type?: QuestionType; count: number; timeLimitSeconds?: number }) {
   await assertEnrolled(actor, input.courseId);
-  const questions = await prisma.practiceQuestion.findMany({
+  const rows = await prisma.practiceQuestion.findMany({
     where: { organizationId: actor.organizationId, courseId: input.courseId, deletedAt: null,
       ...(input.topicId ? { topicId: input.topicId } : {}), ...(input.difficulty ? { difficulty: input.difficulty } : {}),
-      ...(input.type ? { type: input.type } : {}) },
-    select: { id: true },
+      ...(input.type ? { type: input.type } : {}), published: true },
   });
-  if (!questions.length) throw new HttpError(404, 'No practice questions match your filters');
-  const questionIds = shuffled(questions.map(({ id }) => id)).slice(0, input.count);
-  return createPracticeSession(actor, input.courseId, questionIds, input.timeLimitSeconds);
+  if (!rows.length) throw new HttpError(404, 'No practice questions match your filters');
+  const recent = await recentPracticeQuestions(actor, input.courseId);
+  const questions = choosePracticeQuestions(
+    rows.map(questionSnapshot),
+    recent,
+    input.count,
+    input.difficulty,
+  );
+  return createPracticeSession(actor, input.courseId, questions, input.timeLimitSeconds);
 }
 
 async function createPracticeSession(
   actor: Actor,
   courseId: string,
-  questionIds: string[],
+  questions: SnapshotQuestion[],
   timeLimitSeconds?: number,
   practiceSetId?: string,
 ) {
+  const questionSnapshots = shuffled(questions.map(randomizedPracticeQuestion));
   const startedAt = new Date();
   const session = await prisma.practiceSession.create({
     data: {
       organizationId: actor.organizationId, studentId: actor.userId, courseId,
       ...(practiceSetId ? { practiceSetId } : {}),
-      questionIds: json(questionIds), totalQuestions: questionIds.length,
+      questionIds: json(questionSnapshots), totalQuestions: questionSnapshots.length,
       ...(timeLimitSeconds ? { timeLimitSeconds, expiresAt: new Date(startedAt.getTime() + timeLimitSeconds * 1000) } : {}),
     },
   });
@@ -762,7 +1269,7 @@ export async function studentPracticeSets(actor: Actor, courseId?: string) {
     },
     select: {
       id: true, courseId: true, title: true, topic: true, difficulty: true, published: true, createdAt: true,
-      questionIds: true, course: { select: { id: true, code: true, title: true } },
+      questionIds: true, timeLimitMinutes: true, course: { select: { id: true, code: true, title: true } },
     },
     orderBy: [{ createdAt: 'desc' }, { title: 'asc' }],
   });
@@ -789,7 +1296,7 @@ export async function startPracticeSet(actor: Actor, setId: string) {
         enrollments: { some: { organizationId: actor.organizationId, studentId: actor.userId, status: EnrollmentStatus.ACTIVE } },
       },
     },
-    select: { id: true, courseId: true, questionIds: true },
+    select: { id: true, courseId: true, questionIds: true, timeLimitMinutes: true },
   });
   if (!set) throw new HttpError(404, 'Published practice set not found in your enrolled courses');
   await requireContentAccess({
@@ -801,11 +1308,19 @@ export async function startPracticeSet(actor: Actor, setId: string) {
   });
   const questionIds = Array.isArray(set.questionIds) ? set.questionIds.filter((id): id is string => typeof id === 'string') : [];
   if (!questionIds.length) throw new HttpError(409, 'This practice set has no available questions');
-  const questionCount = await prisma.practiceQuestion.count({
-    where: { id: { in: questionIds }, organizationId: actor.organizationId, courseId: set.courseId, deletedAt: null },
+  const rows = await prisma.practiceQuestion.findMany({
+    where: { id: { in: questionIds }, organizationId: actor.organizationId, courseId: set.courseId, deletedAt: null, published: true },
   });
-  if (questionCount !== questionIds.length) throw new HttpError(409, 'A question in this set is no longer available');
-  return createPracticeSession(actor, set.courseId, questionIds, undefined, set.id);
+  if (rows.length !== questionIds.length) throw new HttpError(409, 'A question in this set is no longer available');
+  const byId = new Map(rows.map((row) => [row.id, questionSnapshot(row)]));
+  const questions = questionIds.map((id) => byId.get(id)).filter((question): question is SnapshotQuestion => question !== undefined);
+  return createPracticeSession(
+    actor,
+    set.courseId,
+    questions,
+    set.timeLimitMinutes ? set.timeLimitMinutes * 60 : undefined,
+    set.id,
+  );
 }
 
 export async function getPracticeSession(actor: Actor, sessionId: string) {
@@ -822,18 +1337,27 @@ export async function getPracticeSession(actor: Actor, sessionId: string) {
     published: true,
   });
   if (session.status === PracticeSessionStatus.IN_PROGRESS && session.expiresAt && session.expiresAt <= new Date()) {
-    await prisma.practiceSession.update({ where: { id: session.id }, data: { status: PracticeSessionStatus.COMPLETED, completedAt: new Date() } });
-    session = { ...session, status: PracticeSessionStatus.COMPLETED, completedAt: new Date() };
+    const completedAt = new Date();
+    await prisma.practiceSession.update({ where: { id: session.id }, data: { status: PracticeSessionStatus.COMPLETED, completedAt } });
+    session = { ...session, status: PracticeSessionStatus.COMPLETED, completedAt };
   }
-  const questionIds = session.questionIds as string[];
-  const nextId = session.status === PracticeSessionStatus.IN_PROGRESS ? questionIds.find((id) => !session.answers.some((answer) => answer.questionId === id)) : undefined;
-  const row = nextId ? await prisma.practiceQuestion.findFirst({ where: { id: nextId, organizationId: actor.organizationId, deletedAt: null } }) : null;
-  const practiceQuestions = await prisma.practiceQuestion.findMany({
-    where: { id: { in: questionIds }, organizationId: actor.organizationId },
-    select: { id: true, topic: true, marks: true },
-  });
+  let questions = snapshotQuestions(session.questionIds);
+  if (!questions) {
+    const legacyIds = questionIdsFromJson(session.questionIds);
+    if (!legacyIds) throw new HttpError(409, 'Practice question snapshot is unavailable');
+    const rows = await prisma.practiceQuestion.findMany({
+      where: { id: { in: legacyIds }, organizationId: actor.organizationId },
+    });
+    const byId = new Map(rows.map((row) => [row.id, questionSnapshot(row)]));
+    questions = legacyIds.map((id) => byId.get(id)).filter((question): question is SnapshotQuestion => question !== undefined);
+    if (questions.length !== legacyIds.length) throw new HttpError(409, 'A question in this practice session is no longer available');
+  }
+  const answeredIds = new Set(session.answers.map((answer) => answer.questionId));
+  const nextQuestion = session.status === PracticeSessionStatus.IN_PROGRESS
+    ? questions.find((question) => !answeredIds.has(question.id))
+    : undefined;
   const topicScores = new Map<string, { earned: number; possible: number; answered: number }>();
-  for (const practiceQuestion of practiceQuestions) {
+  for (const practiceQuestion of questions) {
     const answer = session.answers.find(({ questionId }) => questionId === practiceQuestion.id);
     if (!answer) continue;
     const bucket = topicScores.get(practiceQuestion.topic) ?? { earned: 0, possible: 0, answered: 0 };
@@ -842,23 +1366,62 @@ export async function getPracticeSession(actor: Actor, sessionId: string) {
     bucket.answered += 1;
     topicScores.set(practiceQuestion.topic, bucket);
   }
-  const maxScore = practiceQuestions.reduce((total, item) => total + item.marks, 0);
+  const maxScore = questions.reduce((total, item) => total + item.marks, 0);
+  const correctCount = session.answers.filter((answer) => answer.isCorrect).length;
+  const percentage = maxScore ? Math.round((session.score / maxScore) * 100) : 0;
+  const completed = session.status === PracticeSessionStatus.COMPLETED;
+  const timeTakenSeconds = Math.max(0, Math.floor(((session.completedAt ?? new Date()).getTime() - session.startedAt.getTime()) / 1000));
+  const safeSession = {
+    id: session.id,
+    courseId: session.courseId,
+    practiceSetId: session.practiceSetId,
+    totalQuestions: session.totalQuestions,
+    answeredCount: session.answeredCount,
+    score: session.score,
+    timeLimitSeconds: session.timeLimitSeconds,
+    expiresAt: session.expiresAt,
+    status: session.status,
+    startedAt: session.startedAt,
+    completedAt: session.completedAt,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    practiceSet: session.practiceSet,
+  };
+  const review = completed ? questions.map((question) => {
+    const answer = session.answers.find(({ questionId }) => questionId === question.id);
+    return {
+      question: studentQuestion(question),
+      submittedAnswer: answer?.answer ?? null,
+      correctAnswer: question.correctAnswer,
+      explanation: question.explanation,
+      isCorrect: answer?.isCorrect ?? false,
+      score: answer?.score ?? 0,
+    };
+  }) : undefined;
   return {
-    session,
+    session: safeSession,
     remainingSeconds: session.expiresAt ? Math.max(0, Math.ceil((session.expiresAt.getTime() - Date.now()) / 1000)) : null,
-    question: row ? studentQuestion(questionSnapshot(row)) : null,
+    question: nextQuestion ? studentQuestion(nextQuestion) : null,
     summary: {
       score: session.score,
       maxScore,
-      accuracyPercent: session.answeredCount ? Math.round((session.score / Math.max(1, practiceQuestions.filter((item) => session.answers.some((answer) => answer.questionId === item.id)).reduce((sum, item) => sum + item.marks, 0))) * 100) : 0,
+      accuracyPercent: percentage,
       weakTopics: [...topicScores.entries()].filter(([, value]) => value.possible > 0 && value.earned / value.possible < 0.6).map(([topic]) => topic),
+      totalQuestions: session.totalQuestions,
+      correctCount,
+      incorrectCount: session.answers.length - correctCount,
+      unansweredCount: Math.max(0, session.totalQuestions - session.answers.length),
+      percentage,
+      performanceLevel: percentage >= 90 ? 'Excellent' : percentage >= 75 ? 'Good' : percentage >= 60 ? 'Developing' : 'Needs practice',
+      timeTakenSeconds,
+      ...(review ? { review } : {}),
     },
   };
 }
 
 export async function answerPractice(actor: Actor, sessionId: string, questionId: string, answer: unknown) {
   const session = await prisma.practiceSession.findFirst({ where: { id: sessionId, organizationId: actor.organizationId, studentId: actor.userId } });
-  if (!session || session.status !== PracticeSessionStatus.IN_PROGRESS) throw new HttpError(404, 'Active practice session not found');
+  if (!session) throw new HttpError(404, 'Practice session not found');
   await requireContentAccess({
     organizationId: actor.organizationId,
     userId: actor.userId,
@@ -866,29 +1429,65 @@ export async function answerPractice(actor: Actor, sessionId: string, questionId
     courseId: session.courseId,
     published: true,
   });
-  if (session.expiresAt && session.expiresAt <= new Date()) {
-    await prisma.practiceSession.update({ where: { id: session.id }, data: { status: PracticeSessionStatus.COMPLETED, completedAt: new Date() } });
+  if (session.status === PracticeSessionStatus.IN_PROGRESS && session.expiresAt && session.expiresAt <= new Date()) {
+    const completedAt = new Date();
+    await prisma.practiceSession.update({ where: { id: session.id }, data: { status: PracticeSessionStatus.COMPLETED, completedAt } });
     throw new HttpError(409, 'Practice time has expired');
   }
-  if (!(session.questionIds as string[]).includes(questionId)) throw new HttpError(400, 'Question is not part of this practice session');
-  const row = await prisma.practiceQuestion.findFirst({ where: { id: questionId, organizationId: actor.organizationId, courseId: session.courseId } });
-  if (!row) throw new HttpError(404, 'Practice question not found');
-  const score = grade(questionSnapshot(row), answer);
-  const isCorrect = score === row.marks;
-  await prisma.$transaction(async (tx) => {
-    await tx.practiceSessionAnswer.upsert({
-      where: { organizationId_sessionId_questionId: { organizationId: actor.organizationId, sessionId, questionId } },
-      create: { organizationId: actor.organizationId, sessionId, questionId, answer: json(answer), isCorrect, score },
-      update: { answer: json(answer), isCorrect, score, answeredAt: new Date() },
+  const storedQuestions = snapshotQuestions(session.questionIds);
+  let questions = storedQuestions;
+  if (!questions) {
+    const legacyIds = questionIdsFromJson(session.questionIds);
+    if (!legacyIds) throw new HttpError(409, 'Practice question snapshot is unavailable');
+    const rows = await prisma.practiceQuestion.findMany({
+      where: { id: { in: legacyIds }, organizationId: actor.organizationId, courseId: session.courseId },
     });
-    const answeredCount = await tx.practiceSessionAnswer.count({ where: { organizationId: actor.organizationId, sessionId } });
-    const totalScore = await tx.practiceSessionAnswer.aggregate({ where: { organizationId: actor.organizationId, sessionId }, _sum: { score: true } });
-    await tx.practiceSession.update({
-      where: { id: session.id },
-      data: { answeredCount, score: totalScore._sum.score ?? 0, ...(answeredCount >= session.totalQuestions ? { status: PracticeSessionStatus.COMPLETED, completedAt: new Date() } : {}) },
-    });
+    const byId = new Map(rows.map((row) => [row.id, questionSnapshot(row)]));
+    questions = legacyIds.map((id) => byId.get(id)).filter((question): question is SnapshotQuestion => question !== undefined);
+  }
+  const question = questions.find((item) => item.id === questionId);
+  if (!question) throw new HttpError(400, 'Question is not part of this practice session');
+
+  const existing = await prisma.practiceSessionAnswer.findUnique({
+    where: { organizationId_sessionId_questionId: { organizationId: actor.organizationId, sessionId, questionId } },
   });
-  return { isCorrect, score, correctAnswer: row.correctAnswer, explanation: row.explanation, next: await getPracticeSession(actor, sessionId) };
+  if (existing) {
+    if (canonicalJson(existing.answer) !== canonicalJson(answer)) {
+      throw new HttpError(409, 'This question has already been answered');
+    }
+    return {
+      isCorrect: existing.isCorrect,
+      score: existing.score,
+      correctAnswer: question.correctAnswer,
+      explanation: question.explanation,
+      next: await getPracticeSession(actor, sessionId),
+    };
+  }
+  if (session.status !== PracticeSessionStatus.IN_PROGRESS) throw new HttpError(409, 'Practice session is already complete');
+
+  const score = grade(question, answer);
+  const isCorrect = score === question.marks;
+  await prisma.$transaction(async (tx) => {
+    const inserted = await tx.practiceSessionAnswer.createMany({
+      data: [{ organizationId: actor.organizationId, sessionId, questionId, answer: json(answer), isCorrect, score }],
+      skipDuplicates: true,
+    });
+    const savedAnswer = await tx.practiceSessionAnswer.findUniqueOrThrow({
+      where: { organizationId_sessionId_questionId: { organizationId: actor.organizationId, sessionId, questionId } },
+    });
+    if (!inserted.count && canonicalJson(savedAnswer.answer) !== canonicalJson(answer)) {
+      throw new HttpError(409, 'This question has already been answered');
+    }
+    if (inserted.count) {
+      const answeredCount = await tx.practiceSessionAnswer.count({ where: { organizationId: actor.organizationId, sessionId } });
+      const totalScore = await tx.practiceSessionAnswer.aggregate({ where: { organizationId: actor.organizationId, sessionId }, _sum: { score: true } });
+      await tx.practiceSession.update({
+        where: { id: session.id },
+        data: { answeredCount, score: totalScore._sum.score ?? 0, ...(answeredCount >= session.totalQuestions ? { status: PracticeSessionStatus.COMPLETED, completedAt: new Date() } : {}) },
+      });
+    }
+  });
+  return { isCorrect, score, correctAnswer: question.correctAnswer, explanation: question.explanation, next: await getPracticeSession(actor, sessionId) };
 }
 
 export async function practiceHistory(actor: Actor, courseId?: string) {
@@ -904,7 +1503,7 @@ export async function practiceHistory(actor: Actor, courseId?: string) {
     });
     if (!enrollment) throw new HttpError(404, 'Course enrollment not found');
   }
-  return prisma.practiceSession.findMany({
+  const sessions = await prisma.practiceSession.findMany({
     where: {
       organizationId: actor.organizationId,
       studentId: actor.userId,
@@ -913,6 +1512,29 @@ export async function practiceHistory(actor: Actor, courseId?: string) {
     include: { course: { select: { title: true, code: true } }, practiceSet: { select: { title: true } } },
     orderBy: { createdAt: 'desc' }, take: 100,
   });
+  return Promise.all(sessions.map(async ({ questionIds, ...session }) => {
+    let questions = snapshotQuestions(questionIds) ?? [];
+    if (!questions.length) {
+      const legacyIds = questionIdsFromJson(questionIds) ?? [];
+      const rows = legacyIds.length ? await prisma.practiceQuestion.findMany({
+        where: { id: { in: legacyIds }, organizationId: actor.organizationId, courseId: session.courseId },
+      }) : [];
+      const byId = new Map(rows.map((row) => [row.id, questionSnapshot(row)]));
+      questions = legacyIds.map((id) => byId.get(id)).filter((question): question is SnapshotQuestion => question !== undefined);
+    }
+    const maxScore = questions.reduce((total, question) => total + question.marks, 0);
+    const percentage = maxScore ? Math.round((session.score / maxScore) * 100) : 0;
+    return {
+      ...session,
+      maxScore,
+      percentage,
+      timeTakenSeconds: session.completedAt
+        ? Math.max(0, Math.floor((session.completedAt.getTime() - session.startedAt.getTime()) / 1000))
+        : null,
+      topic: [...new Set(questions.map((question) => question.topic))].join(', '),
+      difficulty: [...new Set(questions.map((question) => question.difficulty))].join(', '),
+    };
+  }));
 }
 
 export async function studentAssessments(actor: Actor, courseId?: string) {
@@ -936,12 +1558,19 @@ export async function studentAssessments(actor: Actor, courseId?: string) {
     select: {
       id: true, title: true, status: true, instructions: true, totalMarks: true, passMark: true, durationMinutes: true, opensAt: true, closesAt: true, maxAttempts: true,
       resultReleaseMode: true, resultsReleasedAt: true,
+      kind: true, sequenceOrder: true, sequentialUnlock: true, unlockMode: true, passingPercentage: true, manuallyLocked: true, finalUnlockMode: true,
       course: { select: { id: true, title: true, code: true } },
       attempts: { where: { organizationId: actor.organizationId, studentId: actor.userId }, select: { id: true, status: true, submittedAt: true, score: true, passed: true }, orderBy: { startedAt: 'desc' } },
     },
     orderBy: [{ opensAt: 'asc' }, { createdAt: 'desc' }],
   }).then(async (items) => Promise.all(items.map(async (item) => ({
     ...item,
+    progressionLocked: !(await isAssessmentUnlocked(
+      actor.organizationId,
+      item.course.id,
+      actor.userId,
+      item,
+    )),
     locked: !await canAccessContent({
       organizationId: actor.organizationId,
       userId: actor.userId,
@@ -955,6 +1584,156 @@ export async function studentAssessments(actor: Actor, courseId?: string) {
     })),
     availability: item.status === AssessmentStatus.CLOSED || (item.closesAt && item.closesAt <= now) ? 'CLOSED' : item.opensAt && item.opensAt > now ? 'UPCOMING' : 'OPEN',
   }))));
+}
+
+export async function listAssessmentProgress(actor: Actor, courseId?: string, studentId?: string) {
+  assertTeacher(actor);
+  if (courseId) await managedCourse(actor, courseId);
+  const assessments = await prisma.assessment.findMany({
+    where: {
+      organizationId: actor.organizationId,
+      status: { in: [AssessmentStatus.PUBLISHED, AssessmentStatus.CLOSED] },
+      ...(courseId ? { courseId } : {}),
+      ...(actor.role === Role.TUTOR ? {
+        course: { instructors: { some: { instructorId: actor.userId } } },
+      } : {}),
+    },
+    include: {
+      course: { select: { id: true, code: true, title: true } },
+      attempts: studentId
+        ? { where: { studentId, organizationId: actor.organizationId }, select: { status: true, score: true, percentage: true, passed: true, submittedAt: true } }
+        : { select: { studentId: true, status: true, score: true, percentage: true, passed: true, submittedAt: true }, take: 1000 },
+    },
+    orderBy: [{ courseId: 'asc' }, { kind: 'asc' }, { sequenceOrder: 'asc' }, { createdAt: 'asc' }],
+  });
+  const progress = await prisma.assessmentProgress.findMany({
+    where: {
+      organizationId: actor.organizationId,
+      ...(courseId ? { courseId } : {}),
+      ...(studentId ? { studentId } : {}),
+    },
+    include: {
+      student: { select: { id: true, name: true, studentProfile: { select: { studentId: true } } } },
+    },
+  });
+  return { assessments, progress };
+}
+
+export async function overrideAssessmentProgress(
+  actor: Actor,
+  assessmentId: string,
+  input: { studentId: string; unlocked: boolean; reason: string; restoreSequence?: boolean },
+) {
+  assertTeacher(actor);
+  const assessment = await managedAssessment(actor, assessmentId);
+  if (input.restoreSequence) {
+    await prisma.$transaction(async (tx) => {
+      const courseAssessments = await tx.assessment.findMany({
+        where: {
+          organizationId: actor.organizationId,
+          courseId: assessment.courseId,
+          kind: AssessmentKind.MOCK_TEST,
+          status: AssessmentStatus.PUBLISHED,
+        },
+        select: { id: true, sequenceOrder: true, unlockMode: true, passingPercentage: true, passMark: true, totalMarks: true },
+        orderBy: [{ sequenceOrder: 'asc' }, { createdAt: 'asc' }],
+      });
+      for (const [index, mock] of courseAssessments.entries()) {
+        const record = await tx.assessmentProgress.findUnique({
+          where: {
+            organizationId_studentId_assessmentId: {
+              organizationId: actor.organizationId,
+              studentId: input.studentId,
+              assessmentId: mock.id,
+            },
+          },
+        });
+        const unlocked = index === 0 || Boolean(record?.completed);
+        await tx.assessmentProgress.upsert({
+          where: {
+            organizationId_studentId_assessmentId: {
+              organizationId: actor.organizationId,
+              studentId: input.studentId,
+              assessmentId: mock.id,
+            },
+          },
+          create: {
+            organizationId: actor.organizationId,
+            courseId: assessment.courseId,
+            studentId: input.studentId,
+            assessmentId: mock.id,
+            unlocked,
+            overrideSource: AssessmentProgressSource.RESTORE_SEQUENCE,
+            overrideLocked: false,
+          },
+          update: {
+            unlocked,
+            overrideSource: AssessmentProgressSource.RESTORE_SEQUENCE,
+            overrideLocked: false,
+          },
+        });
+      }
+      await tx.assessmentProgressOverride.create({
+        data: {
+          organizationId: actor.organizationId,
+          courseId: assessment.courseId,
+          studentId: input.studentId,
+          assessmentId,
+          actorId: actor.userId,
+          source: AssessmentProgressSource.RESTORE_SEQUENCE,
+          unlocked: true,
+          reason: input.reason,
+        },
+      });
+      await audit(tx, actor, 'ASSESSMENT_PROGRESS_RESTORED', 'Assessment', assessment.id, {
+        studentId: input.studentId,
+        reason: input.reason,
+      });
+    });
+    return { restored: true };
+  }
+  return prisma.$transaction(async (tx) => {
+    const progress = await tx.assessmentProgress.upsert({
+      where: {
+        organizationId_studentId_assessmentId: {
+          organizationId: actor.organizationId,
+          studentId: input.studentId,
+          assessmentId,
+        },
+      },
+      create: {
+        organizationId: actor.organizationId,
+        courseId: assessment.courseId,
+        studentId: input.studentId,
+        assessmentId,
+        unlocked: input.unlocked,
+        overrideSource: input.unlocked ? AssessmentProgressSource.PASS : AssessmentProgressSource.MANUAL_LOCK,
+        overrideLocked: !input.unlocked,
+      },
+      update: {
+        unlocked: input.unlocked,
+        overrideSource: input.unlocked ? AssessmentProgressSource.PASS : AssessmentProgressSource.MANUAL_LOCK,
+        overrideLocked: !input.unlocked,
+      },
+    });
+    await tx.assessmentProgressOverride.create({
+      data: {
+        organizationId: actor.organizationId,
+        courseId: assessment.courseId,
+        studentId: input.studentId,
+        assessmentId,
+        actorId: actor.userId,
+        source: input.unlocked ? AssessmentProgressSource.PASS : AssessmentProgressSource.MANUAL_LOCK,
+        unlocked: input.unlocked,
+        reason: input.reason,
+      },
+    });
+    await audit(tx, actor, input.unlocked ? 'ASSESSMENT_MANUALLY_UNLOCKED' : 'ASSESSMENT_MANUALLY_LOCKED', 'Assessment', assessment.id, {
+      studentId: input.studentId,
+      reason: input.reason,
+    });
+    return progress;
+  });
 }
 
 function attemptSnapshot(assessment: { publishedSnapshot: Prisma.JsonValue | null; shuffleQuestions: boolean; shuffleOptions: boolean }) {
@@ -985,10 +1764,184 @@ async function submitAttempt(organizationId: string, attemptId: string, status: 
   const percentage = attempt.assessment.totalMarks === 0 ? 0 : (score / attempt.assessment.totalMarks) * 100;
   const submitted = await prisma.$transaction(async (tx) => {
     for (const item of answerScores) await tx.assessmentAttemptAnswer.update({ where: { id: item.id }, data: { score: item.score } });
-    return tx.assessmentAttempt.update({
+    const submittedAttempt = await tx.assessmentAttempt.update({
       where: { id: attempt.id },
       data: { status, activeKey: null, submittedAt: new Date(), score, percentage, passed: score >= attempt.assessment.passMark },
     });
+    if (status === AssessmentAttemptStatus.SUBMITTED) {
+      const assessment = await tx.assessment.findUnique({
+        where: { id: attempt.assessmentId },
+        select: {
+          id: true,
+          kind: true,
+          sequenceOrder: true,
+          sequentialUnlock: true,
+          unlockMode: true,
+          passingPercentage: true,
+          finalUnlockMode: true,
+          manuallyLocked: true,
+          courseId: true,
+          passMark: true,
+          totalMarks: true,
+        },
+      });
+      if (assessment) {
+        const completed = percentage >= (assessment.passingPercentage > 0
+          ? assessment.passingPercentage
+          : assessment.totalMarks > 0
+            ? Math.ceil((assessment.passMark / assessment.totalMarks) * 100)
+            : 100);
+        await tx.assessmentProgress.upsert({
+          where: {
+            organizationId_studentId_assessmentId: {
+              organizationId,
+              studentId: attempt.studentId,
+              assessmentId: assessment.id,
+            },
+          },
+          create: {
+            organizationId,
+            courseId: assessment.courseId,
+            studentId: attempt.studentId,
+            assessmentId: assessment.id,
+            unlocked: true,
+            completed: true,
+            passed: completed,
+            bestPercentage: percentage,
+            attemptCount: 1,
+            completedAt: new Date(),
+            lastAttemptAt: new Date(),
+          },
+          update: {
+            completed: true,
+            passed: completed,
+            bestPercentage: { set: percentage },
+            attemptCount: { increment: 1 },
+            completedAt: new Date(),
+            lastAttemptAt: new Date(),
+          },
+        });
+        if (assessment.sequentialUnlock && assessment.kind === AssessmentKind.MOCK_TEST) {
+          const next = await tx.assessment.findFirst({
+            where: {
+              organizationId,
+              courseId: assessment.courseId,
+              kind: AssessmentKind.MOCK_TEST,
+              sequenceOrder: assessment.sequenceOrder + 1,
+              status: AssessmentStatus.PUBLISHED,
+            },
+            select: { id: true },
+          });
+          if (next) {
+            const shouldUnlock = assessment.unlockMode === AssessmentUnlockMode.SUBMIT || completed;
+            if (shouldUnlock) {
+              await tx.assessmentProgress.upsert({
+                where: {
+                  organizationId_studentId_assessmentId: {
+                    organizationId,
+                    studentId: attempt.studentId,
+                    assessmentId: next.id,
+                  },
+                },
+                create: {
+                  organizationId,
+                  courseId: assessment.courseId,
+                  studentId: attempt.studentId,
+                  assessmentId: next.id,
+                  unlocked: true,
+                  overrideSource: AssessmentProgressSource.PASS,
+                },
+                update: {
+                  unlocked: true,
+                  overrideSource: AssessmentProgressSource.PASS,
+                  overrideLocked: false,
+                },
+              });
+            }
+          }
+        }
+        const finalReviews = await tx.assessment.findMany({
+          where: {
+            organizationId,
+            courseId: assessment.courseId,
+            kind: AssessmentKind.FINAL_REVIEW,
+            status: AssessmentStatus.PUBLISHED,
+          },
+          select: { id: true, finalUnlockMode: true, manuallyLocked: true },
+        });
+        for (const finalReview of finalReviews) {
+          let eligible = false;
+          if (!finalReview.manuallyLocked) {
+            if (finalReview.finalUnlockMode === FinalReviewUnlockMode.MANUAL_APPROVAL) {
+              const progress = await tx.assessmentProgress.findUnique({
+                where: {
+                  organizationId_studentId_assessmentId: {
+                    organizationId,
+                    studentId: attempt.studentId,
+                    assessmentId: finalReview.id,
+                  },
+                },
+                select: { unlocked: true, overrideSource: true, overrideLocked: true },
+              });
+              eligible = Boolean(progress?.unlocked) && !progress?.overrideLocked;
+            } else {
+              const mocks = await tx.assessment.findMany({
+                where: {
+                  organizationId,
+                  courseId: assessment.courseId,
+                  kind: AssessmentKind.MOCK_TEST,
+                  status: AssessmentStatus.PUBLISHED,
+                  manuallyLocked: false,
+                },
+                select: { id: true },
+              });
+              eligible = mocks.length > 0;
+              for (const mock of mocks) {
+                const mockProgress = await tx.assessmentProgress.findUnique({
+                  where: {
+                    organizationId_studentId_assessmentId: {
+                      organizationId,
+                      studentId: attempt.studentId,
+                      assessmentId: mock.id,
+                    },
+                  },
+                  select: { completed: true, passed: true, overrideLocked: true },
+                });
+                if (!mockProgress?.completed || mockProgress.overrideLocked) {
+                  eligible = false;
+                  break;
+                }
+                if (finalReview.finalUnlockMode === FinalReviewUnlockMode.ALL_MOCKS_PASSED && !mockProgress.passed) {
+                  eligible = false;
+                  break;
+                }
+              }
+            }
+          }
+          await tx.assessmentProgress.upsert({
+            where: {
+              organizationId_studentId_assessmentId: {
+                organizationId,
+                studentId: attempt.studentId,
+                assessmentId: finalReview.id,
+              },
+            },
+            create: {
+              organizationId,
+              courseId: assessment.courseId,
+              studentId: attempt.studentId,
+              assessmentId: finalReview.id,
+              unlocked: eligible,
+            },
+            update: {
+              unlocked: eligible,
+              overrideLocked: eligible ? false : undefined,
+            },
+          });
+        }
+      }
+    }
+    return submittedAttempt;
   });
   if (submitted.passed) {
     await tryIssueStudentCertificate(organizationId, attempt.studentId, attempt.assessment.courseId);
@@ -1055,6 +2008,13 @@ export async function startAttempt(actor: Actor, assessmentId: string) {
       course: { enrollments: { some: { studentId: actor.userId, organizationId: actor.organizationId, status: EnrollmentStatus.ACTIVE } } } },
   });
   if (!assessment) throw new HttpError(404, 'Assessment not found for an active enrollment');
+  const unlocked = await isAssessmentUnlocked(
+    actor.organizationId,
+    assessment.courseId,
+    actor.userId,
+    assessment,
+  );
+  if (!unlocked) throw new HttpError(423, 'This assessment is locked until its progression requirements are completed');
   await requireContentAccess({
     organizationId: actor.organizationId,
     userId: actor.userId,

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">Social Studies</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <circle cx="360" cy="204" r="153" fill="#fff"/>
+  <circle cx="360" cy="204" r="117" fill="#e9eaf7"/>
+  <path d="M243 204h234M360 87c45 47 67 86 67 117s-22 70-67 117m0-234c-45 47-67 86-67 117s22 70 67 117M266 145h188m-188 118h188" fill="none" stroke="#14246B" stroke-linecap="round" stroke-width="8"/>
+  <path d="M0 0h240C195 104 94 119 0 81Zm720 324c-116-69-204-27-278 81h278Z" fill="#9B1D80" opacity=".84"/>
+  <circle cx="101" cy="314" r="58" fill="#8DC63F"/><circle cx="609" cy="84" r="53" fill="#8DC63F" opacity=".88"/>
+</svg>

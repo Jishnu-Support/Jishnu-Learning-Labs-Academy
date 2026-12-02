@@ -1,6 +1,7 @@
 import Hls from 'hls.js';
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Music2 } from 'lucide-react';
 import { useAuth } from '../auth/auth-context';
 import { api, apiUrl } from '../lib/api';
 
@@ -10,6 +11,9 @@ export type StudentPlayableMedia = {
   type: 'VIDEO' | 'AUDIO';
   source: 'UPLOAD' | 'YOUTUBE';
   youtubeVideoId: string | null;
+  mimeType: string | null;
+  originalExtension: string | null;
+  originalAudioFallback?: boolean;
   durationSeconds: number | null;
   thumbnailUrl: string | null;
   course?: { id: string };
@@ -53,6 +57,10 @@ export function StudentMediaEmbed({ media }: { media: StudentPlayableMedia }) {
       element.removeEventListener('contextmenu', preventContextMenu);
     };
   }, [media.id, media.source, media.type, media.watchProgress?.lastPositionSeconds]);
+
+  useEffect(() => {
+    if (media.type === 'AUDIO' && media.source === 'UPLOAD') audioRef.current?.load();
+  }, [media.id, media.source, media.type, streamUrl]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -127,24 +135,37 @@ export function StudentMediaEmbed({ media }: { media: StudentPlayableMedia }) {
   }, [media.course?.id, media.durationSeconds, media.id, media.source, media.type, media.watchProgress?.watchedSeconds, queryClient]);
 
   if (media.source === 'YOUTUBE' && media.youtubeVideoId) {
-    return <div className="media-player-wrap" onContextMenu={(event) => event.preventDefault()}>
+    return <div className="media-player-wrap youtube-player-wrap" onContextMenu={(event) => event.preventDefault()}>
       <iframe
         className="media-player"
         src={`https://www.youtube-nocookie.com/embed/${media.youtubeVideoId}`}
         title={media.title}
-        allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
+        loading="lazy"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
         allowFullScreen
         referrerPolicy="strict-origin-when-cross-origin"
       />
-      <div className="media-watermark" aria-hidden="true">{watermark}</div>
     </div>;
   }
 
+  if (media.type === 'AUDIO') {
+    return <>
+      <div className="media-audio-card" onContextMenu={(event) => event.preventDefault()}>
+        <div className="media-audio-heading"><Music2 size={20} aria-hidden="true" /><strong>{media.title}</strong>
+          <a className="media-audio-download" href={streamUrl} download={`${media.title}${media.originalAudioFallback ? media.originalExtension ?? '.audio' : '.m4a'}`}>Download audio</a>
+        </div>
+        <audio ref={audioRef} controls preload="metadata" className="audio-player" onContextMenu={(event) => event.preventDefault()}>
+          <source src={streamUrl} type={media.mimeType ?? 'audio/mp4'} />
+          Your browser cannot play this audio format.
+        </audio>
+      </div>
+      {playbackError && <p role="alert" className="notice notice-error">{playbackError}</p>}
+    </>;
+  }
+
   return <>
-    <div className="media-player-wrap" onContextMenu={(event) => event.preventDefault()}>
-      {media.type === 'VIDEO'
-        ? <video ref={videoRef} controls preload="metadata" playsInline className="media-player" poster={media.thumbnailUrl ? `${apiUrl}${media.thumbnailUrl}` : undefined} onContextMenu={(event) => event.preventDefault()} />
-        : <audio ref={audioRef} controls preload="metadata" className="media-player audio-player" src={streamUrl} onContextMenu={(event) => event.preventDefault()} />}
+    <div className="media-player-wrap video-player-wrap" onContextMenu={(event) => event.preventDefault()}>
+      <video ref={videoRef} controls preload="metadata" playsInline className="media-player" onContextMenu={(event) => event.preventDefault()} />
       {media.type === 'VIDEO' && <div className="media-watermark" aria-hidden="true">{watermark}</div>}
     </div>
     {playbackError && <p role="alert" className="notice notice-error">{playbackError}</p>}

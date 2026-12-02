@@ -39,6 +39,14 @@ export const list: RequestHandler = async (req, res) => {
   });
 };
 
+export const listPlatform: RequestHandler = async (req, res) => {
+  res.json({
+    data: {
+      courses: await service.listPlatformCourses(courseListQuerySchema.parse(req.query)),
+    },
+  });
+};
+
 export const instructors: RequestHandler = async (req, res) => {
   res.json({
     data: {
@@ -146,7 +154,7 @@ export const studentBrowse: RequestHandler = async (req, res) => {
       courses: await service.browseStudentCourses(
         getOrganizationId(req),
         req.auth!.userId,
-        studentCourseListQuerySchema.parse(req.query).search,
+        studentCourseListQuerySchema.parse(req.query),
       ),
     },
   });

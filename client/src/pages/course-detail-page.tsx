@@ -64,6 +64,8 @@ function courseListPath(role: Role, organizationId?: string) {
 }
 
 function safeReturnTo(value: string | null, base: string) {
+  if (base.startsWith('/super-admin/organizations/') && value
+    && (value === '/super-admin/courses' || value.startsWith('/super-admin/courses?'))) return value;
   return value && !value.startsWith('//') && (value === base || value.startsWith(`${base}?`)) ? value : base;
 }
 

@@ -1,6 +1,7 @@
 import type { Request, RequestHandler } from 'express';
 import { Role } from '@prisma/client';
 import { getOrganizationId } from '../../middleware/authenticate.js';
+import { logger } from '../../config/logger.js';
 import { HttpError } from '../../utils/http-error.js';
 import * as mediaService from './media.service.js';
 import { createMediaSchema, mediaListQuerySchema, studentMediaListQuerySchema, studentMediaProgressSchema, updateMediaSchema } from './media.schemas.js';
@@ -63,22 +64,31 @@ export const create: RequestHandler = async (req, res) => {
 };
 
 export const upload: RequestHandler = async (req, res) => {
-  const rawLength = req.get('content-length');
-  const contentLength = rawLength ? Number(rawLength) : undefined;
-  if (contentLength !== undefined && (!Number.isSafeInteger(contentLength) || contentLength < 0)) {
-    throw new HttpError(400, 'Invalid upload content length');
+  const currentActor = actor(req);
+  const id = mediaId(req);
+  try {
+    const rawLength = req.get('content-length');
+    const contentLength = rawLength ? Number(rawLength) : undefined;
+    if (contentLength !== undefined && (!Number.isSafeInteger(contentLength) || contentLength < 0)) {
+      throw new HttpError(400, 'Invalid upload content length');
+    }
+    const extension = req.get('x-media-extension');
+    if (!extension) throw new HttpError(400, 'File extension header is required');
+    const media = await mediaService.acceptUpload(
+      currentActor,
+      id,
+      req,
+      contentLength,
+      req.get('content-type'),
+      extension,
+    );
+    res.status(202).json({ data: { media } });
+  } catch (error) {
+    const message = error instanceof HttpError ? error.message : 'Upload failed because of a server error. Please try again.';
+    await mediaService.markUploadFailed(currentActor, id, message);
+    logger.error({ err: error, mediaId: id }, 'Media upload failed');
+    throw error;
   }
-  const extension = req.get('x-media-extension');
-  if (!extension) throw new HttpError(400, 'File extension header is required');
-  const media = await mediaService.acceptUpload(
-    actor(req),
-    mediaId(req),
-    req,
-    contentLength,
-    req.get('content-type'),
-    extension,
-  );
-  res.status(202).json({ data: { media } });
 };
 
 export const update: RequestHandler = async (req, res) => {
@@ -108,10 +118,14 @@ export const retry: RequestHandler = async (req, res) => {
   res.json({ data: await mediaService.retryProcessing(actor(req), mediaId(req)) });
 };
 
+export const retryUpload: RequestHandler = async (req, res) => {
+  res.json({ data: await mediaService.prepareUploadRetry(actor(req), mediaId(req)) });
+};
+
 function pipeMedia(req: Request, res: Parameters<RequestHandler>[1], next: Parameters<RequestHandler>[2], assetPath: string) {
   void (async () => {
     const result = await mediaService.previewAsset(actor(req), mediaId(req), assetPath);
-    streamHeaders(res, assetMimeType(assetPath));
+    streamHeaders(res, assetPath.endsWith('.m4a') ? result.media.mimeType ?? 'audio/mp4' : assetMimeType(assetPath));
     res.setHeader('Content-Length', result.file.size);
     result.file.stream.on('error', next);
     result.file.stream.pipe(res);
@@ -183,7 +197,7 @@ export const streamStudentProgressiveMp4: RequestHandler = async (req, res, next
 function streamStudentMediaAsset(req: Request, res: Parameters<RequestHandler>[1], next: Parameters<RequestHandler>[2], assetPath: string) {
   void (async () => {
     const result = await mediaService.previewStudentAsset(actor(req), mediaId(req), assetPath);
-    streamHeaders(res, assetMimeType(assetPath));
+    streamHeaders(res, assetPath.endsWith('.m4a') ? result.media.mimeType ?? 'audio/mp4' : assetMimeType(assetPath));
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');

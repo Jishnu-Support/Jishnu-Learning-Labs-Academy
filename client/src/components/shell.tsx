@@ -53,7 +53,7 @@ export function Shell() {
   };
   return (
     <BrandIntroGate>
-      <div className={`app-shell${isPortalSurface ? ' app-shell-portal' : ''}`}>
+      <div className={`app-shell${isPortalSurface ? ' app-shell-portal' : ''}${user?.role === 'ORG_ADMIN' ? ' org-admin-portal' : ''}`}>
         <BrandWallpaper variant={isAuthSurface ? 'auth' : 'app'} />
         <header className="topbar">
           <AppLink className="brand" to="/" aria-label="Jishnu Learning Labs home">

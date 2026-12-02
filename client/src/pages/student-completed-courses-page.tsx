@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
+import { CourseCoverImage } from '../components/course-cover-image';
+import { withCourseCover } from '../components/course-cover';
 import { Button } from '../components/ui/button';
 import { ApiError, api } from '../lib/api';
 import { downloadCertificatePdf } from './certificate-pdf';
@@ -19,7 +21,7 @@ type Certificate = {
 };
 type CompletedCourse = {
   completedAt: string;
-  course: { id: string; code: string; title: string; description: string | null; thumbnailUrl: string | null; plannedHours: number };
+  course: { id: string; code: string; title: string; description: string | null; thumbnailUrl: string | null; coverImage?: string | null; plannedHours: number };
   progressPercent: number;
   tutor: { id: string; name: string } | null;
   certificate: Certificate;
@@ -61,9 +63,7 @@ export function StudentCompletedCoursesPage() {
         <div className="student-course-grid">
           {completed.data?.courses.map(({ course, tutor, completedAt, progressPercent, certificate }) => (
             <article className="card course-card" key={course.id}>
-              {course.thumbnailUrl
-                ? <img className="course-card-thumbnail" src={course.thumbnailUrl} alt={`${course.title} course thumbnail`} referrerPolicy="no-referrer" />
-                : <div className="course-card-thumbnail course-card-thumbnail-placeholder" aria-label={`${course.title} course thumbnail`}><span>{course.code}</span></div>}
+              <CourseCoverImage course={withCourseCover(course)} />
               <div className="course-meta"><span>{course.code}</span><span className="status-pill status-published">COMPLETED</span></div>
               <h2>{course.title}</h2>
               <p>{course.description || 'No description provided.'}</p>

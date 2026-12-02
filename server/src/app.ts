@@ -8,7 +8,8 @@ import { logger } from './config/logger.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { approvalsRouter, orgAdminApprovalsRouter, superAdminApprovalsRouter } from './modules/approvals/approvals.routes.js';
 import { authRouter } from './modules/auth/auth.routes.js';
-import { coursesRouter, studentCoursesRouter, superAdminCoursesRouter } from './modules/courses/courses.routes.js';
+import { activityRouter } from './modules/activity/activity.routes.js';
+import { coursesRouter, studentCoursesRouter, superAdminCoursesRouter, superAdminPlatformCoursesRouter } from './modules/courses/courses.routes.js';
 import { notesRouter, superAdminNotesRouter } from './modules/notes/notes.routes.js';
 import { mediaRouter, studentMediaRouter, superAdminMediaRouter } from './modules/media/media.routes.js';
 import { organizationAdminSettingsRouter, organizationsRouter, publicBrandRouter, superAdminOrganizationsRouter } from './modules/organizations/organizations.routes.js';
@@ -22,7 +23,14 @@ import {
   orgAdminOpportunitiesRouter,
   studentOpportunitiesRouter,
   superAdminOpportunitiesRouter,
+  tutorOpportunitiesRouter,
 } from './modules/opportunities/opportunities.routes.js';
+import {
+  orgAdminCustomizationRouter,
+  publicCustomizationRouter,
+  studentCustomizationRouter,
+  superAdminCustomizationRouter,
+} from './modules/customization/customization.routes.js';
 import { superAdminAuditRouter } from './modules/super-admin/audit.routes.js';
 import { superAdminDirectoriesRouter } from './modules/super-admin/directories.routes.js';
 import { profilesRouter } from './modules/profiles/profiles.routes.js';
@@ -50,6 +58,7 @@ app.get('/api/health', (_req, res) => res.json({ data: { status: 'ok' } }));
 app.use('/api/public', publicBrandRouter);
 app.use('/api/public', publicStudentPortalRouter);
 app.use('/api/auth', authRouter);
+app.use('/api', activityRouter);
 app.use('/api/profiles', profilesRouter);
 app.use('/api/organizations', organizationsRouter);
 app.use('/api/organizations/settings', organizationAdminSettingsRouter);
@@ -60,6 +69,7 @@ app.use('/api/students', studentsRouter);
 app.use('/api/tutors', tutorRouter);
 app.use('/api/courses', coursesRouter);
 app.use('/api/student/courses', studentCoursesRouter);
+app.use('/api/super-admin/courses', superAdminPlatformCoursesRouter);
 app.use('/api/super-admin/organizations/:organizationId/courses', superAdminCoursesRouter);
 app.use('/api/super-admin/organizations/:organizationId/learning', superAdminLearningRouter);
 app.use('/api/super-admin/organizations/:organizationId/portal', superAdminStudentPortalRouter);
@@ -76,8 +86,13 @@ app.use('/api/notifications', notificationsRouter);
 app.use('/api/portal', studentPortalRouter);
 app.use('/api/payments', paymentsRouter);
 app.use('/api/opportunities', studentOpportunitiesRouter);
+app.use('/api/tutor/opportunities', tutorOpportunitiesRouter);
 app.use('/api/org-admin/opportunities', orgAdminOpportunitiesRouter);
 app.use('/api/super-admin/opportunities', superAdminOpportunitiesRouter);
+app.use('/api/org-admin/customization', orgAdminCustomizationRouter);
+app.use('/api/super-admin/customization', superAdminCustomizationRouter);
+app.use('/api/customization', publicCustomizationRouter);
+app.use('/api/student/customization', studentCustomizationRouter);
 app.use('/api/tutor/registrations', approvalsRouter);
 app.use('/api/org-admin', orgAdminApprovalsRouter);
 app.use('/api/super-admin/approvals', superAdminApprovalsRouter);

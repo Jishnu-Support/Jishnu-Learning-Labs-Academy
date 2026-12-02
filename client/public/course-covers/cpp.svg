@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">C plus plus Programming</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <path d="M0 0h390C295 124 157 105 0 193Z" fill="#9B1D80" opacity=".84"/>
+  <circle cx="573" cy="275" r="153" fill="#8DC63F" opacity=".82"/>
+  <rect x="206" y="69" width="310" height="267" rx="32" fill="#fff"/>
+  <path d="M313 158c-20-18-62-16-80 5-15 18-16 60 0 78 19 23 59 22 80 4m93-87c-20-18-62-16-80 5-15 18-16 60 0 78 19 23 59 22 80 4" fill="none" stroke="#14246B" stroke-linecap="round" stroke-width="18"/>
+  <path d="M359 126v64m-32-32h64m101 0v64m-32-32h64" stroke="#9B1D80" stroke-linecap="round" stroke-width="11"/>
+</svg>

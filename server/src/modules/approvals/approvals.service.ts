@@ -1,4 +1,4 @@
-import { AccountStatus, NotificationType, RegistrationPaymentStatus, Role, StudentStatus } from '@prisma/client';
+import { AccountStatus, NotificationType, Role, StudentStatus } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
 import { maskIdentifier } from '../students/student-identifiers.crypto.js';
@@ -7,18 +7,19 @@ import { notifyAfterCommit, notifyUsers } from '../notifications/notifications.s
 type DecisionStatus = typeof AccountStatus.APPROVED | typeof AccountStatus.REJECTED;
 export type RegistrationStatus = typeof AccountStatus.PENDING | typeof AccountStatus.APPROVED | typeof AccountStatus.REJECTED;
 
-function requireOrganizationId(organizationId: string | null): string {
-  if (!organizationId) throw new HttpError(403, 'An organization-scoped account is required');
-  return organizationId;
-}
-
 export async function listStudentRegistrations(organizationId: string | null, status: RegistrationStatus) {
-  const tenantId = requireOrganizationId(organizationId);
+  const tenantWhere = organizationId ? { organizationId } : {};
   return prisma.studentProfile.findMany({
     where: {
-      organizationId: tenantId,
+      ...tenantWhere,
       status: status as StudentStatus,
-      user: { is: { organizationId: tenantId, role: Role.STUDENT, status } },
+      user: {
+        is: {
+          ...(organizationId ? { organizationId } : {}),
+          role: Role.STUDENT,
+          status,
+        },
+      },
     },
     orderBy: { createdAt: 'asc' },
     select: {
@@ -26,6 +27,10 @@ export async function listStudentRegistrations(organizationId: string | null, st
       status: true,
       interestedCourse: true,
       createdAt: true,
+      organization: { select: { id: true, name: true, code: true } },
+      rejectionReason: true,
+      approvedAt: true,
+      approvedBy: { select: { id: true, name: true } },
       user: { select: { id: true, name: true, email: true, phone: true, createdAt: true } },
     },
   });
@@ -38,22 +43,17 @@ async function decideStudent(
   status: DecisionStatus,
   reason?: string,
 ) {
-  const tenantId = requireOrganizationId(organizationId);
-  const profile = await prisma.studentProfile.findUnique({
-    where: { organizationId_studentId: { organizationId: tenantId, studentId } },
-    select: { id: true, userId: true, status: true },
+  const profile = await prisma.studentProfile.findFirst({
+    where: {
+      OR: [{ studentId }, { userId: studentId }],
+      ...(organizationId ? { organizationId } : {}),
+    },
+    select: { id: true, userId: true, status: true, organizationId: true },
   });
   if (!profile) throw new HttpError(404, 'Student registration not found');
+  const tenantId = profile.organizationId;
   if (profile.userId === actorId) throw new HttpError(403, 'You cannot approve your own account');
   if (profile.status !== StudentStatus.PENDING) throw new HttpError(409, 'This registration is no longer pending');
-  const registrationPayment = await prisma.registrationPayment.findFirst({
-    where: { organizationId: tenantId, applicantId: profile.userId, applicantRole: Role.STUDENT },
-    select: { status: true },
-  });
-  if (registrationPayment && registrationPayment.status !== RegistrationPaymentStatus.PAID) {
-    throw new HttpError(409, 'Confirm the registration payment before reviewing this student');
-  }
-
   const profileStatus = status === AccountStatus.APPROVED ? StudentStatus.APPROVED : StudentStatus.REJECTED;
   const now = new Date();
   const rejectionReason = reason?.trim() || null;
@@ -104,11 +104,17 @@ export function rejectStudent(organizationId: string | null, studentId: string, 
 }
 
 export async function listTutorRegistrations(organizationId: string | null, status: RegistrationStatus) {
-  const tenantId = requireOrganizationId(organizationId);
   const pending = await prisma.tutorProfile.findMany({
     where: {
-      organizationId: tenantId,
-      user: { is: { organizationId: tenantId, role: Role.TUTOR, status, accountRegistration: { isNot: null } } },
+      ...(organizationId ? { organizationId } : {}),
+      user: {
+        is: {
+          ...(organizationId ? { organizationId } : {}),
+          role: Role.TUTOR,
+          status,
+          accountRegistration: { isNot: null },
+        },
+      },
     },
     orderBy: { createdAt: 'asc' },
     select: {
@@ -117,6 +123,7 @@ export async function listTutorRegistrations(organizationId: string | null, stat
       fatherName: true,
       motherName: true,
       interestedCourse: true,
+      organization: { select: { id: true, name: true, code: true } },
       aadhaarLast4: true,
       apaarIdLast4: true,
       user: { select: { id: true, name: true, email: true, phone: true, status: true, createdAt: true } },
@@ -138,13 +145,19 @@ async function decideAccount(
   status: DecisionStatus,
   reason?: string,
 ) {
-  const tenantId = requireOrganizationId(organizationId);
   if (actorId === userId) throw new HttpError(403, 'You cannot approve your own registration');
   const user = await prisma.user.findFirst({
-    where: { id: userId, organizationId: tenantId, role: Role.TUTOR, status: AccountStatus.PENDING },
-    select: { id: true, email: true, accountRegistration: { select: { id: true } } },
+    where: {
+      id: userId,
+      ...(organizationId ? { organizationId } : {}),
+      role: Role.TUTOR,
+      status: AccountStatus.PENDING,
+    },
+    select: { id: true, email: true, organizationId: true, accountRegistration: { select: { id: true } } },
   });
   if (!user) throw new HttpError(404, 'Tutor registration not found or no longer pending');
+  if (!user.organizationId) throw new HttpError(409, 'Tutor registration is not organization-scoped');
+  const tenantId = user.organizationId;
 
   const legacyStatus = status === AccountStatus.APPROVED ? StudentStatus.APPROVED : StudentStatus.REJECTED;
   const now = new Date();

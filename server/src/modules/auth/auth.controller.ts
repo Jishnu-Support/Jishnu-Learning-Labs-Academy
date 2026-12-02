@@ -3,8 +3,11 @@ import type { Express } from 'express';
 import { env } from '../../config/env.js';
 import { prisma } from '../../config/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
+import { verifyAccessToken } from '../../utils/tokens.js';
+import { registrationFilesByField } from '../students/registration-documents.upload.js';
+import { registrationDocumentFields, type RegistrationDocumentField } from '../students/registration-documents.service.js';
 import * as authService from './auth.service.js';
-import { registrationOptionsQuerySchema, registrationStatusSchema } from './auth.schemas.js';
+import { registrationCoursesQuerySchema, registrationOptionsQuerySchema, registrationStatusSchema } from './auth.schemas.js';
 
 const accessCookie = 'accessToken';
 const refreshCookie = 'refreshToken';
@@ -21,14 +24,26 @@ function requestMeta(req: Request) {
 }
 
 function registrationFile(req: Request, field: 'receipt' | 'resume'): Express.Multer.File | undefined {
-  const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+  const files = registrationFilesByField(req.files);
   return files?.[field]?.[0];
+}
+
+function registrationDocuments(req: Request): Partial<Record<RegistrationDocumentField, Express.Multer.File>> {
+  const files = registrationFilesByField(req.files);
+  const documents: Partial<Record<RegistrationDocumentField, Express.Multer.File>> = {};
+  for (const field of registrationDocumentFields) {
+    const file = files?.[field]?.[0];
+    if (file) documents[field] = file;
+  }
+  return documents;
 }
 
 function loginResponse(res: Response, credentials: Awaited<ReturnType<typeof authService.loginStudent>>): void {
   setAuthCookies(res, credentials.accessToken, credentials.refreshToken);
+  const expiresAt = verifyAccessToken(credentials.accessToken).exp;
   res.json({
     data: {
+      accessTokenExpiresAt: typeof expiresAt === 'number' ? expiresAt * 1000 : null,
       user: {
         id: credentials.user.id,
         organizationId: credentials.user.organizationId,
@@ -42,20 +57,72 @@ function loginResponse(res: Response, credentials: Awaited<ReturnType<typeof aut
 }
 
 export const registerStudent: RequestHandler = async (req, res) => {
-  const result = await authService.registerStudent({ ...req.body, receipt: registrationFile(req, 'receipt') });
+  let customFieldValues: Record<string, unknown> = {};
+  if (typeof req.body.customFieldValues === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(req.body.customFieldValues);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        customFieldValues = parsed as Record<string, unknown>;
+      } else {
+        throw new Error('Custom fields must be an object');
+      }
+    } catch {
+      throw new HttpError(400, 'Custom field values are invalid');
+    }
+  } else if (req.body.customFieldValues && typeof req.body.customFieldValues === 'object') {
+    customFieldValues = req.body.customFieldValues as Record<string, unknown>;
+  }
+  const customFieldFiles: Record<string, Express.Multer.File> = {};
+  if (Array.isArray(req.files)) {
+    for (const file of req.files) {
+      if (file.fieldname.startsWith('custom_')) {
+        customFieldFiles[file.fieldname.replace(/^custom_/, '')] = file;
+      }
+    }
+  }
+  const result = await authService.registerStudent({
+    ...req.body,
+    customFieldValues,
+    customFieldFiles,
+    receipt: registrationFile(req, 'receipt'),
+    registrationDocuments: registrationDocuments(req),
+  });
+  const studentId = result.user.studentProfile?.studentId;
+  if (!studentId) throw new HttpError(500, 'Student profile could not be created');
   res.status(201).json({
     data: {
       user: result.user,
       registrationAccessToken: result.registrationAccessToken,
-      message: 'Registration submitted. An administrator will verify the payment details before activating your account.',
+      registration: {
+        reference: result.registrationPayment.id,
+        studentId,
+        course: result.course,
+        organization: result.organization,
+        paymentMethod: result.registrationPayment.paymentMethod,
+        paymentStatus: result.registrationPayment.status,
+        demoPaymentCompleted: Boolean(
+          result.registrationPayment.reportedPaid
+          && result.registrationPayment.transactionReference?.startsWith('DEMO-SIM-'),
+        ),
+        transactionReference: result.registrationPayment.transactionReference,
+        amount: result.registrationPayment.amount.toNumber(),
+        currency: result.registrationPayment.currency,
+        createdAt: result.registrationPayment.createdAt,
+      },
+      message: 'Registration submitted successfully. Your account is pending administrator approval.',
     },
   });
 };
 
 export const registrationOptions: RequestHandler = async (req, res) => {
-  const { organizationCode } = registrationOptionsQuerySchema.parse(req.query);
-  const options = await authService.getRegistrationOptions(organizationCode);
+  const { organizationCode, category } = registrationOptionsQuerySchema.parse(req.query);
+  const options = await authService.getRegistrationOptions(organizationCode, category);
   res.json({ data: options });
+};
+
+export const registrationCourses: RequestHandler = async (req, res) => {
+  const { category } = registrationCoursesQuerySchema.parse(req.query);
+  res.json({ data: await authService.getPublicRegistrationCourses(category) });
 };
 
 export const studentRegistrationStatus: RequestHandler = async (req, res) => {
@@ -73,7 +140,13 @@ export const registerTutor: RequestHandler = async (req, res) => {
     receipt: registrationFile(req, 'receipt'),
     resume: registrationFile(req, 'resume'),
   });
-  res.status(201).json({ data: { user, message: 'Tutor registration submitted. Payment must be verified before an Org Admin reviews the registration.' } });
+  res.status(201).json({
+    data: {
+      user,
+      tutorId: user.tutorProfile?.tutorId,
+      message: 'Tutor registration submitted successfully. Your account is pending administrator approval.',
+    },
+  });
 };
 
 export const studentLogin: RequestHandler = async (req, res) => {
@@ -138,6 +211,7 @@ export const me: RequestHandler = async (req, res) => {
     const { studentProfile, ...safeUser } = user;
     res.json({
       data: {
+        accessTokenExpiresAt: req.auth.accessTokenExpiresAt,
         user: {
           ...safeUser,
           organization: safeUser.organization ?? null,

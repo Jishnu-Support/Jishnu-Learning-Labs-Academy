@@ -4,7 +4,9 @@ import { HttpError } from '../../utils/http-error.js';
 import * as service from './learning.service.js';
 import {
   createQuestionSchema, eventSchema, generateAssessmentQuestionsSchema, practiceStartSchema, questionListQuerySchema,
-  practiceSetListQuerySchema, regradeSchema,
+  createQuestionImportSchema, questionImportListQuerySchema, practiceSetListQuerySchema, regradeSchema,
+  updateQuestionImportSchema,
+  assessmentProgressListSchema, assessmentProgressOverrideSchema,
 } from './learning.schemas.js';
 
 function actor(req: Request) {
@@ -32,6 +34,33 @@ export const updateQuestion: RequestHandler = async (req, res) => {
 
 export const deleteQuestion: RequestHandler = async (req, res) => {
   await service.deleteQuestion(actor(req), param(req, 'questionId'));
+  res.status(204).end();
+};
+
+export const listQuestionImports: RequestHandler = async (req, res) => {
+  res.json({ data: { imports: await service.listQuestionImports(actor(req), questionImportListQuerySchema.parse(req.query).courseId) } });
+};
+
+export const createQuestionImport: RequestHandler = async (req, res) => {
+  if (!req.file) throw new HttpError(400, 'Choose a PDF, JPEG, DOC, or DOCX file to upload');
+  const { courseId } = createQuestionImportSchema.parse(req.body);
+  const questionImport = await service.createQuestionImport(actor(req), courseId, req.file);
+  res.status(201).json({ data: { import: questionImport } });
+};
+
+export const updateQuestionImport: RequestHandler = async (req, res) => {
+  const { questions } = updateQuestionImportSchema.parse(req.body);
+  const questionImport = await service.updateQuestionImport(actor(req), param(req, 'importId'), questions);
+  res.json({ data: { import: questionImport } });
+};
+
+export const publishQuestionImport: RequestHandler = async (req, res) => {
+  const questionImport = await service.publishQuestionImport(actor(req), param(req, 'importId'));
+  res.json({ data: { import: questionImport } });
+};
+
+export const deleteQuestionImport: RequestHandler = async (req, res) => {
+  await service.deleteQuestionImport(actor(req), param(req, 'importId'));
   res.status(204).end();
 };
 
@@ -101,6 +130,16 @@ export const importQuestions: RequestHandler = async (req, res) => {
 
 export const listAssessments: RequestHandler = async (req, res) => {
   res.json({ data: { assessments: await service.listAssessments(actor(req)) } });
+};
+
+export const listAssessmentProgress: RequestHandler = async (req, res) => {
+  const filters = assessmentProgressListSchema.parse(req.query);
+  res.json({ data: await service.listAssessmentProgress(actor(req), filters.courseId, filters.studentId) });
+};
+
+export const overrideAssessmentProgress: RequestHandler = async (req, res) => {
+  const input = assessmentProgressOverrideSchema.parse(req.body);
+  res.json({ data: { progress: await service.overrideAssessmentProgress(actor(req), param(req, 'assessmentId'), input) } });
 };
 
 export const getAssessment: RequestHandler = async (req, res) => {

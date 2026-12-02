@@ -5,6 +5,7 @@ import { authenticate } from '../../middleware/authenticate.js';
 import { validateBody } from '../../middleware/validate.js';
 import { env } from '../../config/env.js';
 import { HttpError } from '../../utils/http-error.js';
+import { mapStudentRegistrationUploadError, studentRegistrationUpload } from '../students/registration-documents.upload.js';
 import * as controller from './auth.controller.js';
 import {
   changePasswordSchema,
@@ -23,6 +24,13 @@ const authLimiter = rateLimit({
   limit: env.NODE_ENV === 'test' ? 1000 : 20,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
+});
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: env.NODE_ENV === 'test' ? 1000 : 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
 });
 const registrationOptionsLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -51,16 +59,24 @@ const registrationReceiptUpload: RequestHandler = (req, res, next) => {
   });
 };
 
-authRouter.post('/students/register', authLimiter, registrationReceiptUpload, validateBody(studentRegistrationSchema), controller.registerStudent);
+authRouter.post(
+  '/students/register',
+  authLimiter,
+  studentRegistrationUpload,
+  mapStudentRegistrationUploadError,
+  validateBody(studentRegistrationSchema),
+  controller.registerStudent,
+);
+authRouter.get('/registration-courses', registrationOptionsLimiter, controller.registrationCourses);
 authRouter.get('/registration-options', registrationOptionsLimiter, controller.registrationOptions);
 authRouter.post('/students/registration-status', registrationStatusLimiter, validateBody(registrationStatusSchema), controller.studentRegistrationStatus);
 authRouter.post('/instructors/register', authLimiter, controller.deprecatedInstructorRegistration);
 authRouter.post('/tutors/register', authLimiter, registrationReceiptUpload, validateBody(tutorRegistrationSchema), controller.registerTutor);
-authRouter.post('/students/login', authLimiter, validateBody(studentLoginSchema), controller.studentLogin);
+authRouter.post('/students/login', loginLimiter, validateBody(studentLoginSchema), controller.studentLogin);
 authRouter.post('/instructors/login', authLimiter, controller.deprecatedInstructorLogin);
-authRouter.post('/tutors/login', authLimiter, validateBody(tutorLoginSchema), controller.tutorLogin);
-authRouter.post('/org-admin/login', authLimiter, validateBody(portalLoginSchema), controller.orgAdminLogin);
-authRouter.post('/super-admin/login', authLimiter, validateBody(superAdminLoginSchema), controller.superAdminLogin);
+authRouter.post('/tutors/login', loginLimiter, validateBody(tutorLoginSchema), controller.tutorLogin);
+authRouter.post('/org-admin/login', loginLimiter, validateBody(portalLoginSchema), controller.orgAdminLogin);
+authRouter.post('/super-admin/login', loginLimiter, validateBody(superAdminLoginSchema), controller.superAdminLogin);
 authRouter.post('/refresh', authLimiter, controller.refresh);
 authRouter.post('/logout', authenticate, controller.logout);
 authRouter.get('/me', authenticate, controller.me);

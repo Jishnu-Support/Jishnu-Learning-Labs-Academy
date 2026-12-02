@@ -12,6 +12,9 @@ export const studentListQuerySchema = z.object({
 export const apaarIdSchema = z.string().regex(/^\d{12}$/, 'Enter a valid 12-digit APAAR ID');
 
 export const studentParamSchema = z.object({ studentId: z.string().trim().min(1).max(40) });
+export const studentRegistrationDocumentParamSchema = studentParamSchema.extend({
+  documentId: z.string().cuid(),
+});
 const educationLevels = ['SCHOOL', 'DIPLOMA', 'UG', 'PG', 'OTHER'] as const;
 export const aadhaarNumberSchema = z.string()
   .regex(/^[2-9]\d{11}$/, 'Enter a valid 12-digit Aadhaar number')

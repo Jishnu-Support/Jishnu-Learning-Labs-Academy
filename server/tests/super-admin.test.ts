@@ -20,6 +20,7 @@ beforeAll(async () => prisma.$connect());
 
 afterAll(async () => {
   if (organizationId) {
+    await prisma.course.deleteMany({ where: { organizationId } });
     await prisma.auditLog.deleteMany({ where: { organizationId } });
     await prisma.user.deleteMany({ where: { organizationId } });
     await prisma.organization.deleteMany({ where: { id: organizationId } });
@@ -59,7 +60,7 @@ describe('Super Admin organization access and audit', () => {
       },
     });
     organizationAdminId = admin.id;
-    await prisma.user.create({
+    const student = await prisma.user.create({
       data: {
         organizationId,
         email: `${prefix}-student@example.test`,
@@ -70,7 +71,7 @@ describe('Super Admin organization access and audit', () => {
         studentProfile: { create: { organizationId, studentId: `${prefix}-student`, status: 'APPROVED' } },
       },
     });
-    await prisma.user.create({
+    const tutor = await prisma.user.create({
       data: {
         organizationId,
         email: `${prefix}-tutor@example.test`,
@@ -79,6 +80,17 @@ describe('Super Admin organization access and audit', () => {
         role: Role.TUTOR,
         status: AccountStatus.APPROVED,
         tutorProfile: { create: { organizationId, tutorId: `${prefix}-tutor`, joiningDate: new Date() } },
+      },
+    });
+    const secondTutor = await prisma.user.create({
+      data: {
+        organizationId,
+        email: `${prefix}-second-tutor@example.test`,
+        passwordHash: await bcrypt.hash(password, 4),
+        name: 'Directory Second Tutor',
+        role: Role.TUTOR,
+        status: AccountStatus.APPROVED,
+        tutorProfile: { create: { organizationId, tutorId: `${prefix}-second-tutor`, joiningDate: new Date() } },
       },
     });
 
@@ -137,6 +149,70 @@ describe('Super Admin organization access and audit', () => {
     ]));
 
     const scopedBase = `/api/super-admin/organizations/${organizationId}`;
+    const courseInput = (code: string, instructorIds: string[]) => ({
+      code,
+      title: `Course ${code}`,
+      description: 'Super Admin course management test.',
+      category: 'Programming',
+      learnerCategory: 'COLLEGE',
+      eligibleLearnerCategories: ['COLLEGE', 'PROFESSIONAL'],
+      plannedHours: 12,
+      startDate: '2026-01-01',
+      endDate: '2027-01-01',
+      minimumAttendancePercent: 75,
+      requiresAssessmentPass: true,
+      instructorIds,
+    });
+    const firstCourse = await request(app).post(`${scopedBase}/courses`).set('Cookie', superAdminCookie).send(
+      courseInput('SA-MULTI-TUTOR-1', [tutor.id, secondTutor.id]),
+    );
+    expect(firstCourse.status).toBe(201);
+    const secondCourse = await request(app).post(`${scopedBase}/courses`).set('Cookie', superAdminCookie).send(
+      courseInput('SA-MULTI-TUTOR-2', [tutor.id]),
+    );
+    expect(secondCourse.status).toBe(201);
+    await prisma.tutorReview.create({
+      data: {
+        organizationId,
+        studentId: student.id,
+        tutorId: tutor.id,
+        courseId: secondCourse.body.data.course.id,
+        rating: 5,
+        review: 'Clear explanations.',
+      },
+    });
+    const reassigned = await request(app).patch(`${scopedBase}/courses/${firstCourse.body.data.course.id}`)
+      .set('Cookie', superAdminCookie)
+      .send({ instructorIds: [secondTutor.id] });
+    expect(reassigned.status).toBe(200);
+    const platformCourses = await request(app).get('/api/super-admin/courses').set('Cookie', superAdminCookie);
+    expect(platformCourses.status).toBe(200);
+    expect(platformCourses.body.data.courses).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: firstCourse.body.data.course.id,
+        organization: expect.objectContaining({ id: organizationId }),
+        instructors: [expect.objectContaining({ instructor: expect.objectContaining({ id: secondTutor.id }) })],
+      }),
+      expect.objectContaining({
+        id: secondCourse.body.data.course.id,
+        instructors: [expect.objectContaining({ instructor: expect.objectContaining({ id: tutor.id }) })],
+      }),
+    ]));
+    const tutorDetails = await request(app).get(`${directoryBase}/tutors/${tutor.id}`)
+      .set('Cookie', superAdminCookie)
+      .set('X-Access-Reason', reason);
+    expect(tutorDetails.status).toBe(200);
+    expect(tutorDetails.body.data.tutor.assignedCourses.map((course: { id: string }) => course.id))
+      .toEqual([secondCourse.body.data.course.id]);
+    expect(tutorDetails.body.data.tutor.ratingBreakdown).toHaveLength(5);
+    expect(tutorDetails.body.data.tutor.ratingBreakdown[4]).toEqual({ rating: 5, count: 1 });
+    expect(tutorDetails.body.data.tutor.ratingSummary).toEqual({ averageRating: 5, reviewCount: 1 });
+    expect(tutorDetails.body.data.tutor.reviews).toEqual([
+      expect.objectContaining({ review: 'Clear explanations.', student: null }),
+    ]);
+    expect(await prisma.auditLog.count({
+      where: { organizationId, actorId: superAdminId, action: 'SUPER_ADMIN_DIRECTORY_ACCESSED' },
+    })).toBe(3);
     for (const path of [
       '/courses',
       '/notes',
@@ -157,6 +233,21 @@ describe('Super Admin organization access and audit', () => {
       password,
     });
     expect(adminLogin.status).toBe(200);
+    const organizationTutorDetails = await request(app).get(`/api/tutors/${tutor.id}`)
+      .set('Cookie', cookieHeader(adminLogin));
+    expect(organizationTutorDetails.status).toBe(200);
+    expect(organizationTutorDetails.body.data.tutor.assignedCourses.map((course: { id: string }) => course.id))
+      .toEqual([secondCourse.body.data.course.id]);
+    expect(organizationTutorDetails.body.data.tutor.ratingSummary).toEqual({ averageRating: 5, reviewCount: 1 });
+    expect(organizationTutorDetails.body.data.tutor.reviews).toEqual([
+      expect.objectContaining({
+        review: 'Clear explanations.',
+        student: expect.objectContaining({ name: student.name }),
+      }),
+    ]);
+    const forbiddenPlatformCourses = await request(app).get('/api/super-admin/courses')
+      .set('Cookie', cookieHeader(adminLogin));
+    expect(forbiddenPlatformCourses.status).toBe(403);
     const forbiddenAudit = await request(app).get('/api/super-admin/audit/sessions')
       .set('Cookie', cookieHeader(adminLogin));
     expect(forbiddenAudit.status).toBe(403);

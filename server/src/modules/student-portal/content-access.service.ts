@@ -13,12 +13,18 @@ export async function canAccessContent(input: {
   if (input.role !== Role.STUDENT) return true;
   if (!input.published) return false;
   if (!input.courseId) return true;
+  const profile = await prisma.studentProfile.findFirst({
+    where: { organizationId: input.organizationId, userId: input.userId },
+    select: { learnerCategory: true },
+  });
+  if (!profile) throw new HttpError(404, 'Student profile not found');
   const enrollment = await prisma.enrollment.findFirst({
     where: {
       organizationId: input.organizationId,
       studentId: input.userId,
       courseId: input.courseId,
       status: EnrollmentStatus.ACTIVE,
+      ...(profile.learnerCategory ? { course: { learnerCategory: profile.learnerCategory } } : {}),
     },
     select: { id: true },
   });
@@ -41,8 +47,18 @@ export async function canAccessContent(input: {
 }
 
 export async function assertActiveCourseEnrollment(organizationId: string, userId: string, courseId: string): Promise<void> {
+  const profile = await prisma.studentProfile.findFirst({
+    where: { organizationId, userId },
+    select: { learnerCategory: true },
+  });
+  if (!profile) throw new HttpError(404, 'Student profile not found');
   const enrollment = await prisma.enrollment.findFirst({
-    where: { organizationId, studentId: userId, courseId },
+    where: {
+      organizationId,
+      studentId: userId,
+      courseId,
+      ...(profile.learnerCategory ? { course: { learnerCategory: profile.learnerCategory } } : {}),
+    },
     select: { status: true },
   });
   if (enrollment?.status === EnrollmentStatus.COMPLETED) {

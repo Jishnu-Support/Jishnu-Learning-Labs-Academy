@@ -2,6 +2,7 @@ import Hls from 'hls.js';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Music2 } from 'lucide-react';
 import { useAuth } from '../auth/auth-context';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
@@ -14,6 +15,9 @@ type StudentMediaItem = {
   type: 'VIDEO' | 'AUDIO';
   source: 'UPLOAD' | 'YOUTUBE';
   youtubeVideoId: string | null;
+  mimeType: string | null;
+  originalExtension: string | null;
+  originalAudioFallback?: boolean;
   durationSeconds: number | null;
   progressPercent: number;
   completed: boolean;
@@ -225,7 +229,7 @@ export function StudentMediaPlayerPage() {
   useEffect(() => {
     if (!source || !media || media.source === 'YOUTUBE') return;
     if (media.type === 'AUDIO') {
-      if (audioRef.current) audioRef.current.src = source;
+      if (audioRef.current) audioRef.current.load();
       return;
     }
     const video = videoRef.current;
@@ -300,23 +304,30 @@ export function StudentMediaPlayerPage() {
       <section className="portal-content">
         <PageHeader title={media.title} backTo={coursePath} breadcrumbs={['My Course', 'Videos & Audios']} />
         <div className="card media-player-shell">
-          <div className="media-player-wrap" onContextMenu={(event) => event.preventDefault()}>
+          {media.type === 'AUDIO' ? <div className="media-audio-card" onContextMenu={(event) => event.preventDefault()}>
+            <div className="media-audio-heading"><Music2 size={20} aria-hidden="true" /><strong>{media.title}</strong>
+              <a className="media-audio-download" href={source} download={`${media.title}${media.originalAudioFallback ? media.originalExtension ?? '.audio' : '.m4a'}`}>Download audio</a>
+            </div>
+            <audio ref={audioRef} controls preload="metadata" className="audio-player" onContextMenu={(event) => event.preventDefault()}>
+              <source src={source} type={media.mimeType ?? 'audio/mp4'} />
+              Your browser cannot play this audio format.
+            </audio>
+          </div> : <div className={`media-player-wrap${media.source === 'YOUTUBE' ? ' youtube-player-wrap' : ' video-player-wrap'}`} onContextMenu={(event) => event.preventDefault()}>
             {media.source === 'YOUTUBE' && media.youtubeVideoId ? (
               <iframe
                 className="media-player"
                 src={`https://www.youtube-nocookie.com/embed/${media.youtubeVideoId}`}
                 title={media.title}
+                loading="lazy"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                 allowFullScreen
                 referrerPolicy="strict-origin-when-cross-origin"
               />
-            ) : media.type === 'VIDEO' ? (
-              <video ref={videoRef} controls preload="metadata" playsInline className="media-player" onContextMenu={(event) => event.preventDefault()} />
             ) : (
-              <audio ref={audioRef} controls preload="metadata" className="media-player audio-player" onContextMenu={(event) => event.preventDefault()} />
+              <video ref={videoRef} controls preload="metadata" playsInline className="media-player" onContextMenu={(event) => event.preventDefault()} />
             )}
-            <div className="media-watermark" aria-hidden="true">{watermark}</div>
-          </div>
+            {media.source !== 'YOUTUBE' && <div className="media-watermark" aria-hidden="true">{watermark}</div>}
+          </div>}
           <div className="media-player-meta">
             <div>
               <p className="eyebrow">{media.course.code}</p>

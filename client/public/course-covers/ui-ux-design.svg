@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">UI and UX Design</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <circle cx="595" cy="72" r="118" fill="#9B1D80" opacity=".8"/>
+  <path d="M0 310c130-92 228 76 370-4s230-78 350-10v109H0Z" fill="#8DC63F" opacity=".75"/>
+  <rect x="174" y="58" width="238" height="292" rx="26" fill="#fff"/>
+  <rect x="196" y="83" width="194" height="108" rx="15" fill="#e9eaf7"/>
+  <circle cx="293" cy="137" r="32" fill="#9B1D80"/>
+  <rect x="196" y="210" width="194" height="17" rx="8" fill="#14246B"/>
+  <rect x="196" y="239" width="142" height="11" rx="5" fill="#9ca5c5"/>
+  <rect x="196" y="276" width="87" height="38" rx="12" fill="#8DC63F"/>
+  <rect x="438" y="130" width="104" height="104" rx="18" fill="#fff"/>
+  <circle cx="469" cy="161" r="15" fill="#9B1D80"/><circle cx="510" cy="161" r="15" fill="#8DC63F"/>
+  <rect x="459" y="188" width="62" height="12" rx="6" fill="#14246B"/>
+</svg>

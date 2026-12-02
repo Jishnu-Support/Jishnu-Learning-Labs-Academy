@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Bell } from 'lucide-react';
-import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, apiUrl } from '../lib/api';
+import { AppLink } from './app-link';
 
 type NotificationItem = {
   id: string;
@@ -49,7 +49,7 @@ export function NotificationBell() {
         {Boolean(notifications.data?.unreadCount) && <span className="notification-count">{notifications.data!.unreadCount > 99 ? '99+' : notifications.data!.unreadCount}</span>}
       </button>
       {open && <section className="notification-popover card" aria-label="Recent notifications">
-        <div className="notification-popover-heading"><h2>Notifications</h2><Link to="/notifications" onClick={() => setOpen(false)}>View all</Link></div>
+        <div className="notification-popover-heading"><h2>Notifications</h2><AppLink to="/notifications" onClick={() => setOpen(false)}>View all</AppLink></div>
         {notifications.isLoading && <p className="loading">Loading notifications…</p>}
         {notifications.error && <p className="notice notice-error" role="alert">Notifications are temporarily unavailable.</p>}
         {!notifications.isLoading && !notifications.error && notifications.data?.notifications.length === 0 && <p className="empty-state">You’re all caught up.</p>}
@@ -61,7 +61,7 @@ export function NotificationBell() {
               <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time>
             </div>
             <div className="notification-item-actions">
-              {item.link && <Link to={item.link} onClick={() => { if (!item.readAt) markRead.mutate(item.id); setOpen(false); }}>Open</Link>}
+              {item.link && <AppLink to={item.link} onClick={() => { if (!item.readAt) markRead.mutate(item.id); setOpen(false); }}>Open</AppLink>}
               {!item.readAt && <button type="button" onClick={() => markRead.mutate(item.id)}>Mark read</button>}
             </div>
           </article>

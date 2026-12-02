@@ -76,23 +76,25 @@ export function OrganizationRegistrationPage() {
     );
   }
   return (
-    <section className="narrow-card card">
+    <section className="narrow-card card organization-registration-card">
       <BrandLogo className="registration-logo" />
       <p className="eyebrow">JISHNU LEARNING LABS</p>
       <PageHeader title="Register your organization" backTo="/student/register" breadcrumbs={['Organization', 'Register']} hasUnsavedChanges={form.formState.isDirty} />
       <p className="muted">Register your organization and create its Org Admin account.</p>
       <form className="form-stack" onSubmit={form.handleSubmit((values) => mutation.mutate(values))}>
-        <Field label="Organization name" autoComplete="organization" {...form.register('organizationName')} error={form.formState.errors.organizationName?.message} />
-        <Field label="Organization head name" autoComplete="name" {...form.register('organizationHeadName')} error={form.formState.errors.organizationHeadName?.message} />
-        <Field label="Contact number" type="tel" autoComplete="tel" {...form.register('contactNumber')} error={form.formState.errors.contactNumber?.message} />
-        <Field label="Email address" type="email" autoComplete="email" {...form.register('email')} error={form.formState.errors.email?.message} />
-        <Field label="Address" autoComplete="street-address" {...form.register('address')} error={form.formState.errors.address?.message} />
-        <Field label="City" autoComplete="address-level2" {...form.register('city')} error={form.formState.errors.city?.message} />
-        <Field label="State / region" autoComplete="address-level1" {...form.register('state')} error={form.formState.errors.state?.message} />
-        <Field label="Country" autoComplete="country-name" {...form.register('country')} error={form.formState.errors.country?.message} />
-        <Field label="Registration number (optional)" {...form.register('registrationNumber')} error={form.formState.errors.registrationNumber?.message} />
-        <Field label="Website (optional)" type="url" autoComplete="url" {...form.register('website')} error={form.formState.errors.website?.message} />
-        <Field label="Password for the Org Admin account" type="password" autoComplete="new-password" {...form.register('password')} error={form.formState.errors.password?.message} />
+        <div className="form-grid">
+          <Field label="Organization name" autoComplete="organization" {...form.register('organizationName')} error={form.formState.errors.organizationName?.message} />
+          <Field label="Organization head name" autoComplete="name" {...form.register('organizationHeadName')} error={form.formState.errors.organizationHeadName?.message} />
+          <Field label="Contact number" type="tel" autoComplete="tel" {...form.register('contactNumber')} error={form.formState.errors.contactNumber?.message} />
+          <Field label="Email address" type="email" autoComplete="email" {...form.register('email')} error={form.formState.errors.email?.message} />
+          <Field label="Address" autoComplete="street-address" {...form.register('address')} error={form.formState.errors.address?.message} />
+          <Field label="City" autoComplete="address-level2" {...form.register('city')} error={form.formState.errors.city?.message} />
+          <Field label="State / region" autoComplete="address-level1" {...form.register('state')} error={form.formState.errors.state?.message} />
+          <Field label="Country" autoComplete="country-name" {...form.register('country')} error={form.formState.errors.country?.message} />
+          <Field label="Registration number (optional)" {...form.register('registrationNumber')} error={form.formState.errors.registrationNumber?.message} />
+          <Field label="Website (optional)" type="url" autoComplete="url" {...form.register('website')} error={form.formState.errors.website?.message} />
+          <div className="form-grid-span"><Field label="Password for the Org Admin account" type="password" autoComplete="new-password" {...form.register('password')} error={form.formState.errors.password?.message} /></div>
+        </div>
         {mutation.error && <p className="notice notice-error" role="alert">{mutation.error instanceof ApiError ? mutation.error.message : 'Organization registration failed. Please try again.'}</p>}
         <Button type="submit" disabled={mutation.isPending}>{mutation.isPending ? 'Registering…' : 'Register organization'}</Button>
       </form>

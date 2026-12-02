@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">JavaScript</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <circle cx="610" cy="79" r="112" fill="#9B1D80" opacity=".78"/>
+  <path d="M0 312c152-82 267 37 398-14s210-54 322 7v100H0Z" fill="#8DC63F" opacity=".82"/>
+  <rect x="220" y="58" width="280" height="289" rx="28" fill="#fff"/>
+  <rect x="254" y="92" width="212" height="212" rx="20" fill="#f3f4fb"/>
+  <text x="360" y="251" fill="#14246B" font-family="Arial,sans-serif" font-size="116" font-weight="800" text-anchor="middle">JS</text>
+  <path d="M290 284h139" stroke="#9B1D80" stroke-linecap="round" stroke-width="11"/>
+</svg>

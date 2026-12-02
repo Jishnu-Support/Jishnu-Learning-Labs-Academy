@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">Software Testing</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <path d="M0 0h720v112c-139 64-247-38-375 7S119 166 0 104Z" fill="#9B1D80" opacity=".78"/>
+  <circle cx="605" cy="315" r="132" fill="#8DC63F" opacity=".78"/>
+  <rect x="102" y="82" width="390" height="248" rx="18" fill="#fff"/>
+  <rect x="102" y="82" width="390" height="44" rx="18" fill="#e9eaf7"/>
+  <circle cx="130" cy="104" r="7" fill="#9B1D80"/><circle cx="154" cy="104" r="7" fill="#8DC63F"/>
+  <rect x="144" y="157" width="194" height="20" rx="10" fill="#14246B"/>
+  <rect x="144" y="198" width="286" height="13" rx="6" fill="#d8dced"/>
+  <rect x="144" y="226" width="238" height="13" rx="6" fill="#d8dced"/>
+  <circle cx="411" cy="261" r="39" fill="#8DC63F"/>
+  <path d="m391 261 14 14 27-31" fill="none" stroke="#14246B" stroke-linecap="round" stroke-linejoin="round" stroke-width="10"/>
+</svg>

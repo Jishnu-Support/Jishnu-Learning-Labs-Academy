@@ -9,11 +9,9 @@ import { notifyAfterCommit, notifyCourseStudents } from '../notifications/notifi
 import { assertActiveCourseEnrollment, canAccessContent, requireContentAccess } from '../student-portal/content-access.service.js';
 import { tryIssueStudentCertificate } from '../student-portal/student-portal.service.js';
 import type { CreateMediaInput, MediaListInput, UpdateMediaInput } from './media.schemas.js';
-import { expectedMediaMimeTypes, youtubeVideoIdFromUrl } from './media.schemas.js';
+import { expectedMediaMimeTypes, isAllowedUploadMimeType, youtubeVideoIdFromUrl } from './media.schemas.js';
 
 const managerRoles = [Role.TUTOR, Role.ORG_ADMIN, Role.SUPER_ADMIN] as const;
-const videoLimits = new Set(['.mp4', '.mov', '.webm', '.mkv']);
-const audioLimits = new Set(['.mp3', '.m4a', '.aac', '.wav', '.ogg']);
 
 type MediaActor = { organizationId: string | null; userId: string; role: Role };
 
@@ -30,6 +28,12 @@ function assertMediaManager(role: Role): void {
 
 function fileLimitBytes(type: MediaType): number {
   return (type === MediaType.VIDEO ? env.MAX_VIDEO_MB : env.MAX_AUDIO_MB) * 1024 * 1024;
+}
+
+function uploadSizeLimitError(type: MediaType): HttpError {
+  const label = type === MediaType.AUDIO ? 'Audio' : 'Video';
+  const limit = type === MediaType.AUDIO ? env.MAX_AUDIO_MB : env.MAX_VIDEO_MB;
+  return new HttpError(413, `${label} uploads may not exceed ${limit} MB`);
 }
 
 function storageQuotaBytes(): bigint {
@@ -93,8 +97,23 @@ async function audit(
   });
 }
 
-function serializeMedia<T extends { sizeBytes: bigint; storageBytes: bigint }>(media: T) {
-  return { ...media, sizeBytes: Number(media.sizeBytes), storageBytes: Number(media.storageBytes) };
+function serializeMedia<T extends {
+  sizeBytes: bigint;
+  storageBytes: bigint;
+  type?: MediaType;
+  streamKey?: string | null;
+  originalKey?: string | null;
+}>(media: T) {
+  const { originalKey, streamKey, ...safeMedia } = media;
+  return {
+    ...safeMedia,
+    sizeBytes: Number(media.sizeBytes),
+    storageBytes: Number(media.storageBytes),
+    hasOriginalFile: Boolean(originalKey),
+    ...(media.type === MediaType.AUDIO && typeof streamKey === 'string'
+      ? { originalAudioFallback: streamKey === originalKey }
+      : {}),
+  };
 }
 
 function serializeStudentMedia<T extends {
@@ -104,6 +123,10 @@ function serializeStudentMedia<T extends {
   type: MediaType;
   source: MediaSource;
   youtubeVideoId: string | null;
+  mimeType: string | null;
+  originalExtension: string | null;
+  originalKey: string | null;
+  streamKey: string | null;
   watchProgress: Array<{ lastPositionSeconds: number; watchedSeconds: number; completed: boolean }>;
   durationSeconds: number | null;
   createdAt: Date;
@@ -123,6 +146,9 @@ function serializeStudentMedia<T extends {
     type: media.type,
     source: media.source,
     youtubeVideoId: media.youtubeVideoId,
+    mimeType: media.mimeType,
+    originalExtension: media.originalExtension,
+    originalAudioFallback: media.type === MediaType.AUDIO && Boolean(media.streamKey && media.originalKey && media.streamKey === media.originalKey),
     durationSeconds: media.durationSeconds,
     createdAt: media.createdAt,
     publishedAt: media.publishedAt,
@@ -298,7 +324,18 @@ export async function previewStudentAsset(actor: MediaActor, mediaId: string, as
       status: MediaStatus.READY,
       courseId: { in: courseIds },
     },
-    select: { id: true, organizationId: true, streamKey: true, type: true, title: true, courseId: true, freePreview: true },
+    select: {
+      id: true,
+      organizationId: true,
+      originalKey: true,
+      streamKey: true,
+      type: true,
+      title: true,
+      courseId: true,
+      freePreview: true,
+      mimeType: true,
+      originalExtension: true,
+    },
   });
   if (!media || !media.streamKey) throw new HttpError(404, 'Media preview not found');
   await requireContentAccess({
@@ -322,6 +359,9 @@ export async function previewStudentAsset(actor: MediaActor, mediaId: string, as
     },
   });
 
+  if (media.type === MediaType.AUDIO && media.streamKey && media.streamKey === media.originalKey && assetPath === 'audio.m4a') {
+    return { media, file: await mediaStorage.open(media.streamKey) };
+  }
   const key = `${media.streamKey}/${safeAsset.join('/')}`;
   return { media, file: await mediaStorage.open(key.startsWith('processed/') ? key : `processed/${key}`) };
 }
@@ -484,19 +524,23 @@ export async function createMedia(actor: MediaActor, input: CreateMediaInput) {
     return serializeMedia(media);
   }
 
-  const hasFile = Boolean(input.fileName && input.extension && input.sizeBytes && input.mimeType);
+  const hasFile = Boolean(input.fileName && input.extension && input.sizeBytes);
 
   if (hasFile) {
     const extension = input.extension!.toLowerCase();
     const fileNameExtension = extname(basename(input.fileName!.replaceAll('\\', '/'))).toLowerCase();
     if (fileNameExtension !== extension) throw new HttpError(400, 'File name extension does not match the selected type');
-    if ((input.type === MediaType.VIDEO && !videoLimits.has(extension)) ||
-      (input.type === MediaType.AUDIO && !audioLimits.has(extension))) {
-      throw new HttpError(400, 'Unsupported file extension for this media type');
+    if (!expectedMediaMimeTypes(input.type, extension).length) {
+      throw new HttpError(400, input.type === MediaType.AUDIO
+        ? 'Please upload a valid audio file (MP3, WAV, M4A, AAC, OGG, FLAC, etc.)'
+        : 'Unsupported file extension for this media type');
     }
-    if (input.sizeBytes! > fileLimitBytes(input.type)) {
-      throw new HttpError(413, `Files of this type may not exceed ${input.type === MediaType.VIDEO ? env.MAX_VIDEO_MB : env.MAX_AUDIO_MB} MB`);
+    if (!isAllowedUploadMimeType(input.type, extension, input.mimeType)) {
+      throw new HttpError(400, input.type === MediaType.AUDIO
+        ? 'Please upload a valid audio file (MP3, WAV, M4A, AAC, OGG, FLAC, etc.)'
+        : 'File extension and MIME type do not match the selected media type');
     }
+    if (input.sizeBytes! > fileLimitBytes(input.type)) throw uploadSizeLimitError(input.type);
   }
 
   try {
@@ -524,6 +568,8 @@ export async function createMedia(actor: MediaActor, input: CreateMediaInput) {
           type: input.type,
           status: mediaStatus,
           visibility: MediaVisibility.DRAFT,
+          mimeType: hasFile && input.type === MediaType.AUDIO ? input.mimeType ?? null : null,
+          originalExtension: hasFile ? input.extension?.toLowerCase() ?? null : null,
           sizeBytes: requestedBytes,
           storageBytes: requestedBytes,
           publishOnReady: Boolean(input.publishOnReady),
@@ -559,32 +605,50 @@ export async function acceptUpload(
     throw new HttpError(409, 'This media item is not waiting for an upload');
   }
   if (media.sizeBytes > BigInt(fileLimitBytes(media.type))) {
-    throw new HttpError(413, 'The upload exceeds the configured size limit');
+    throw uploadSizeLimitError(media.type);
   }
   const declaredBytes = Number(media.sizeBytes);
   const maximumBytes = declaredBytes || fileLimitBytes(media.type);
+  if (contentLength !== undefined && contentLength > fileLimitBytes(media.type)) {
+    throw uploadSizeLimitError(media.type);
+  }
   if (contentLength !== undefined && (
     !Number.isSafeInteger(contentLength)
     || contentLength <= 0
-    || contentLength > fileLimitBytes(media.type)
     || (declaredBytes > 0 && contentLength !== declaredBytes)
   )) {
     throw new HttpError(400, 'Upload content length does not match the declared file size');
   }
   const normalizedExtension = extension.toLowerCase();
   const claimedType = contentType?.toLowerCase().split(';')[0]?.trim();
-  if (!expectedMediaMimeTypes(media.type, normalizedExtension).includes(claimedType ?? '')) {
-    throw new HttpError(400, 'Upload MIME type does not match the declared file type');
+  if (!isAllowedUploadMimeType(media.type, normalizedExtension, claimedType)) {
+    throw new HttpError(400, media.type === MediaType.AUDIO
+      ? 'Please upload a valid audio file (MP3, WAV, M4A, AAC, OGG, FLAC, etc.)'
+      : 'Upload MIME type does not match the declared file type');
   }
   const tempFile = await mediaStorage.createIncomingFile();
   try {
-    const size = await mediaStorage.writeIncoming(request, tempFile.path, maximumBytes);
-    if (size <= 0 || size > fileLimitBytes(media.type) || (declaredBytes > 0 && size !== declaredBytes)) {
+    let size: number;
+    try {
+      size = await mediaStorage.writeIncoming(request, tempFile.path, maximumBytes);
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 413) {
+        if (media.type === MediaType.AUDIO && declaredBytes > 0 && declaredBytes < fileLimitBytes(media.type)) {
+          throw new HttpError(400, 'Uploaded file size does not match the declared file size');
+        }
+        throw uploadSizeLimitError(media.type);
+      }
+      throw error;
+    }
+    if (size > fileLimitBytes(media.type)) throw uploadSizeLimitError(media.type);
+    if (size <= 0 || (declaredBytes > 0 && size !== declaredBytes)) {
       throw new HttpError(400, 'Uploaded file size does not match the declared file size');
     }
     const detected = await fileTypeFromFile(tempFile.path);
     if (!detected || !expectedMediaMimeTypes(media.type, normalizedExtension).includes(detected.mime)) {
-      throw new HttpError(400, 'File contents do not match the selected extension and media type');
+      throw new HttpError(400, media.type === MediaType.AUDIO
+        ? 'Please upload a valid audio file (MP3, WAV, M4A, AAC, OGG, FLAC, etc.)'
+        : 'File contents do not match the selected extension and media type');
     }
     const originalKey = await mediaStorage.adoptIncoming(tempFile.path, media.organizationId, media.id, normalizedExtension);
     try {
@@ -603,7 +667,14 @@ export async function acceptUpload(
             status: { in: [MediaStatus.UPLOADING, MediaStatus.AWAITING_FILE] },
             deletedAt: null,
           },
-          data: { status: MediaStatus.PROCESSING, originalKey, sizeBytes: BigInt(size), storageBytes: BigInt(size) },
+          data: {
+            status: MediaStatus.PROCESSING,
+            originalKey,
+            originalExtension: normalizedExtension,
+            mimeType: media.type === MediaType.AUDIO ? detected.mime : null,
+            sizeBytes: BigInt(size),
+            storageBytes: BigInt(size),
+          },
         });
         if (updated.count !== 1) throw new HttpError(409, 'Media upload was cancelled or changed');
         await tx.mediaJob.create({
@@ -625,6 +696,66 @@ export async function acceptUpload(
     if (error instanceof HttpError) throw error;
     throw error;
   }
+}
+
+export async function markUploadFailed(actor: MediaActor, mediaId: string, message: string) {
+  const media = await findManagedMedia(actor, mediaId);
+  if (media.status !== MediaStatus.UPLOADING && media.status !== MediaStatus.AWAITING_FILE) return;
+  await prisma.$transaction(async (tx) => {
+    const updated = await tx.mediaItem.updateMany({
+      where: {
+        id: media.id,
+        organizationId: media.organizationId,
+        status: { in: [MediaStatus.UPLOADING, MediaStatus.AWAITING_FILE] },
+        originalKey: null,
+        deletedAt: null,
+      },
+      data: { status: MediaStatus.FAILED },
+    });
+    if (updated.count !== 1) return;
+    await tx.mediaJob.upsert({
+      where: { organizationId_mediaId: { organizationId: media.organizationId, mediaId: media.id } },
+      create: {
+        organizationId: media.organizationId,
+        mediaId: media.id,
+        status: MediaJobStatus.FAILED,
+        error: message,
+        finishedAt: new Date(),
+      },
+      update: {
+        status: MediaJobStatus.FAILED,
+        error: message,
+        progressPercent: 0,
+        finishedAt: new Date(),
+      },
+    });
+    await audit(tx, media.organizationId, actor.userId, 'MEDIA_UPLOAD_FAILED', media.id, { error: message });
+  });
+}
+
+export async function prepareUploadRetry(actor: MediaActor, mediaId: string) {
+  const media = await findManagedMedia(actor, mediaId);
+  if (media.status !== MediaStatus.FAILED || media.originalKey) {
+    throw new HttpError(409, 'Only failed uploads without an original file can be retried this way');
+  }
+  await prisma.$transaction(async (tx) => {
+    const updated = await tx.mediaItem.updateMany({
+      where: {
+        id: media.id,
+        organizationId: media.organizationId,
+        status: MediaStatus.FAILED,
+        originalKey: null,
+        deletedAt: null,
+      },
+      data: { status: MediaStatus.UPLOADING },
+    });
+    if (updated.count !== 1) throw new HttpError(409, 'The upload changed before retry could start');
+    await tx.mediaJob.deleteMany({
+      where: { organizationId: media.organizationId, mediaId: media.id },
+    });
+    await audit(tx, media.organizationId, actor.userId, 'MEDIA_UPLOAD_RETRY', media.id);
+  });
+  return { id: media.id, status: MediaStatus.UPLOADING };
 }
 
 export async function updateMedia(actor: MediaActor, mediaId: string, input: UpdateMediaInput) {
@@ -735,6 +866,9 @@ export async function previewAsset(actor: MediaActor, mediaId: string, assetPath
   }
   const key = `${media.streamKey}/${safeAsset.join('/')}`;
   if (assetPath === 'enc.key') throw new HttpError(404, 'Media file not found');
+  if (media.type === MediaType.AUDIO && media.streamKey && media.streamKey === media.originalKey && assetPath === 'audio.m4a') {
+    return { media, file: await mediaStorage.open(media.streamKey) };
+  }
   return { media, file: await mediaStorage.open(key.startsWith('processed/') ? key : `processed/${key}`) };
 }
 

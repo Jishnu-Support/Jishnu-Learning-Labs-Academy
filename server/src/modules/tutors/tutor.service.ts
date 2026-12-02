@@ -523,16 +523,39 @@ export async function getTutor(organizationId: string | null, userId: string, ac
     select: tutorSelection,
   });
   if (!tutor) throw new HttpError(404, 'Tutor not found');
-  const [summaries, reviews] = await Promise.all([
+  const [summaries, ratingDetails, assignments] = await Promise.all([
     ratingSummaries(tenantId, [userId]),
-    actorRole === Role.ORG_ADMIN || (actorRole === Role.TUTOR && actorId === userId)
+    actorRole === Role.ORG_ADMIN || actorRole === Role.SUPER_ADMIN || (actorRole === Role.TUTOR && actorId === userId)
       ? listTutorReviews(tenantId, userId, actorId, actorRole)
       : Promise.resolve(null),
+    prisma.courseInstructor.findMany({
+      where: { organizationId: tenantId, instructorId: userId },
+      orderBy: [{ assignedAt: 'asc' }, { courseId: 'asc' }],
+      select: {
+        course: {
+          select: {
+            id: true,
+            code: true,
+            title: true,
+            category: true,
+            eligibleLearnerCategories: true,
+            plannedHours: true,
+            startDate: true,
+            endDate: true,
+            status: true,
+          },
+        },
+      },
+    }),
   ]);
   return {
     ...serializeTutor(tutor),
     ratingSummary: summaries.get(userId) ?? emptyRatingSummary(),
-    ...(reviews ? { reviews: reviews.reviews } : {}),
+    assignedCourses: assignments.map(({ course }) => course),
+    ...(ratingDetails ? {
+      ratingBreakdown: ratingDetails.distribution,
+      reviews: ratingDetails.reviews,
+    } : {}),
   };
 }
 

@@ -40,6 +40,16 @@ export function getDailyThirukural(date = new Date()) {
 }
 
 export function getThirukuralLines(kural) {
+  const authoredLines = kural
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (authoredLines.length === 2) {
+    return [authoredLines[0], authoredLines[1]];
+  }
+
   const words = kural.trim().split(/\s+/);
   return [words.slice(0, 4).join(' '), words.slice(4).join(' ')];
 }

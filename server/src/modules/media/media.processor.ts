@@ -5,6 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import ffprobeStatic from 'ffprobe-static';
 import { MediaType } from '@prisma/client';
+import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
 import { HttpError } from '../../utils/http-error.js';
 import { mediaStorage } from './media.storage.js';
@@ -16,28 +17,43 @@ export type ProcessorInput = {
   organizationId: string;
   type: MediaType;
   originalKey: string;
+  originalMimeType?: string | null;
 };
 
 export type ProcessorResult = {
   streamKey: string;
   thumbnailKey: string | null;
-  durationSeconds: number;
+  durationSeconds: number | null;
   processedBytes: number;
+  mimeType?: string;
 };
 
 export type MediaProcessor = {
   process(input: ProcessorInput, onProgress: (progressPercent: number) => Promise<void>): Promise<ProcessorResult>;
 };
 
+export class MediaProcessingTimeoutError extends Error {
+  constructor() {
+    super(`Media processing exceeded the ${Math.round(env.MEDIA_PROCESSING_TIMEOUT_MS / 60_000)} minute timeout`);
+    this.name = 'MediaProcessingTimeoutError';
+  }
+}
+
 function runProcess(
   executable: string,
   args: string[],
   onProgress?: (outTimeMicroseconds: number) => void,
+  timeoutMs = env.MEDIA_PROCESSING_TIMEOUT_MS,
 ): Promise<void> {
   return new Promise((resolvePromise, reject) => {
     const process = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdoutBuffer = '';
     let stderrBuffer = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      process.kill();
+    }, timeoutMs);
     process.stdout.setEncoding('utf8');
     process.stderr.setEncoding('utf8');
     process.stdout.on('data', (chunk: string) => {
@@ -55,15 +71,29 @@ function runProcess(
     process.stderr.on('data', (chunk: string) => {
       stderrBuffer = `${stderrBuffer}${chunk}`.slice(-8000);
     });
-    process.once('error', reject);
+    process.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
     process.once('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new MediaProcessingTimeoutError());
+        return;
+      }
       if (code === 0) resolvePromise();
       else reject(new Error(`Media processing exited with code ${code}: ${stderrBuffer.trim().slice(-2000)}`));
     });
   });
 }
 
-async function probeDuration(inputPath: string): Promise<number> {
+function remainingTimeout(deadline: number): number {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new MediaProcessingTimeoutError();
+  return remaining;
+}
+
+async function probeDuration(inputPath: string, timeoutMs = env.MEDIA_PROCESSING_TIMEOUT_MS): Promise<number> {
   const result = await new Promise<string>((resolvePromise, reject) => {
     const child = spawn(ffprobeStatic.path, [
       '-v', 'error',
@@ -73,12 +103,25 @@ async function probeDuration(inputPath: string): Promise<number> {
     ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => { stdout += chunk; });
     child.stderr.on('data', (chunk: string) => { stderr = `${stderr}${chunk}`.slice(-4000); });
-    child.once('error', reject);
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
     child.once('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new MediaProcessingTimeoutError());
+        return;
+      }
       if (code === 0) resolvePromise(stdout.trim());
       else reject(new Error(`ffprobe exited with code ${code}: ${stderr.trim()}`));
     });
@@ -94,11 +137,9 @@ async function directorySize(path: string): Promise<number> {
 
 export const ffmpegMediaProcessor: MediaProcessor = {
   async process(input, onProgress) {
-    if (typeof ffmpegPath !== 'string') throw new Error('No bundled FFmpeg binary is available for this platform');
+    const deadline = Date.now() + env.MEDIA_PROCESSING_TIMEOUT_MS;
     const source = await mediaStorage.open(input.originalKey);
-    const durationSeconds = await probeDuration(source.path);
     const workspace = mediaStorage.createWorkDirectory(input.organizationId, input.id);
-    await mkdir(workspace.path, { recursive: true });
     let progressChain = Promise.resolve();
     const reportProgress = (progressPercent: number) => {
       progressChain = progressChain.then(() => onProgress(progressPercent)).catch((error: unknown) => {
@@ -107,27 +148,51 @@ export const ffmpegMediaProcessor: MediaProcessor = {
     };
 
     try {
+      await mkdir(workspace.path, { recursive: true });
       if (input.type === MediaType.AUDIO) {
-        const outputPath = join(workspace.path, 'audio.m4a');
-        await runProcess(ffmpegPath, [
-          '-hide_banner', '-y', '-i', source.path,
-          '-vn', '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11',
-          '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
-          '-progress', 'pipe:1', '-nostats', outputPath,
-        ], (outTime) => {
-          reportProgress(Math.min(99, Math.max(0, Math.floor((outTime / 1_000_000 / durationSeconds) * 100))));
-        });
-        await progressChain;
-        const processedBytes = await directorySize(workspace.path);
-        await mediaStorage.promoteWorkDirectory(workspace.path, workspace.key);
-        return {
-          streamKey: `processed/${workspace.key}`,
-          thumbnailKey: null,
-          durationSeconds,
-          processedBytes,
-        };
+        let durationSeconds: number | null = null;
+        try {
+          durationSeconds = await probeDuration(source.path, remainingTimeout(deadline));
+          if (typeof ffmpegPath !== 'string') throw new Error('No bundled FFmpeg binary is available for this platform');
+          const outputPath = join(workspace.path, 'audio.m4a');
+          await runProcess(ffmpegPath, [
+            '-hide_banner', '-y', '-i', source.path,
+            '-vn', '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11',
+            '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
+            '-progress', 'pipe:1', '-nostats', outputPath,
+          ], (outTime) => {
+            reportProgress(Math.min(99, Math.max(0, Math.floor((outTime / 1_000_000 / (durationSeconds ?? 1)) * 100))));
+          }, remainingTimeout(deadline));
+          await progressChain;
+          const processedBytes = await directorySize(workspace.path);
+          await mediaStorage.promoteWorkDirectory(workspace.path, workspace.key);
+          return {
+            streamKey: `processed/${workspace.key}`,
+            thumbnailKey: null,
+            durationSeconds,
+            processedBytes,
+            mimeType: 'audio/mp4',
+          };
+        } catch (error) {
+          try {
+            await mediaStorage.removeWorkDirectory(workspace.path);
+          } catch (cleanupError) {
+            logger.error({ err: cleanupError, mediaId: input.id }, 'Unable to clean failed audio processing output');
+          }
+          if (error instanceof MediaProcessingTimeoutError) throw error;
+          logger.warn({ err: error, mediaId: input.id, mimeType: input.originalMimeType }, 'Audio processing failed; serving the protected original file');
+          return {
+            streamKey: input.originalKey,
+            thumbnailKey: null,
+            durationSeconds,
+            processedBytes: source.size,
+            mimeType: input.originalMimeType ?? 'application/octet-stream',
+          };
+        }
       }
 
+      if (typeof ffmpegPath !== 'string') throw new Error('No bundled FFmpeg binary is available for this platform');
+      const durationSeconds = await probeDuration(source.path, remainingTimeout(deadline));
       const encryptionKey = randomBytes(16);
       const encryptionIv = randomBytes(16).toString('hex');
       const encryptionKeyPath = join(workspace.path, 'enc.key');
@@ -152,7 +217,7 @@ export const ffmpegMediaProcessor: MediaProcessor = {
           const progress = (outTime / 1_000_000 / durationSeconds) * (rendition === 720 ? 45 : 45) +
             (rendition === 720 ? 0 : 45);
           reportProgress(Math.min(95, Math.max(0, Math.floor(progress))));
-        });
+        }, remainingTimeout(deadline));
       }
       await progressChain;
 
@@ -160,7 +225,7 @@ export const ffmpegMediaProcessor: MediaProcessor = {
       await runProcess(ffmpegPath, [
         '-hide_banner', '-y', '-ss', '1', '-i', source.path,
         '-frames:v', '1', '-vf', 'scale=640:-2', thumbnailPath,
-      ]);
+      ], undefined, remainingTimeout(deadline));
       const masterPlaylist = [
         '#EXTM3U',
         '#EXT-X-VERSION:3',
@@ -182,6 +247,8 @@ export const ffmpegMediaProcessor: MediaProcessor = {
     } catch (error) {
       await mediaStorage.removeWorkDirectory(workspace.path);
       throw error;
+    } finally {
+      source.stream.destroy();
     }
   },
 };

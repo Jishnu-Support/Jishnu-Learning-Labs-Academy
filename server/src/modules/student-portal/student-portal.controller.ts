@@ -71,7 +71,12 @@ export const listLibrary: RequestHandler = async (req, res) => {
 
 export const createLibraryItem: RequestHandler = async (req, res) => {
   const input = createLibraryItemSchema.parse(req.body);
-  res.status(201).json({ data: { item: await service.createLibraryItem(actor(req), input, req.file) } });
+  const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+  res.status(201).json({
+    data: {
+      item: await service.createLibraryItem(actor(req), input, files?.file?.[0], files?.cover?.[0]),
+    },
+  });
 };
 
 export const getLibraryItem: RequestHandler = async (req, res) => {
@@ -84,6 +89,21 @@ export const viewLibraryContent: RequestHandler = async (req, res, next) => {
     const fallbackName = result.item.originalName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
     res.setHeader('Content-Type', result.item.mimeType);
     res.setHeader('Content-Disposition', `inline; filename="${fallbackName}"; filename*=UTF-8''${encodeURIComponent(result.item.originalName)}`);
+    res.setHeader('Content-Length', result.file.size);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    result.file.stream.on('error', next);
+    result.file.stream.pipe(res);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const viewLibraryCover: RequestHandler = async (req, res, next) => {
+  try {
+    const result = await service.viewLibraryCover(actor(req), param(req, 'itemId'));
+    res.setHeader('Content-Type', result.item.mimeType);
     res.setHeader('Content-Length', result.file.size);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');

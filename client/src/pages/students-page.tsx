@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/auth-context';
 import { ConfirmDialog, Toast } from '../components/feedback';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
 import { Button } from '../components/ui/button';
-import { api, apiUrl, ApiError } from '../lib/api';
+import { api, apiBlob, apiUrl, ApiError, downloadBlob } from '../lib/api';
 import type { AccountStatus } from '../types';
 
 type Student = {
@@ -34,6 +34,15 @@ type StudentDetails = Student & {
   apaarId?: string | null;
   hasPhoto?: boolean;
   isDemoIdentityData?: boolean;
+  learnerCategory?: 'SCHOOL' | 'COLLEGE' | 'PROFESSIONAL' | null;
+  gender?: 'MALE' | 'FEMALE' | null;
+  registerNumber?: string | null;
+  collegeName?: string | null;
+  pursuingYear?: string | null;
+  passedOutYear?: number | null;
+  professionalRole?: 'EMPLOYEE' | 'ENTREPRENEUR' | 'HOMEMAKER' | null;
+  organizationName?: string | null;
+  registrationDocuments?: Array<{ id: string; type: string; originalName: string; fileSize: number; createdAt: string }>;
   user: Student['user'] & { createdAt?: string };
   loginHistory?: { lastLoginAt: string | null; recentLogins: Array<{ createdAt: string }> };
 };
@@ -50,6 +59,10 @@ function useDebouncedValue(value: string) {
 
 function dateLabel(date: string | null | undefined) {
   return date ? new Date(date).toLocaleDateString() : '—';
+}
+
+function learnerCategoryLabel(category: NonNullable<StudentDetails['learnerCategory']>) {
+  return category === 'SCHOOL' ? 'School Student' : category === 'COLLEGE' ? 'College Student' : 'Professional';
 }
 
 export function StudentsPage() {
@@ -128,6 +141,12 @@ export function StudentsPage() {
       }, 60_000);
     },
   });
+  const documentMutation = useMutation({
+    mutationFn: async (document: NonNullable<StudentDetails['registrationDocuments']>[number]) => {
+      const path = `/students/${encodeURIComponent(selected!.studentId)}/registration-documents/${encodeURIComponent(document.id)}`;
+      await downloadBlob(await apiBlob(path), document.originalName);
+    },
+  });
   useEffect(() => () => {
     Object.values(revealTimers.current).forEach((timer) => window.clearTimeout(timer));
   }, []);
@@ -164,6 +183,7 @@ export function StudentsPage() {
         <p className="eyebrow">ORGANIZATION DIRECTORY</p>
         <PageHeader title="Student Details" backTo={`/${role.toLowerCase().replace('_', '-')}`} breadcrumbs={['Dashboard', 'Student Details']} />
         <p className="muted">Search and review student records for your organization.</p>
+        {canManage && <p><Link className="button button-primary" to="/org-admin/students/register">Register Student</Link></p>}
         <div className="directory-filters">
           <label className="field search-field"><span>Search by student ID or name</span><input className="input" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} /></label>
           <label className="field"><span>Status</span><select className="input" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="">All statuses</option><option>PENDING</option><option>APPROVED</option><option>REJECTED</option><option>SUSPENDED</option></select></label>
@@ -223,11 +243,36 @@ export function StudentsPage() {
                 <dt>Father</dt><dd>{detail.data.fatherName ?? '—'}</dd><dt>Mother</dt><dd>{detail.data.motherName ?? '—'}</dd>
                 <dt>Education</dt><dd>{detail.data.currentEducation ?? '—'}</dd><dt>Course / class</dt><dd>{detail.data.currentCourse ?? '—'}</dd>
                 <dt>Institution</dt><dd>{detail.data.institutionName ?? '—'}</dd>
+                <dt>Registration category</dt><dd>{detail.data.learnerCategory ? learnerCategoryLabel(detail.data.learnerCategory) : '—'}</dd>
+                <dt>Gender</dt><dd>{detail.data.gender === 'MALE' ? 'Male' : detail.data.gender === 'FEMALE' ? 'Female' : '—'}</dd>
+                {detail.data.learnerCategory === 'COLLEGE' && <>
+                  <dt>College</dt><dd>{detail.data.collegeName ?? '—'}</dd><dt>Register number</dt><dd>{detail.data.registerNumber ?? '—'}</dd>
+                  <dt>Pursuing year</dt><dd>{detail.data.pursuingYear ? `${detail.data.pursuingYear}${detail.data.pursuingYear === '1' ? 'st' : detail.data.pursuingYear === '2' ? 'nd' : detail.data.pursuingYear === '3' ? 'rd' : 'th'} Year` : '—'}</dd>
+                </>}
+                {detail.data.learnerCategory === 'PROFESSIONAL' && <>
+                  <dt>Passed out year</dt><dd>{detail.data.passedOutYear ?? '—'}</dd>
+                  <dt>Current role</dt><dd>{detail.data.professionalRole?.replaceAll('_', ' ') ?? '—'}</dd>
+                  {detail.data.professionalRole === 'EMPLOYEE' && <><dt>Organization</dt><dd>{detail.data.organizationName ?? '—'}</dd></>}
+                </>}
                 <dt>Aadhaar</dt><dd>{detail.data.aadhaarNumber ?? 'Not provided'}</dd><dt>APAAR ID</dt><dd>{detail.data.apaarId ?? 'Not provided'}</dd>
                 {detail.data.isDemoIdentityData && <><dt>Identity data</dt><dd>Fake demo data</dd></>}
                 <dt>Registered</dt><dd>{dateLabel(detail.data.createdAt)}</dd><dt>Last login</dt><dd>{dateLabel(detail.data.loginHistory?.lastLoginAt)}</dd>
                 <dt>Recent logins</dt><dd>{detail.data.loginHistory?.recentLogins.length ? detail.data.loginHistory.recentLogins.map(({ createdAt }) => dateLabel(createdAt)).join(', ') : 'No successful logins'}</dd>
               </dl>}
+              {detail.data && user?.role === 'ORG_ADMIN' && (
+                <section className="student-registration-documents">
+                  <h3>Registration Documents</h3>
+                  {detail.data.registrationDocuments?.length
+                    ? <ul>{detail.data.registrationDocuments.map((document) => (
+                      <li key={document.id}>
+                        <span>{document.type.replaceAll('_', ' ')} — {document.originalName}</span>
+                        <Button variant="secondary" disabled={documentMutation.isPending} onClick={() => documentMutation.mutate(document)}>Download</Button>
+                      </li>
+                    ))}</ul>
+                    : <p className="muted">No registration documents available.</p>}
+                  {documentMutation.error && <p className="notice notice-error" role="alert">{documentMutation.error instanceof ApiError ? documentMutation.error.message : 'Document could not be opened.'}</p>}
+                </section>
+              )}
               {user?.role === 'ORG_ADMIN' && detail.data && <section className="sensitive-id-reveal">
                 <h3>Reveal full identification numbers</h3>
                 <p className="muted">Access is recorded in the audit log. Provide a specific operational reason; never copy these values into notes or messages.</p>

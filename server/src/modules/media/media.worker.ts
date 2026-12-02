@@ -3,7 +3,7 @@ import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
-import { ffmpegMediaProcessor, type MediaProcessor, type ProcessorResult } from './media.processor.js';
+import { ffmpegMediaProcessor, MediaProcessingTimeoutError, type MediaProcessor, type ProcessorResult } from './media.processor.js';
 import { mediaStorage } from './media.storage.js';
 
 const pollIntervalMs = 1000;
@@ -85,6 +85,7 @@ export async function processNextJob(processor: MediaProcessor, organizationId?:
       organizationId: job.media.organizationId,
       type: job.media.type,
       originalKey: job.media.originalKey,
+      originalMimeType: job.media.mimeType,
     }, async (progressPercent) => {
       const now = Date.now();
       if (progressPercent < 100 && now - lastProgressUpdate < 500) return;
@@ -101,7 +102,8 @@ export async function processNextJob(processor: MediaProcessor, organizationId?:
         where: { organizationId: job.organizationId, id: { not: job.media.id } },
         _sum: { storageBytes: true },
       });
-      const finalStorageBytes = result.processedBytes + Number(job.media.sizeBytes);
+      const servingOriginal = result.streamKey === job.media.originalKey;
+      const finalStorageBytes = servingOriginal ? Number(job.media.sizeBytes) : result.processedBytes + Number(job.media.sizeBytes);
       if ((currentUsage._sum.storageBytes ?? 0n) + BigInt(finalStorageBytes) > BigInt(Math.floor(env.MEDIA_STORAGE_QUOTA_GB * 1024 ** 3))) {
         throw new HttpError(413, 'Processed media would exceed the organization storage quota');
       }
@@ -113,6 +115,7 @@ export async function processNextJob(processor: MediaProcessor, organizationId?:
           durationSeconds: result.durationSeconds,
           streamKey: result.streamKey,
           thumbnailKey: result.thumbnailKey,
+          mimeType: result.mimeType ?? job.media.mimeType,
           storageBytes: BigInt(finalStorageBytes),
           visibility: publishOnReady ? 'PUBLISHED' : job.media.visibility,
           publishedAt: publishOnReady ? new Date() : job.media.publishedAt,
@@ -134,7 +137,7 @@ export async function processNextJob(processor: MediaProcessor, organizationId?:
         },
       });
     });
-    if (!env.KEEP_ORIGINAL_MEDIA && job.media.originalKey) {
+    if (!env.KEEP_ORIGINAL_MEDIA && job.media.originalKey && processedResult.streamKey !== job.media.originalKey) {
       try {
         await mediaStorage.removeKey(job.media.originalKey);
         await prisma.mediaItem.updateMany({
@@ -155,7 +158,8 @@ export async function processNextJob(processor: MediaProcessor, organizationId?:
         logger.error({ err: cleanupError, mediaId: job.media.id }, 'Unable to clean failed media processing output');
       }
     }
-    const retry = !(error instanceof HttpError && (error.status === 413 || error.status === 404)) &&
+    const retry = !(error instanceof MediaProcessingTimeoutError) &&
+      !(error instanceof HttpError && (error.status === 413 || error.status === 404)) &&
       job.attempts < env.MEDIA_PROCESSING_MAX_ATTEMPTS;
     const delayMs = Math.min(5 * 60_000, 1000 * (2 ** Math.max(0, job.attempts - 1)));
     await prisma.$transaction(async (tx) => {

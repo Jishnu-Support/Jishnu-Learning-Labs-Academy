@@ -138,6 +138,7 @@ export async function listStudents(organizationId: string | null, input: Student
 
 export async function getStudent(organizationId: string | null, studentId: string, actorRole: Role, actorId: string) {
   const tenantId = requireOrganizationId(organizationId);
+  const canViewAdminDetails = actorRole === Role.ORG_ADMIN || actorRole === Role.SUPER_ADMIN;
   const profile = await prisma.studentProfile.findFirst({
     where: {
       organizationId: tenantId,
@@ -162,18 +163,44 @@ export async function getStudent(organizationId: string | null, studentId: strin
     select: {
       studentId: true,
       status: true,
-      ...(actorRole === Role.ORG_ADMIN ? { fatherName: true, motherName: true } : {}),
+      ...(canViewAdminDetails ? { fatherName: true, motherName: true } : {}),
       educationLevel: true,
       currentEducation: true,
-      ...(actorRole === Role.ORG_ADMIN ? { currentCourse: true, institutionName: true } : {}),
-      ...(actorRole === Role.ORG_ADMIN ? { aadhaarLast4: true, apaarIdLast4: true, isDemoIdentityData: true } : {}),
-      ...(actorRole === Role.ORG_ADMIN ? { profilePhotoStorageKey: true } : {}),
+      ...(canViewAdminDetails ? {
+        currentCourse: true,
+        institutionName: true,
+        learnerCategory: true,
+        gender: true,
+        registerNumber: true,
+        collegeName: true,
+        pursuingYear: true,
+        passedOutYear: true,
+        professionalRole: true,
+        organizationName: true,
+        registrationDocuments: {
+          orderBy: { createdAt: 'asc' as const },
+          select: { id: true, type: true, originalName: true, fileSize: true, createdAt: true },
+        },
+      } : {}),
+      ...(canViewAdminDetails ? { aadhaarLast4: true, apaarIdLast4: true, isDemoIdentityData: true } : {}),
+      ...(canViewAdminDetails ? { profilePhotoStorageKey: true } : {}),
+      ...(canViewAdminDetails ? {
+        registrationFieldValues: {
+          orderBy: { createdAt: 'asc' as const },
+          select: {
+            value: true,
+            fieldDefinition: {
+              select: { key: true, label: true, type: true, learnerCategory: true },
+            },
+          },
+        },
+      } : {}),
       createdAt: true,
       user: {
         select: {
           id: true,
           name: true,
-          ...(actorRole === Role.ORG_ADMIN ? { email: true, phone: true } : {}),
+          ...(canViewAdminDetails ? { email: true, phone: true } : {}),
           status: true,
           createdAt: true,
           studentBatches: {
@@ -226,9 +253,11 @@ export async function getStudent(organizationId: string | null, studentId: strin
   const { profilePhotoStorageKey, ...safeProfile } = profile;
   return {
     ...safeProfile,
-    ...(actorRole === Role.ORG_ADMIN ? { hasPhoto: Boolean(profilePhotoStorageKey) } : {}),
-    aadhaarNumber: maskStudentIdentifier(profile.aadhaarLast4),
-    apaarId: maskStudentIdentifier(profile.apaarIdLast4),
+    ...(canViewAdminDetails ? { hasPhoto: Boolean(profilePhotoStorageKey) } : {}),
+    ...(canViewAdminDetails ? {
+      aadhaarNumber: maskStudentIdentifier(profile.aadhaarLast4),
+      apaarId: maskStudentIdentifier(profile.apaarIdLast4),
+    } : {}),
     status: profile.user.status,
     user: { ...profile.user, batches: profile.user.studentBatches.map(({ batch }) => batch), studentBatches: undefined },
     loginHistory: { lastLoginAt: recentLogins[0]?.createdAt ?? null, recentLogins },
@@ -298,6 +327,7 @@ const selfProfileSelection = {
   fatherName: true,
   motherName: true,
   currentEducation: true,
+  learnerCategory: true,
   currentCourse: true,
   institutionName: true,
   educationLevel: true,

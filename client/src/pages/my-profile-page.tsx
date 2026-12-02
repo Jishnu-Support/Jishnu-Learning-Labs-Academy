@@ -23,11 +23,18 @@ const categories = [
   ['SYSTEM', 'Platform updates'],
 ] as const;
 type Preference = { category: string; enabled: boolean };
+type LearnerCategory = 'SCHOOL' | 'COLLEGE' | 'PROFESSIONAL';
+const learnerCategoryLabels: Record<LearnerCategory, string> = {
+  SCHOOL: 'School Student',
+  COLLEGE: 'College Student',
+  PROFESSIONAL: 'Professional',
+};
 type StudentProfile = {
   fatherName: string | null;
   motherName: string | null;
   currentEducation: string | null;
   educationLevel: string | null;
+  learnerCategory: LearnerCategory | null;
   educationYear: string | null;
   currentCourse: string | null;
   institutionName: string | null;
@@ -40,6 +47,14 @@ type StudentProfile = {
   organization: { name: string; code: string | null };
   hasPhoto: boolean;
   user: { name: string; email: string; phone: string | null };
+};
+type TutorProfileSummary = { learnerCategory: LearnerCategory | null };
+type AdminProfile = {
+  name: string;
+  email: string;
+  phone: string | null;
+  address: string | null;
+  organization: { name: string } | null;
 };
 type ProfileForm = {
   name: string; email: string; phone: string; fatherName: string; motherName: string;
@@ -99,6 +114,7 @@ export function MyProfilePage() {
     currentCourse: '', institutionName: '', aadhaarNumber: '', apaarId: '', educationLevel: '',
     educationYear: '', piiConsent: false,
   });
+  const [adminForm, setAdminForm] = useState({ name: '', email: '', phone: '', address: '', organizationName: '' });
   const [revealPassword, setRevealPassword] = useState('');
   const [revealedIdentifiers, setRevealedIdentifiers] = useState<{ aadhaar?: string | null; apaar?: string | null }>({});
   const revealTimers = useRef<Partial<Record<'aadhaar' | 'apaar', number>>>({});
@@ -110,6 +126,57 @@ export function MyProfilePage() {
     queryKey: ['student-my-profile'],
     queryFn: () => api<{ profile: StudentProfile }>('/students/me'),
     enabled: isStudent,
+  });
+  const tutorProfileQuery = useQuery({
+    queryKey: ['tutor-my-profile', user?.id],
+    queryFn: async () => {
+      if (!user?.id) throw new Error('Tutor account is unavailable');
+      return api<{ tutor: TutorProfileSummary }>('/tutors/me');
+    },
+    enabled: user?.role === 'TUTOR' && Boolean(user.id),
+  });
+  const isProfileAdmin = user?.role === 'ORG_ADMIN' || user?.role === 'SUPER_ADMIN';
+  const adminProfileQuery = useQuery({
+    queryKey: ['admin-profile'],
+    queryFn: () => api<{ profile: AdminProfile }>('/profiles/me'),
+    enabled: isProfileAdmin,
+  });
+  useEffect(() => {
+    const profile = adminProfileQuery.data?.profile;
+    if (!profile) return;
+    setAdminForm({
+      name: profile.name,
+      email: profile.email,
+      phone: profile.phone ?? '',
+      address: profile.address ?? '',
+      organizationName: profile.organization?.name ?? '',
+    });
+  }, [adminProfileQuery.data]);
+  const saveAdminProfile = useMutation({
+    mutationFn: () => api<{ profile: AdminProfile }>('/profiles/me', {
+      method: 'PUT',
+      body: JSON.stringify({
+        name: adminForm.name,
+        email: adminForm.email,
+        phone: adminForm.phone,
+        address: adminForm.address,
+        ...(user?.role === 'ORG_ADMIN' ? { organizationName: adminForm.organizationName } : {}),
+      }),
+    }),
+    onSuccess: async ({ profile }) => {
+      setAdminForm({
+        name: profile.name,
+        email: profile.email,
+        phone: profile.phone ?? '',
+        address: profile.address ?? '',
+        organizationName: profile.organization?.name ?? '',
+      });
+      setToast('Profile updated successfully.');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-profile'] }),
+        queryClient.invalidateQueries({ queryKey: ['me'] }),
+      ]);
+    },
   });
   useEffect(() => {
     const profile = profileQuery.data?.profile;
@@ -256,7 +323,12 @@ export function MyProfilePage() {
   return (
     <section className="portal-content profile-page">
       <PageHeader title="My Profile" backTo={roleHomeRoute(user?.role ?? 'STUDENT')} breadcrumbs={['Workspace', 'My Profile']} hasUnsavedChanges={isDirty} />
-      <div className="card profile-summary"><h2>{user?.name}</h2><p>{user?.email}</p><p className="muted">{user?.role === 'TUTOR' ? 'Tutor' : user?.role}</p></div>
+      <div className="card profile-summary"><h2>{user?.name}</h2><p>{user?.email}</p><p className="muted">{user?.role === 'TUTOR' ? 'Tutor' : user?.role}</p>
+        {isStudent && profileQuery.data && <p>Learner category: {profileQuery.data.profile.learnerCategory ? learnerCategoryLabels[profileQuery.data.profile.learnerCategory] : 'Not specified'}</p>}
+        {user?.role === 'TUTOR' && tutorProfileQuery.data && <p>Learner category: {tutorProfileQuery.data.tutor.learnerCategory ? learnerCategoryLabels[tutorProfileQuery.data.tutor.learnerCategory] : 'Not specified'}</p>}
+        {user?.role === 'TUTOR' && tutorProfileQuery.isLoading && <p className="muted">Loading learner category…</p>}
+        {user?.role === 'TUTOR' && tutorProfileQuery.error && <p className="notice notice-error" role="alert">{tutorProfileQuery.error instanceof ApiError ? tutorProfileQuery.error.message : 'Could not load your learner category.'}</p>}
+      </div>
       {user?.role === 'TUTOR' && <><TutorSampleProfile /><TutorRatingsPanel /></>}
       {isStudent && <section className="card student-profile-form">
         <h2>Student information</h2>
@@ -324,6 +396,22 @@ export function MyProfilePage() {
           {saveProfile.error && <p className="notice notice-error" role="alert">{saveProfile.error instanceof ApiError ? saveProfile.error.message : 'Your profile could not be saved.'}</p>}
           {savePhoto.error && <p className="notice notice-error" role="alert">{savePhoto.error instanceof ApiError ? savePhoto.error.message : 'Your photo could not be uploaded.'}</p>}
           <Button disabled={saveProfile.isPending || !profileForm.name.trim()} onClick={() => saveProfile.mutate()}>{saveProfile.isPending ? 'Saving…' : 'Save student information'}</Button>
+        </>}
+      </section>}
+      {isProfileAdmin && <section className="card student-profile-form">
+        <h2>{user?.role === 'ORG_ADMIN' ? 'Organization profile' : 'Administrator profile'}</h2>
+        {adminProfileQuery.isLoading && <p className="loading">Loading your profile…</p>}
+        {adminProfileQuery.error && <p className="notice notice-error" role="alert">{adminProfileQuery.error instanceof ApiError ? adminProfileQuery.error.message : 'Could not load your profile.'}</p>}
+        {adminProfileQuery.data && <>
+          <div className="form-grid">
+            {user?.role === 'ORG_ADMIN' && <label className="field"><span>Organization name</span><input className="input" required maxLength={160} value={adminForm.organizationName} onChange={(event) => setAdminForm((form) => ({ ...form, organizationName: event.target.value }))} /></label>}
+            <label className="field"><span>{user?.role === 'ORG_ADMIN' ? 'Contact person name' : 'Name'}</span><input className="input" required maxLength={120} value={adminForm.name} onChange={(event) => setAdminForm((form) => ({ ...form, name: event.target.value }))} /></label>
+            <label className="field"><span>Contact number</span><input className="input" type="tel" required maxLength={30} value={adminForm.phone} onChange={(event) => setAdminForm((form) => ({ ...form, phone: event.target.value }))} /></label>
+            <label className="field"><span>Email</span><input className="input" type="email" required maxLength={254} value={adminForm.email} onChange={(event) => setAdminForm((form) => ({ ...form, email: event.target.value }))} /></label>
+            <label className="field form-grid-span"><span>Address</span><textarea className="input textarea" required maxLength={500} value={adminForm.address} onChange={(event) => setAdminForm((form) => ({ ...form, address: event.target.value }))} /></label>
+          </div>
+          {saveAdminProfile.error && <p className="notice notice-error" role="alert">{saveAdminProfile.error instanceof ApiError ? saveAdminProfile.error.message : 'Your profile could not be saved.'}</p>}
+          <Button disabled={saveAdminProfile.isPending || !adminForm.name.trim() || !adminForm.email.trim() || !adminForm.phone.trim() || !adminForm.address.trim() || (user?.role === 'ORG_ADMIN' && !adminForm.organizationName.trim())} onClick={() => saveAdminProfile.mutate()}>{saveAdminProfile.isPending ? 'Saving…' : 'Save profile'}</Button>
         </>}
       </section>}
       <section className="card preference-card">

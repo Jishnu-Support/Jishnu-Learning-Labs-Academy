@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">Java Development</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <circle cx="588" cy="90" r="132" fill="#8DC63F" opacity=".78"/>
+  <path d="M0 325c172-90 257 30 400-30s205-52 320 12v98H0Z" fill="#9B1D80" opacity=".82"/>
+  <path d="M337 77c-61 56 74 53 5 103m51-112c-56 44 61 48 4 88" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="9"/>
+  <path d="M264 192h196l-18 129c-3 21-20 37-41 37h-78c-21 0-38-16-41-37Z" fill="#fff"/>
+  <path d="M259 219h206" stroke="#9B1D80" stroke-linecap="round" stroke-width="14"/>
+  <path d="m313 263-25 23 25 23m98-46 25 23-25 23m-37-61-20 76" fill="none" stroke="#14246B" stroke-linecap="round" stroke-linejoin="round" stroke-width="9"/>
+</svg>

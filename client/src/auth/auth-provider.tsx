@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
-import { api } from '../lib/api';
+import { useEffect, type ReactNode } from 'react';
+import { api, SESSION_EXPIRED_EVENT } from '../lib/api';
 import { AuthContext, type CurrentUser } from './auth-context';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -10,6 +10,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryFn: () => api<{ user: CurrentUser }>('/auth/me').then((data) => data.user),
     retry: false,
   });
+  useEffect(() => {
+    const handleExpiredSession = () => {
+      queryClient.removeQueries({ predicate: (cachedQuery) => cachedQuery.queryKey[0] !== 'me' });
+      queryClient.setQueryData(['me'], null);
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleExpiredSession);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleExpiredSession);
+  }, [queryClient]);
   const logout = async () => {
     try {
       await api('/auth/logout', { method: 'POST' });

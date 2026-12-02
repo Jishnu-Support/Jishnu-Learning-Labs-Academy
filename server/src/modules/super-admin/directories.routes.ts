@@ -6,7 +6,7 @@ import { selectActiveOrganizationForSuperAdmin } from '../../middleware/super-ad
 import { validateParams } from '../../middleware/validate.js';
 import { HttpError } from '../../utils/http-error.js';
 import * as studentsController from '../students/students.controller.js';
-import { studentParamSchema } from '../students/students.schemas.js';
+import { studentParamSchema, studentRegistrationDocumentParamSchema } from '../students/students.schemas.js';
 import * as tutorsController from '../tutors/tutor.controller.js';
 import { tutorParamSchema } from '../tutors/tutor.schemas.js';
 
@@ -42,6 +42,11 @@ superAdminDirectoriesRouter.use(
 superAdminDirectoriesRouter.get('/students', studentsController.list);
 superAdminDirectoriesRouter.get('/students/:studentId', validateParams(studentParamSchema), studentsController.get);
 superAdminDirectoriesRouter.get('/students/:studentId/photo', validateParams(studentParamSchema), studentsController.studentPhoto);
+superAdminDirectoriesRouter.get(
+  '/students/:studentId/registration-documents/:documentId',
+  validateParams(studentRegistrationDocumentParamSchema),
+  studentsController.registrationDocument,
+);
 superAdminDirectoriesRouter.get('/tutors', tutorsController.list);
 superAdminDirectoriesRouter.get('/tutors/:userId', validateParams(tutorParamSchema), tutorsController.get);
 superAdminDirectoriesRouter.get('/tutors/:userId/photo', validateParams(tutorParamSchema), tutorsController.photo);

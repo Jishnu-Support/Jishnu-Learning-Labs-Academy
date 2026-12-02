@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import bcrypt from 'bcrypt';
-import { AccountStatus, AssessmentStatus, EnrollmentStatus, LibraryKind, OrganizationStatus, PaymentProviderKind, PaymentStatus, Prisma, PrismaClient, QuestionDifficulty, QuestionType, Role, StudentStatus, SubscriptionPeriod, SubscriptionStatus, type User } from '@prisma/client';
+import { AccountStatus, AssessmentKind, AssessmentStatus, AssessmentUnlockMode, EnrollmentStatus, FinalReviewUnlockMode, LearnerCategory, LibraryKind, OrganizationStatus, PaymentProviderKind, PaymentStatus, PracticeSessionStatus, Prisma, PrismaClient, QuestionDifficulty, QuestionType, Role, StudentStatus, SubscriptionPeriod, SubscriptionStatus, type User } from '@prisma/client';
 import { localDiskStorage } from '../src/modules/notes/storage.service.js';
 import { encryptStudentIdentifier } from '../src/modules/students/student-identifiers.crypto.js';
 import { createSamplePdf } from './library-sample.js';
@@ -165,7 +165,7 @@ async function seedStudent(
   organizationId: string,
   passwordHash: string,
   input: {
-    studentId: string; email: string; name: string; status: AccountStatus;
+    studentId: string; email: string; name: string; status: AccountStatus; learnerCategory?: LearnerCategory;
     demoProfile?: { aadhaar: string; apaarId: string; educationYear: string; course: string };
   },
 ) {
@@ -183,7 +183,7 @@ async function seedStudent(
     fatherName: 'Demo Father',
     motherName: 'Demo Mother',
     currentEducation: 'Demo learner profile',
-    educationLevel: 'UG',
+    educationLevel: input.learnerCategory === LearnerCategory.SCHOOL ? 'SCHOOL' : 'UG',
     educationYear: input.demoProfile.educationYear,
     currentCourse: input.demoProfile.course,
     institutionName: 'Demo Learning Institute',
@@ -206,6 +206,7 @@ async function seedStudent(
         organizationId,
         userId: user.id,
         studentId: input.studentId,
+        learnerCategory: input.learnerCategory ?? LearnerCategory.PROFESSIONAL,
         ...demoProfileData,
         status: studentStatus(user.status),
         rejectionReason: user.status === AccountStatus.REJECTED ? 'Please contact your Tutor.' : null,
@@ -231,6 +232,12 @@ async function seedStudent(
         isDemoIdentityData: false,
       },
       data: demoProfileData,
+    });
+  }
+  if (profile && !profile.learnerCategory) {
+    await prisma.studentProfile.updateMany({
+      where: { id: profile.id, learnerCategory: null },
+      data: { learnerCategory: input.learnerCategory ?? LearnerCategory.PROFESSIONAL },
     });
   }
   return user;
@@ -294,7 +301,7 @@ async function seedTenant(
     adminEmail: string;
     tutors: Array<{ email: string; tutorId: string; name: string; status: AccountStatus; legacyEmail?: string }>;
     students: Array<{
-      studentId: string; email: string; name: string; status: AccountStatus;
+      studentId: string; email: string; name: string; status: AccountStatus; learnerCategory?: LearnerCategory;
       demoProfile?: { aadhaar: string; apaarId: string; educationYear: string; course: string };
     }>;
   },
@@ -439,6 +446,114 @@ const courseFixtures = [
       ['Responsive Design', 5], ['Animations and Best Practices', 4],
     ],
   },
+  {
+    code: 'REG-FSD', title: 'Full Stack Web Development', category: 'Web Development', plannedHours: 120,
+    registrationMonthlyFee: 1200,
+    description: 'Build responsive web applications with modern frontend, backend, and database technologies.',
+    topics: [
+      ['Web Fundamentals and Git', 16], ['Frontend Development', 28], ['Backend APIs', 28],
+      ['Databases and Data Modeling', 20], ['Application Security and Testing', 16], ['Capstone Project', 12],
+    ],
+  },
+  {
+    code: 'REG-PY', title: 'Python Programming', category: 'Programming', plannedHours: 60,
+    registrationMonthlyFee: 900,
+    description: 'Learn Python programming fundamentals, data structures, automation, and application development.',
+    topics: [
+      ['Python Syntax and Data Types', 12], ['Control Flow and Functions', 12], ['Collections and Modules', 12],
+      ['Files and Exceptions', 10], ['Object-Oriented Programming', 8], ['Practice Project', 6],
+    ],
+  },
+  {
+    code: 'REG-JAVA', title: 'Java Development', category: 'Programming', plannedHours: 70,
+    registrationMonthlyFee: 1000,
+    description: 'Develop Java applications using object-oriented programming, collections, APIs, and testing.',
+    topics: [
+      ['Java Language Fundamentals', 14], ['Object-Oriented Design', 14], ['Collections and Exceptions', 14],
+      ['Persistence and APIs', 12], ['Testing and Debugging', 8], ['Practice Project', 8],
+    ],
+  },
+  {
+    code: 'REG-UIUX', title: 'UI/UX Design', category: 'Design', plannedHours: 50,
+    registrationMonthlyFee: 850,
+    description: 'Create user-centered interfaces through research, information architecture, prototyping, and testing.',
+    topics: [
+      ['Design Principles and Accessibility', 10], ['User Research', 10], ['Information Architecture', 8],
+      ['Wireframes and Prototypes', 10], ['Visual Design Systems', 6], ['Usability Testing', 6],
+    ],
+  },
+  {
+    code: 'REG-DATA', title: 'Data Analytics', category: 'Data Science', plannedHours: 65,
+    registrationMonthlyFee: 1100,
+    description: 'Analyze and communicate data insights using spreadsheets, SQL, statistics, and visualization.',
+    topics: [
+      ['Data Literacy and Spreadsheets', 12], ['Data Cleaning', 10], ['SQL Fundamentals', 12],
+      ['Statistics for Analysis', 10], ['Data Visualization', 10], ['Analytics Project', 11],
+    ],
+  },
+  {
+    code: 'REG-QA', title: 'Software Testing', category: 'Software Testing', plannedHours: 45,
+    registrationMonthlyFee: 750,
+    description: 'Practice software quality assurance, test design, defect reporting, and automation fundamentals.',
+    topics: [
+      ['Testing Fundamentals', 8], ['Test Cases and Coverage', 10], ['Defect Lifecycle', 7],
+      ['API and Integration Testing', 8], ['Automation Fundamentals', 7], ['Test Project', 5],
+    ],
+  },
+  {
+    code: 'REG-MKT', title: 'Digital Marketing', category: 'Marketing', plannedHours: 45,
+    registrationMonthlyFee: 800,
+    description: 'Explore digital marketing strategy, search, content, social media, and campaign measurement.',
+    topics: [
+      ['Digital Marketing Foundations', 7], ['Search Engine Optimization', 8], ['Content and Social Media', 10],
+      ['Email and Campaign Planning', 7], ['Analytics and Measurement', 8], ['Campaign Project', 5],
+    ],
+  },
+] as const;
+
+const courseFixtureCategories = {
+  SAP101: LearnerCategory.PROFESSIONAL,
+  ENG101: LearnerCategory.COLLEGE,
+  TAM101: LearnerCategory.COLLEGE,
+  MAT101: LearnerCategory.COLLEGE,
+  SOC101: LearnerCategory.COLLEGE,
+  SCI101: LearnerCategory.COLLEGE,
+  PY101: LearnerCategory.COLLEGE,
+  CPP101: LearnerCategory.COLLEGE,
+  JAV101: LearnerCategory.COLLEGE,
+  JS101: LearnerCategory.COLLEGE,
+  HTML101: LearnerCategory.COLLEGE,
+  CSS101: LearnerCategory.COLLEGE,
+  'REG-FSD': LearnerCategory.PROFESSIONAL,
+  'REG-PY': LearnerCategory.PROFESSIONAL,
+  'REG-JAVA': LearnerCategory.PROFESSIONAL,
+  'REG-UIUX': LearnerCategory.PROFESSIONAL,
+  'REG-DATA': LearnerCategory.PROFESSIONAL,
+  'REG-QA': LearnerCategory.PROFESSIONAL,
+  'REG-MKT': LearnerCategory.PROFESSIONAL,
+} satisfies Record<(typeof courseFixtures)[number]['code'], LearnerCategory>;
+
+function eligibleCategoriesFor(learnerCategory: LearnerCategory): LearnerCategory[] {
+  return learnerCategory === LearnerCategory.SCHOOL
+    ? [LearnerCategory.SCHOOL]
+    : [LearnerCategory.COLLEGE, LearnerCategory.PROFESSIONAL];
+}
+
+const schoolSubjectFixtures = [
+  { code: 'SCH-TAM', title: 'Tamil', category: 'Languages', plannedHours: 30, description: 'School-level Tamil language, grammar, reading, and writing.' },
+  { code: 'SCH-ENG', title: 'English', category: 'Languages', plannedHours: 30, description: 'School-level English grammar, reading, writing, and communication.' },
+  { code: 'SCH-MATH', title: 'Maths', category: 'Mathematics', plannedHours: 40, description: 'School-level arithmetic, algebra, geometry, and data handling.' },
+  { code: 'SCH-SOC', title: 'Social', category: 'Social Science', plannedHours: 30, description: 'School-level history, geography, civics, and social studies.' },
+  { code: 'SCH-SCI', title: 'Science', category: 'Science', plannedHours: 40, description: 'School-level scientific principles and practical learning.' },
+  { code: 'SCH-BIO', title: 'Biology', category: 'Science', plannedHours: 40, description: 'School-level life science, organisms, and ecology.' },
+  { code: 'SCH-PHY', title: 'Physics', category: 'Science', plannedHours: 40, description: 'School-level motion, energy, matter, and electricity.' },
+  { code: 'SCH-CHEM', title: 'Chemistry', category: 'Science', plannedHours: 40, description: 'School-level matter, reactions, and laboratory concepts.' },
+  { code: 'SCH-COM', title: 'Commerce', category: 'Commerce', plannedHours: 35, description: 'School-level commerce, trade, and business fundamentals.' },
+  { code: 'SCH-ACC', title: 'Accountancy', category: 'Commerce', plannedHours: 40, description: 'School-level bookkeeping and financial statement fundamentals.' },
+  { code: 'SCH-ECO', title: 'Economics', category: 'Commerce', plannedHours: 35, description: 'School-level economic concepts, markets, and resource allocation.' },
+  { code: 'SCH-CA', title: 'Computer Application', category: 'Computer Science', plannedHours: 35, description: 'School-level computer applications and digital skills.' },
+  { code: 'SCH-CS', title: 'Computer Science', category: 'Computer Science', plannedHours: 40, description: 'School-level computing, programming, and problem solving.' },
+  { code: 'SCH-HIST', title: 'History', category: 'Social Science', plannedHours: 30, description: 'School-level historical events, periods, and source analysis.' },
 ] as const;
 
 type SeedQuestion = {
@@ -569,24 +684,37 @@ export async function seedCourses(
     if (!course) {
       course = await database.course.create({
         data: {
-        organizationId: organization.id,
-        code: fixture.code,
-        title: fixture.title,
-        description: fixture.description,
-        category: fixture.category,
-        plannedHours: fixture.plannedHours,
-        startDate,
-        endDate,
-        status: 'PUBLISHED',
-        minimumAttendancePercent: 75,
-        requiresAssessmentPass: true,
-        createdById: admin.id,
+          organizationId: organization.id,
+          code: fixture.code,
+          title: fixture.title,
+          description: fixture.description,
+          category: fixture.category,
+          learnerCategory: courseFixtureCategories[fixture.code],
+          eligibleLearnerCategories: eligibleCategoriesFor(courseFixtureCategories[fixture.code]),
+          plannedHours: fixture.plannedHours,
+          startDate,
+          endDate,
+          status: 'PUBLISHED',
+          minimumAttendancePercent: 75,
+          requiresAssessmentPass: true,
+          createdById: admin.id,
+          ...('registrationMonthlyFee' in fixture ? { registrationMonthlyFee: fixture.registrationMonthlyFee } : {}),
         },
       });
-    } else if (course.status !== 'PUBLISHED') {
+    } else if (
+      course.status !== 'PUBLISHED'
+      || course.learnerCategory !== courseFixtureCategories[fixture.code]
+      || course.eligibleLearnerCategories.join(',') !== eligibleCategoriesFor(courseFixtureCategories[fixture.code]).join(',')
+      || ('registrationMonthlyFee' in fixture && course.registrationMonthlyFee?.toNumber() !== fixture.registrationMonthlyFee)
+    ) {
       course = await database.course.update({
         where: { id: course.id },
-        data: { status: 'PUBLISHED' },
+        data: {
+          ...(course.status !== 'PUBLISHED' ? { status: 'PUBLISHED' } : {}),
+          learnerCategory: courseFixtureCategories[fixture.code],
+          eligibleLearnerCategories: eligibleCategoriesFor(courseFixtureCategories[fixture.code]),
+          ...('registrationMonthlyFee' in fixture ? { registrationMonthlyFee: fixture.registrationMonthlyFee } : {}),
+        },
       });
     }
 
@@ -644,8 +772,13 @@ export async function seedCourses(
       await ensureSeedAudit(database, organization.id, 'NOTE_CREATED', 'Note', note.id, { published: true, courseCode: fixture.code });
     }
 
-    const examples = practiceExamples[fixture.code];
-    if (!examples) throw new Error(`No practice question fixtures configured for ${fixture.code}`);
+    const examples = practiceExamples[fixture.code] ?? [
+      seedQuestion(QuestionType.MCQ_SINGLE, `Which set of actions supports learning ${fixture.title}?`, ['Practice, review, and apply concepts', 'Skip practice and feedback', 'Avoid planning', 'Ignore results'], 'Practice, review, and apply concepts', 'Regular practice, reflection, and application help learners build skills.'),
+      seedQuestion(QuestionType.MCQ_MULTIPLE, `Which habits are useful while studying ${fixture.title}?`, ['Plan learning goals', 'Practice consistently', 'Review feedback', 'Skip challenging topics'], ['Plan learning goals', 'Practice consistently', 'Review feedback'], 'Planning, practice, and feedback support steady learning.'),
+      seedQuestion(QuestionType.TRUE_FALSE, `Practice and feedback help build skills in ${fixture.title}.`, ['True', 'False'], 'True', 'Practice and feedback help learners identify progress and areas to improve.'),
+      seedQuestion(QuestionType.MATCH, 'Match each learning activity with its purpose.', [{ left: 'Plan', right: 'Organize learning goals' }, { left: 'Practice', right: 'Apply concepts' }, { left: 'Review', right: 'Identify progress and gaps' }], { Plan: 'Organize learning goals', Practice: 'Apply concepts', Review: 'Identify progress and gaps' }, 'Planning, practice, and review support a productive learning cycle.'),
+      seedQuestion(QuestionType.FILL_IN_BLANK, 'Regular practice helps learners strengthen their _____.', null, 'skills', 'Practice helps learners improve and retain skills.'),
+    ];
     const assessmentId = `seed-assessment-${organization.id}-${fixture.code}`;
     const assessmentTitle = `${fixture.title} Course Assessment`;
     const existingAssessment = await database.assessment.findFirst({
@@ -675,36 +808,148 @@ export async function seedCourses(
       });
     }
 
-    const lastAssessmentQuestion = await database.assessmentQuestion.findFirst({
-      where: { organizationId: organization.id, assessmentId: assessment.id },
-      orderBy: { order: 'desc' },
-      select: { order: true },
-    });
-    let nextAssessmentOrder = (lastAssessmentQuestion?.order ?? 0) + 1;
+    let seededAssessments = [assessment];
+    if (fixture.code === 'HTML101') {
+      assessment = await database.assessment.update({
+        where: { id: assessment.id },
+        data: {
+          title: 'HTML Mock Test 1',
+          instructions: 'Complete HTML Mock Test 1. Answer all 5 questions and pass to unlock the next mock test.',
+          kind: AssessmentKind.MOCK_TEST,
+          sequenceOrder: 0,
+          sequentialUnlock: true,
+          unlockMode: AssessmentUnlockMode.PASS,
+          passingPercentage: 60,
+          passMark: 3,
+          maxAttempts: 3,
+          status: AssessmentStatus.PUBLISHED,
+        },
+      });
+
+      const mockTwo = await database.assessment.findFirst({
+        where: { organizationId: organization.id, courseId: course.id, title: 'HTML Mock Test 2' },
+      });
+      const mockTwoAssessment = mockTwo ?? await database.assessment.create({
+        data: {
+          organizationId: organization.id,
+          courseId: course.id,
+          createdById: tutor.id,
+          title: 'HTML Mock Test 2',
+          instructions: 'Complete HTML Mock Test 2 after passing Mock Test 1.',
+          totalMarks: 5,
+          passMark: 3,
+          passingPercentage: 60,
+          durationMinutes: 30,
+          maxAttempts: 3,
+          kind: AssessmentKind.MOCK_TEST,
+          sequenceOrder: 1,
+          sequentialUnlock: true,
+          unlockMode: AssessmentUnlockMode.PASS,
+          status: AssessmentStatus.PUBLISHED,
+        },
+      });
+
+      const mockThree = await database.assessment.findFirst({
+        where: { organizationId: organization.id, courseId: course.id, title: 'HTML Mock Test 3' },
+      });
+      const mockThreeAssessment = mockThree ?? await database.assessment.create({
+        data: {
+          organizationId: organization.id,
+          courseId: course.id,
+          createdById: tutor.id,
+          title: 'HTML Mock Test 3',
+          instructions: 'Complete HTML Mock Test 3 after passing Mock Test 2.',
+          totalMarks: 5,
+          passMark: 3,
+          passingPercentage: 60,
+          durationMinutes: 30,
+          maxAttempts: 3,
+          kind: AssessmentKind.MOCK_TEST,
+          sequenceOrder: 2,
+          sequentialUnlock: true,
+          unlockMode: AssessmentUnlockMode.PASS,
+          status: AssessmentStatus.PUBLISHED,
+        },
+      });
+
+      const finalReview = await database.assessment.findFirst({
+        where: { organizationId: organization.id, courseId: course.id, title: 'HTML Final Review Assessment' },
+      });
+      const finalReviewAssessment = finalReview ?? await database.assessment.create({
+        data: {
+          organizationId: organization.id,
+          courseId: course.id,
+          createdById: tutor.id,
+          title: 'HTML Final Review Assessment',
+          instructions: 'Pass this final review after completing and passing all HTML mock tests to qualify for the course certificate.',
+          totalMarks: 5,
+          passMark: 3,
+          passingPercentage: 60,
+          durationMinutes: 30,
+          maxAttempts: 3,
+          kind: AssessmentKind.FINAL_REVIEW,
+          sequenceOrder: 0,
+          sequentialUnlock: false,
+          unlockMode: AssessmentUnlockMode.PASS,
+          finalUnlockMode: FinalReviewUnlockMode.ALL_MOCKS_PASSED,
+          status: AssessmentStatus.PUBLISHED,
+        },
+      });
+      seededAssessments = [assessment, mockTwoAssessment, mockThreeAssessment, finalReviewAssessment];
+    }
+
+    for (const [assessmentIndex, seededAssessment] of seededAssessments.entries()) {
+      const lastAssessmentQuestion = await database.assessmentQuestion.findFirst({
+        where: { organizationId: organization.id, assessmentId: seededAssessment.id },
+        orderBy: { order: 'desc' },
+        select: { order: true },
+      });
+      let nextAssessmentOrder = (lastAssessmentQuestion?.order ?? 0) + 1;
+      for (const [questionIndex, example] of examples.entries()) {
+        const topic = topics[questionIndex % topics.length]!;
+        const prompt = fixture.code === 'HTML101'
+          ? `${assessmentIndex === 0 ? 'Mock Test 1' : assessmentIndex === 1 ? 'Mock Test 2' : assessmentIndex === 2 ? 'Mock Test 3' : 'Final Review'}: ${example.prompt}`
+          : example.prompt;
+        const existingAssessmentQuestion = await database.assessmentQuestion.findFirst({
+          where: { organizationId: organization.id, assessmentId: seededAssessment.id, prompt },
+        });
+        const questionOptions = example.options === null ? Prisma.JsonNull : example.options;
+        if (!existingAssessmentQuestion) {
+          await database.assessmentQuestion.create({
+            data: {
+              organizationId: organization.id,
+              assessmentId: seededAssessment.id,
+              type: example.type,
+              prompt,
+              options: questionOptions,
+              correctAnswer: example.answer,
+              marks: 1,
+              explanation: example.explanation,
+              topic: topic.title,
+              topicId: topic.id,
+              order: nextAssessmentOrder,
+            },
+          });
+          nextAssessmentOrder += 1;
+        }
+      }
+
+      if (fixture.code === 'HTML101') {
+        const snapshotRows = await database.assessmentQuestion.findMany({
+          where: { organizationId: organization.id, assessmentId: seededAssessment.id },
+          orderBy: { order: 'asc' },
+          select: { id: true, type: true, prompt: true, options: true, correctAnswer: true, explanation: true, marks: true, topic: true, difficulty: true },
+        });
+        await database.assessment.update({
+          where: { id: seededAssessment.id },
+          data: { publishedSnapshot: snapshotRows as Prisma.InputJsonValue[] },
+        });
+      }
+    }
+
     for (const [questionIndex, example] of examples.entries()) {
       const topic = topics[questionIndex % topics.length]!;
-      const existingAssessmentQuestion = await database.assessmentQuestion.findFirst({
-        where: { organizationId: organization.id, assessmentId: assessment.id, prompt: example.prompt },
-      });
       const questionOptions = example.options === null ? Prisma.JsonNull : example.options;
-      if (!existingAssessmentQuestion) {
-        await database.assessmentQuestion.create({
-          data: {
-            organizationId: organization.id,
-            assessmentId: assessment.id,
-            type: example.type,
-            prompt: example.prompt,
-            options: questionOptions,
-            correctAnswer: example.answer,
-            marks: 1,
-            explanation: example.explanation,
-            topic: topic.title,
-            topicId: topic.id,
-            order: nextAssessmentOrder,
-          },
-        });
-        nextAssessmentOrder += 1;
-      }
       const existingPractice = await database.practiceQuestion.findFirst({
         where: { organizationId: organization.id, courseId: course.id, prompt: example.prompt },
       });
@@ -740,6 +985,50 @@ export async function seedCourses(
     seededCourseCodes.push(fixture.code);
   }
 
+  for (const [index, fixture] of schoolSubjectFixtures.entries()) {
+    const tutor = activeTutors[index % activeTutors.length]!;
+    const course = await database.course.upsert({
+      where: { organizationId_code: { organizationId: organization.id, code: fixture.code } },
+      create: {
+        organizationId: organization.id,
+        code: fixture.code,
+        title: fixture.title,
+        description: fixture.description,
+        category: fixture.category,
+        learnerCategory: LearnerCategory.SCHOOL,
+        eligibleLearnerCategories: [LearnerCategory.SCHOOL],
+        plannedHours: fixture.plannedHours,
+        registrationMonthlyFee: 500,
+        startDate,
+        endDate,
+        status: 'PUBLISHED',
+        minimumAttendancePercent: 75,
+        requiresAssessmentPass: true,
+        createdById: admin.id,
+      },
+      update: {
+        title: fixture.title,
+        description: fixture.description,
+        category: fixture.category,
+        learnerCategory: LearnerCategory.SCHOOL,
+        eligibleLearnerCategories: [LearnerCategory.SCHOOL],
+        plannedHours: fixture.plannedHours,
+        registrationMonthlyFee: 500,
+        status: 'PUBLISHED',
+      },
+    });
+    await database.courseInstructor.createMany({
+      data: [{ organizationId: organization.id, courseId: course.id, instructorId: tutor.id }],
+      skipDuplicates: true,
+    });
+    seededCourseCodes.push(fixture.code);
+  }
+
+  const studentProfiles = await database.studentProfile.findMany({
+    where: { organizationId: organization.id, userId: { in: activeStudents.map(({ id }) => id) } },
+    select: { userId: true, learnerCategory: true },
+  });
+  const learnerCategoryByStudentId = new Map(studentProfiles.map(({ userId, learnerCategory }) => [userId, learnerCategory]));
   const enrollments = activeStudents.map((student, studentIndex) => ({
     student,
     courseIndexes: organization.code === 'northstar-academy'
@@ -748,6 +1037,11 @@ export async function seedCourses(
         : studentIndex === 1 ? [0, 4, 6, 8]
         : studentIndex === 2 ? [7]
           : [studentIndex % 6, (studentIndex + 1) % 6],
+  })).map(({ student, courseIndexes }) => ({
+    student,
+    courseIndexes: courseIndexes.filter((courseIndex) => eligibleCategoriesFor(
+      courseFixtureCategories[courseFixtures[courseIndex]!.code],
+    ).includes(learnerCategoryByStudentId.get(student.id) ?? LearnerCategory.PROFESSIONAL)),
   }));
   for (const { student, courseIndexes } of enrollments) {
     for (const courseIndex of courseIndexes) {
@@ -873,7 +1167,18 @@ async function seedCompletedCourseSamples(
   ] as const;
   const startDate = new Date('2026-06-01T00:00:00.000Z');
   const endDate = new Date('2026-11-30T00:00:00.000Z');
-  const demoStudents = students.filter((student) => student.status === AccountStatus.APPROVED);
+  const demoProfiles = await database.studentProfile.findMany({
+    where: {
+      organizationId: organization.id,
+      userId: { in: students.filter((student) => student.status === AccountStatus.APPROVED).map(({ id }) => id) },
+    },
+    select: { userId: true, learnerCategory: true },
+  });
+  const demoCategoryByStudentId = new Map(demoProfiles.map(({ userId, learnerCategory }) => [userId, learnerCategory]));
+  const demoStudents = students.filter((student) => student.status === AccountStatus.APPROVED
+    && eligibleCategoriesFor(LearnerCategory.PROFESSIONAL).includes(
+      demoCategoryByStudentId.get(student.id) ?? LearnerCategory.PROFESSIONAL,
+    ));
 
   for (const fixture of fixtures) {
     const course = await database.course.upsert({
@@ -885,6 +1190,8 @@ async function seedCompletedCourseSamples(
         description: fixture.description,
         thumbnailUrl: fixture.thumbnailUrl,
         category: fixture.category,
+        learnerCategory: LearnerCategory.PROFESSIONAL,
+        eligibleLearnerCategories: [LearnerCategory.COLLEGE, LearnerCategory.PROFESSIONAL],
         plannedHours: fixture.plannedHours,
         startDate,
         endDate,
@@ -896,6 +1203,8 @@ async function seedCompletedCourseSamples(
         description: fixture.description,
         thumbnailUrl: fixture.thumbnailUrl,
         category: fixture.category,
+        learnerCategory: LearnerCategory.PROFESSIONAL,
+        eligibleLearnerCategories: [LearnerCategory.COLLEGE, LearnerCategory.PROFESSIONAL],
         plannedHours: fixture.plannedHours,
         status: 'PUBLISHED',
       },
@@ -955,19 +1264,96 @@ async function seedCompletedCourseSamples(
   console.log(`${organization.code ?? organization.id}: seeded non-issuable completed-course samples`);
 }
 
+async function seedDashboardWidgetSamples(database: PrismaClient, organization: { id: string }, students: User[]) {
+  const student = students.find((user) => user.status === AccountStatus.APPROVED);
+  if (!student) return;
+
+  const completedEnrollment = await database.enrollment.findFirst({
+    where: { organizationId: organization.id, studentId: student.id, status: EnrollmentStatus.COMPLETED },
+    orderBy: { completedAt: 'desc' },
+    select: { courseId: true },
+  });
+  if (!completedEnrollment) return;
+
+  const sampleQuestionId = `dashboard-sample:${student.id}`;
+  const existingPractice = await database.practiceSession.findFirst({
+    where: { organizationId: organization.id, studentId: student.id, courseId: completedEnrollment.courseId, questionIds: { equals: [sampleQuestionId] } },
+    select: { id: true },
+  });
+  if (!existingPractice) {
+    await database.practiceSession.create({
+      data: {
+        organizationId: organization.id,
+        studentId: student.id,
+        courseId: completedEnrollment.courseId,
+        questionIds: [sampleQuestionId],
+        totalQuestions: 1,
+        answeredCount: 1,
+        score: 1,
+        status: PracticeSessionStatus.COMPLETED,
+        completedAt: new Date(),
+      },
+    });
+  }
+
+  const sampleGame = await database.learningGame.findFirst({
+    where: { isActive: true, OR: [{ organizationId: null }, { organizationId: organization.id }] },
+    orderBy: { sortOrder: 'asc' },
+    select: { id: true },
+  });
+  if (sampleGame) {
+    await database.learningGameProgress.upsert({
+      where: { organizationId_studentId_gameId: { organizationId: organization.id, studentId: student.id, gameId: sampleGame.id } },
+      create: {
+        organizationId: organization.id,
+        studentId: student.id,
+        gameId: sampleGame.id,
+        openedAt: new Date(),
+        completedAt: new Date(),
+      },
+      update: { openedAt: new Date(), completedAt: new Date() },
+    });
+  }
+
+  const dateValue = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const today = new Date(`${dateValue}T00:00:00.000Z`);
+  for (const daysAgo of [0, 1]) {
+    const activityDate = new Date(today);
+    activityDate.setUTCDate(activityDate.getUTCDate() - daysAgo);
+    await database.userActivityDay.upsert({
+      where: { userId_activityDate: { userId: student.id, activityDate } },
+      create: {
+        userId: student.id,
+        role: Role.STUDENT,
+        organizationId: organization.id,
+        activityDate,
+        loginCount: 1,
+        activityCount: 1,
+      },
+      update: { loginCount: 1, activityCount: 1 },
+    });
+  }
+}
+
 async function seedDemoPayments(database: PrismaClient, organization: { id: string; code: string }, students: User[]) {
   const profiles = await database.studentProfile.findMany({
     where: {
       organizationId: organization.id,
       userId: { in: students.filter((student) => student.status === AccountStatus.APPROVED).map((student) => student.id) },
     },
-    select: { userId: true, studentId: true },
+    select: { userId: true, studentId: true, learnerCategory: true },
   });
   const studentsById = new Map(profiles.map((profile) => [profile.studentId, profile.userId]));
+  const learnerCategoryByStudentId = new Map(profiles.map((profile) => [profile.userId, profile.learnerCategory]));
   const courses = await database.course.findMany({
     where: { organizationId: organization.id },
     orderBy: { code: 'asc' },
-    select: { id: true, code: true, title: true },
+    select: { id: true, code: true, title: true, eligibleLearnerCategories: true },
   });
   if (!courses.length) throw new Error(`No courses available to seed payments for ${organization.code}`);
   const approvedTutors = await database.user.findMany({
@@ -1033,6 +1419,8 @@ async function seedDemoPayments(database: PrismaClient, organization: { id: stri
   if (!activeStudents.length) throw new Error(`No approved Students are available to seed payments for ${organization.code}`);
   for (const studentId of activeStudents) {
     for (const course of courses) {
+      const learnerCategory = learnerCategoryByStudentId.get(studentId) ?? LearnerCategory.PROFESSIONAL;
+      if (!course.eligibleLearnerCategories.includes(learnerCategory)) continue;
       await database.enrollment.upsert({
         where: { organizationId_courseId_studentId: { organizationId: organization.id, courseId: course.id, studentId } },
         update: { status: EnrollmentStatus.ACTIVE },
@@ -1058,6 +1446,8 @@ async function seedDemoPayments(database: PrismaClient, organization: { id: stri
     const studentId = studentsById.get(scenario.studentCode);
     const course = courses[scenario.courseIndex];
     if (!studentId || !course) continue;
+    const learnerCategory = learnerCategoryByStudentId.get(studentId) ?? LearnerCategory.PROFESSIONAL;
+    if (!course.eligibleLearnerCategories.includes(learnerCategory)) continue;
     const tutorId = courseTutorIds.get(course.id)?.[0];
     const plan = tutorId ? plans.get(`${course.id}:${tutorId}:${scenario.period}`) : undefined;
     if (!plan) continue;
@@ -1245,13 +1635,21 @@ async function seedLearningGames(database: PrismaClient) {
     { title: 'Codepip', description: 'Play coding games for HTML, JavaScript and CSS.', url: 'https://codepip.com/', skillTags: ['HTML', 'JavaScript', 'CSS'], courseCodes: ['HTML101', 'JS101', 'CSS101'], icon: 'Code2', embeddable: true, sortOrder: 30 },
     { title: 'UX Challenge', description: 'Practice user interface and user experience design challenges.', url: 'https://uxchallenge.co/', skillTags: ['UI', 'UX', 'design'], courseCodes: [], icon: 'Palette', embeddable: false, sortOrder: 40 },
   ];
+
   for (const game of games) {
-    const existing = await database.learningGame.findFirst({ where: { organizationId: null, url: game.url }, select: { id: true, embeddable: true } });
+    const existing = await database.learningGame.findFirst({
+      where: { organizationId: null, url: game.url },
+      select: { id: true, embeddable: true },
+    });
     if (existing) {
-      if (existing.embeddable !== game.embeddable) await database.learningGame.update({ where: { id: existing.id }, data: { embeddable: game.embeddable } });
+      if (existing.embeddable !== game.embeddable) {
+        await database.learningGame.update({ where: { id: existing.id }, data: { embeddable: game.embeddable } });
+      }
       continue;
     }
-    await database.learningGame.create({ data: { ...game, organizationId: null, createdById: null } });
+    await database.learningGame.create({
+      data: { ...game, organizationId: null, createdById: null },
+    });
   }
 }
 
@@ -1321,8 +1719,8 @@ async function main() {
     students: [
     { studentId: 'STU-1001', email: 'pending1@jll-demo.local', name: 'Pending Student One', status: AccountStatus.PENDING },
     { studentId: 'STU-1002', email: 'pending2@jll-demo.local', name: 'Pending Student Two', status: AccountStatus.PENDING },
-    { studentId: 'STU-1003', email: 'approved1@jll-demo.local', name: 'Approved Student One', status: AccountStatus.APPROVED, demoProfile: { aadhaar: '200000000009', apaarId: '000000000001', educationYear: 'Year 2', course: 'Computer Science' } },
-    { studentId: 'STU-1004', email: 'approved2@jll-demo.local', name: 'Approved Student Two', status: AccountStatus.APPROVED, demoProfile: { aadhaar: '200000000013', apaarId: '000000000002', educationYear: 'Year 1', course: 'Mathematics' } },
+    { studentId: 'STU-1003', email: 'approved1@jll-demo.local', name: 'Approved Student One', status: AccountStatus.APPROVED, learnerCategory: LearnerCategory.COLLEGE, demoProfile: { aadhaar: '200000000009', apaarId: '000000000001', educationYear: 'Year 2', course: 'Computer Science' } },
+    { studentId: 'STU-1004', email: 'approved2@jll-demo.local', name: 'Approved Student Two', status: AccountStatus.APPROVED, learnerCategory: LearnerCategory.SCHOOL, demoProfile: { aadhaar: '200000000013', apaarId: '000000000002', educationYear: 'Year 1', course: 'Mathematics' } },
     { studentId: 'STU-1005', email: 'rejected@jll-demo.local', name: 'Rejected Student', status: AccountStatus.REJECTED },
     { studentId: 'STU-1006', email: 'pending3@jll-demo.local', name: 'Additional Pending Student', status: AccountStatus.PENDING },
     { studentId: 'STU-1007', email: 'demo-expired@jll-demo.local', name: 'Demo Expired Student', status: AccountStatus.APPROVED },
@@ -1340,7 +1738,7 @@ async function main() {
       { email: 'tutor2@northstar.local', legacyEmail: 'staff2@northstar.local', tutorId: 'STF-2002', name: 'Northstar Tutor Two', status: AccountStatus.APPROVED },
     ],
     students: [
-    { studentId: 'STU-1001', email: 'student1@northstar.local', name: 'Northstar Student One', status: AccountStatus.APPROVED, demoProfile: { aadhaar: '200000000021', apaarId: '000000000003', educationYear: 'Year 1', course: 'Environmental Science' } },
+    { studentId: 'STU-1001', email: 'student1@northstar.local', name: 'Northstar Student One', status: AccountStatus.APPROVED, learnerCategory: LearnerCategory.COLLEGE, demoProfile: { aadhaar: '200000000021', apaarId: '000000000003', educationYear: 'Year 1', course: 'Environmental Science' } },
     { studentId: 'NST-2002', email: 'student2@northstar.local', name: 'Northstar Student Two', status: AccountStatus.PENDING },
     ],
   });
@@ -1354,6 +1752,8 @@ async function main() {
   if (process.env.NODE_ENV !== 'production') {
     await seedCompletedCourseSamples(prisma, primaryOrganization, primarySeed.admin, primarySeed.tutors, primarySeed.students);
     await seedCompletedCourseSamples(prisma, secondOrganization, secondSeed.admin, secondSeed.tutors, secondSeed.students);
+    await seedDashboardWidgetSamples(prisma, primaryOrganization, primarySeed.students);
+    await seedDashboardWidgetSamples(prisma, secondOrganization, secondSeed.students);
   }
 
   console.log('\n=== DEVELOPMENT-ONLY SEED CREDENTIALS ===');

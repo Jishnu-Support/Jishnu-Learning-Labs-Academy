@@ -1,24 +1,30 @@
 import { Router } from 'express';
+import multer from 'multer';
 import { rateLimit } from 'express-rate-limit';
 import { Role } from '@prisma/client';
 import { env } from '../../config/env.js';
 import { authenticate, requireOrganization, requireRoles } from '../../middleware/authenticate.js';
 import { selectActiveOrganizationForSuperAdmin } from '../../middleware/super-admin-organization.js';
-import { validateBody, validateParams } from '../../middleware/validate.js';
+import { validateBody, validateParams, validateQuery } from '../../middleware/validate.js';
 import * as controller from './learning.controller.js';
 import * as reportController from './assessment-reports.controller.js';
 import {
   addAssessmentQuestionSchema, answerSchema, assessmentIdSchema, attemptIdSchema,
-  assessmentQuestionIdSchema, createAssessmentSchema, createPracticeSetSchema, createQuestionSchema,
+  assessmentQuestionIdSchema, createAssessmentSchema, createPracticeSetSchema, createQuestionImportSchema, createQuestionSchema,
   generateAssessmentQuestionsSchema,
-  practiceSessionIdSchema, practiceSetIdSchema, practiceStartSchema, questionIdSchema,
+  practiceSessionIdSchema, practiceSetIdSchema, practiceStartSchema, questionIdSchema, questionImportIdSchema,
   reorderAssessmentQuestionsSchema, updateAssessmentQuestionSchema, updateAssessmentSchema,
-  updatePracticeSetSchema, updateQuestionSchema,
+  updatePracticeSetSchema, updateQuestionImportSchema, updateQuestionSchema,
+  assessmentProgressListSchema, assessmentProgressOverrideSchema,
 } from './learning.schemas.js';
 import { assessmentReportStudentParamsSchema } from './assessment-reports.schemas.js';
 
 const teacherRouter = Router();
 teacherRouter.use(requireRoles(Role.ORG_ADMIN, Role.TUTOR, Role.SUPER_ADMIN));
+const questionImportUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 20 * 1024 * 1024, files: 1 },
+});
 const aiGenerationLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: env.NODE_ENV === 'test' ? 1000 : 10,
@@ -30,6 +36,11 @@ teacherRouter.get('/questions/template.csv', controller.questionTemplate);
 teacherRouter.get('/questions', controller.listQuestions);
 teacherRouter.post('/questions', validateBody(createQuestionSchema), controller.createQuestion);
 teacherRouter.post('/questions/import', controller.importQuestions);
+teacherRouter.get('/questions/imports', controller.listQuestionImports);
+teacherRouter.post('/questions/imports', questionImportUpload.single('file'), validateBody(createQuestionImportSchema), controller.createQuestionImport);
+teacherRouter.patch('/questions/imports/:importId', validateParams(questionImportIdSchema), validateBody(updateQuestionImportSchema), controller.updateQuestionImport);
+teacherRouter.post('/questions/imports/:importId/publish', validateParams(questionImportIdSchema), controller.publishQuestionImport);
+teacherRouter.delete('/questions/imports/:importId', validateParams(questionImportIdSchema), controller.deleteQuestionImport);
 teacherRouter.patch('/questions/:questionId', validateParams(questionIdSchema), validateBody(updateQuestionSchema), controller.updateQuestion);
 teacherRouter.delete('/questions/:questionId', validateParams(questionIdSchema), controller.deleteQuestion);
 teacherRouter.get('/practice-sets', controller.listPracticeSets);
@@ -38,6 +49,8 @@ teacherRouter.get('/practice-sets/:setId', validateParams(practiceSetIdSchema), 
 teacherRouter.patch('/practice-sets/:setId', validateParams(practiceSetIdSchema), validateBody(updatePracticeSetSchema), controller.updatePracticeSet);
 teacherRouter.delete('/practice-sets/:setId', validateParams(practiceSetIdSchema), controller.deletePracticeSet);
 teacherRouter.get('/assessments', controller.listAssessments);
+teacherRouter.get('/assessment-progress', validateQuery(assessmentProgressListSchema), controller.listAssessmentProgress);
+teacherRouter.post('/assessments/:assessmentId/progress/override', validateParams(assessmentIdSchema), validateBody(assessmentProgressOverrideSchema), controller.overrideAssessmentProgress);
 teacherRouter.post('/assessments/generate-questions', aiGenerationLimiter, validateBody(generateAssessmentQuestionsSchema), controller.generateAssessmentQuestions);
 teacherRouter.post('/assessments', validateBody(createAssessmentSchema), controller.createAssessment);
 teacherRouter.patch('/assessments/:assessmentId/questions/reorder', validateParams(assessmentIdSchema), validateBody(reorderAssessmentQuestionsSchema), controller.reorderAssessmentQuestions);

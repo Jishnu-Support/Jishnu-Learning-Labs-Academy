@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">Course cover</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <path d="M0 0h720v110c-155 60-251-29-384 11S115 154 0 105Z" fill="#9B1D80" opacity=".8"/>
+  <circle cx="591" cy="308" r="132" fill="#8DC63F" opacity=".8"/>
+  <path d="M192 116c57-19 111-17 168 5v183c-57-22-111-24-168-5zm336 0c-57-19-111-17-168 5v183c57-22 111-24 168-5z" fill="#fff"/>
+  <path d="M360 121v183m-129-139c31-5 61-2 91 8m-91 35c31-5 61-2 91 8m167-51c-31-5-61-2-91 8m91 35c-31-5-61-2-91 8" fill="none" stroke="#9B1D80" stroke-linecap="round" stroke-width="9"/>
+</svg>

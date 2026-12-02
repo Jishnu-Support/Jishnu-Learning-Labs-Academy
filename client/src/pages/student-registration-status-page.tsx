@@ -11,7 +11,7 @@ type RegistrationStatus = {
   amount: number;
   currency: string;
   paymentStatus: 'PENDING' | 'PAID' | 'REFUNDED';
-  paymentMethod: 'UPI' | 'CREDIT_CARD' | 'DEBIT_CARD' | 'NET_BANKING' | null;
+  paymentMethod: 'UPI' | 'CASH' | 'CREDIT_CARD' | 'DEBIT_CARD' | 'NET_BANKING' | null;
   transactionReference: string | null;
   accountStatus: 'PENDING_PAYMENT' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
   rejectionReason: string | null;
@@ -49,6 +49,7 @@ export function StudentRegistrationStatusPage() {
   });
   const data = query.data;
   const accountStatus = data?.accountStatus;
+  const demoPaymentCompleted = Boolean(data?.transactionReference?.startsWith('DEMO-SIM-'));
   const statusText = data
     ? accountStatus === 'PENDING_PAYMENT'
       ? 'Your submitted payment details are awaiting administrator verification. Your account will be approved automatically when payment is confirmed.'
@@ -75,8 +76,12 @@ export function StudentRegistrationStatusPage() {
           <dl className="registration-status-details">
             <div><dt>Course</dt><dd>{data.course.code} — {data.course.title}</dd></div>
             <div><dt>First-month registration fee</dt><dd>{money(data.amount, data.currency)}</dd></div>
-            <div><dt>Payment status</dt><dd>{data.paymentStatus === 'PENDING' ? 'Pending Verification' : data.paymentStatus}</dd></div>
-            {data.paymentMethod && <div><dt>Payment method</dt><dd>{data.paymentMethod.replaceAll('_', ' ')}</dd></div>}
+            <div><dt>Payment status</dt><dd>{demoPaymentCompleted && data.paymentStatus === 'PENDING'
+              ? 'Paid (Demo) — awaiting administrator verification'
+              : data.paymentStatus === 'PENDING' ? 'Pending Verification' : data.paymentStatus}</dd></div>
+            {data.paymentMethod && <div><dt>Payment method</dt><dd>{data.paymentMethod === 'CASH'
+              ? 'Cash (Demo)'
+              : `${data.paymentMethod.replaceAll('_', ' ')}${demoPaymentCompleted ? ' (Demo)' : ''}`}</dd></div>}
             {data.transactionReference && <div><dt>Transaction / reference</dt><dd>{data.transactionReference}</dd></div>}
             <div><dt>Registration reference</dt><dd>{data.registrationReference}</dd></div>
             <div><dt>Submitted</dt><dd>{new Date(data.createdAt).toLocaleString()}</dd></div>

@@ -259,7 +259,7 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
   const content = (
       <section className="portal-content">
         {!embeddedCourseId && <>
-          <p className="eyebrow">{isStudent ? 'STUDENT LIBRARY' : 'ORGANIZATION WORKSPACE'}</p>
+          <p className="eyebrow">{isStudent ? 'STUDY MATERIALS' : 'ORGANIZATION WORKSPACE'}</p>
           <PageHeader title={canCreate ? 'Publish Study Materials' : 'Study Materials'} backTo={currentDashboard} breadcrumbs={['Dashboard', canCreate ? 'Publish Study Materials' : 'Study Materials']} hasUnsavedChanges={!editing && (Boolean(draft.title || draft.subject || draft.description || draft.courseId) || Boolean(attachment))} />
           <p className="muted">{isStudent ? 'View published study materials from your organization.' : 'Create, publish, and manage organization study materials.'}</p>
         </>}

@@ -20,6 +20,18 @@ type Tutor = {
   expertise: string[];
   hasPhoto: boolean;
   ratingSummary: { averageRating: number | null; reviewCount: number };
+  ratingBreakdown?: Array<{ rating: number; count: number }>;
+  assignedCourses?: Array<{
+    id: string;
+    code: string;
+    title: string;
+    category: string;
+    eligibleLearnerCategories: Array<'SCHOOL' | 'COLLEGE' | 'PROFESSIONAL'>;
+    plannedHours: number;
+    startDate: string;
+    endDate: string;
+    status: string;
+  }>;
   reviews?: Array<{
     id: string;
     rating: number;
@@ -43,6 +55,11 @@ const tutorFormSchema = z.object({
   temporaryPassword: z.string().min(8, 'Use at least 8 characters').max(128),
 });
 const editFormSchema = tutorFormSchema.omit({ temporaryPassword: true });
+const learnerCategoryLabels = {
+  SCHOOL: 'School Student',
+  COLLEGE: 'College Student',
+  PROFESSIONAL: 'Professional',
+} as const;
 
 function today() {
   return new Date().toISOString().slice(0, 10);
@@ -168,7 +185,7 @@ function TutorDirectory({ allowManage }: { allowManage: boolean }) {
           <table className="data-table">
             <thead><tr><th>Tutor ID</th><th>Name</th><th>Email</th><th>Contact</th><th>Rating</th><th>Status</th><th>Joining Date</th><th>Actions</th></tr></thead>
             <tbody>{tutor.data.tutors.map((member) => <tr key={member.user.id}>
-              <td>{member.tutorId}</td><td>{member.user.name}</td><td>{member.user.email}</td><td>{member.user.phone ?? '—'}</td>
+              <td>{member.tutorId}</td><td><button type="button" className="tutor-name-button" onClick={() => openOverlay('detail', member)}>{member.user.name}</button></td><td>{member.user.email}</td><td>{member.user.phone ?? '—'}</td>
               <td>{member.ratingSummary.averageRating === null ? 'No ratings' : `${member.ratingSummary.averageRating.toFixed(1)} / 5 · ${member.ratingSummary.reviewCount} review${member.ratingSummary.reviewCount === 1 ? '' : 's'}`}</td>
               <td><span className={`status-pill status-${member.user.status.toLowerCase()}`}>{member.user.status}</span></td><td>{dateLabel(member.joiningDate)}</td>
               <td className="table-actions">
@@ -201,6 +218,22 @@ function TutorDirectory({ allowManage }: { allowManage: boolean }) {
           <dt>Average rating</dt><dd>{detail.data.tutor.ratingSummary.averageRating === null ? 'No ratings yet' : `${detail.data.tutor.ratingSummary.averageRating.toFixed(1)} / 5`}</dd>
           <dt>Total reviews</dt><dd>{detail.data.tutor.ratingSummary.reviewCount}</dd>
         </dl>}
+        {detail.data && <section className="tutor-detail-section">
+          <h3>Assigned Courses</h3>
+          {detail.data.tutor.assignedCourses?.length
+            ? <ul className="tutor-assigned-courses">{detail.data.tutor.assignedCourses.map((course) => <li key={course.id}>
+              <strong>{course.title}</strong><span>{course.code} · {course.category}</span>
+              <span>{course.eligibleLearnerCategories.map((category) => learnerCategoryLabels[category]).join(', ')}</span>
+              <span>{course.plannedHours} planned hours · {course.status}</span>
+            </li>)}</ul>
+            : <p className="muted">No courses assigned yet</p>}
+        </section>}
+        {detail.data?.tutor.ratingBreakdown && <section className="tutor-detail-section">
+          <h3>Rating Breakdown</h3>
+          <ul className="tutor-rating-breakdown">{detail.data.tutor.ratingBreakdown.map(({ rating, count }) => (
+            <li key={rating}><span>{rating} {rating === 1 ? 'star' : 'stars'}</span><strong>{count}</strong></li>
+          ))}</ul>
+        </section>}
         {detail.data?.tutor.reviews && <section className="tutor-review-list">
           <h3>Student feedback</h3>
           {detail.data.tutor.reviews.length === 0 ? <p className="muted">No student reviews yet.</p> : detail.data.tutor.reviews.map((review) => <article className="tutor-review-item" key={review.id}>

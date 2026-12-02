@@ -10,6 +10,7 @@ import { StudentMediaEmbed, type StudentPlayableMedia } from '../components/stud
 import { LiveClassRoom } from '../components/live-class-room';
 import { LearningGamesPanel } from '../components/learning-games-panel';
 import { DailyWisdomCards } from '../components/daily-wisdom-cards';
+import { AnimatedNumber } from '../components/dashboard-widgets';
 import { Button } from '../components/ui/button';
 import { ApiError, api, apiBlob, apiUrl } from '../lib/api';
 import { downloadCertificatePdf } from './certificate-pdf';
@@ -22,6 +23,7 @@ type Course = { id: string; code: string; title: string };
 type ExpertSession = {
   id: string; title: string; description: string; startsAt: string; durationMinutes: number;
   status: 'SCHEDULED' | 'LIVE' | 'CANCELLED' | 'COMPLETED'; joinAvailable: boolean;
+  meetingUrl?: string | null;
   locked?: boolean;
   freePreview?: boolean;
   course: Course | null; host: { id: string; name: string };
@@ -30,6 +32,7 @@ type ExpertSession = {
 type LibraryItem = {
   id: string; kind: 'BOOK' | 'DOCUMENT' | 'NOTE' | 'LINK'; category: string; title: string;
   description: string; published: boolean; saved: boolean; locked?: boolean; freePreview?: boolean; contentText?: string | null; createdAt: string;
+  hasCover?: boolean;
   externalUrl?: string | null; course: Course | null; hasDocument?: boolean; documentName?: string | null;
 };
 type LibraryMedia = StudentPlayableMedia & {
@@ -48,7 +51,7 @@ type AttendanceSummary = {
 type Certificate = {
   id: string; certificateNo: string; verificationCode: string; issuedAt: string; isSample: boolean;
   student: { name: string; studentProfile: { studentId: string } | null };
-  course: Course; organization: { name: string };
+  course: Course; organization: { name: string }; score?: number | null;
 };
 const sampleCertificateArtwork: CertificateArtworkData = {
   studentName: 'Sample Student',
@@ -92,6 +95,21 @@ function dateTimeInput(value: string) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
+function ReferenceBookCover({ item, base }: { item: LibraryItem; base: string }) {
+  const cover = useQuery({
+    queryKey: ['reference-book-cover', item.id, base],
+    queryFn: () => apiBlob(`${base}/${item.id}/cover`),
+    enabled: Boolean(item.hasCover),
+  });
+  const source = useMemo(() => cover.data ? URL.createObjectURL(cover.data) : null, [cover.data]);
+  useEffect(() => () => { if (source) URL.revokeObjectURL(source); }, [source]);
+  return <div className="library-content-thumbnail">
+    {source
+      ? <img src={source} alt={`${item.title} cover`} />
+      : <BookOpen aria-hidden="true" />}
+  </div>;
+}
+
 export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourseId?: string; apiPrefix?: string } = {}) {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -104,7 +122,7 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
   const [tab, setTab] = useState<(typeof sessionTabs)[number]>('UPCOMING');
   const [editingId, setEditingId] = useState('');
   const [startError, setStartError] = useState('');
-  const [form, setForm] = useState({ courseId: embeddedCourseId ?? '', title: '', description: '', startsAt: '', durationMinutes: '60', freePreview: false });
+  const [form, setForm] = useState({ courseId: embeddedCourseId ?? '', title: '', description: '', startsAt: '', durationMinutes: '60', freePreview: false, meetingUrl: '' });
   const courses = useQuery({
     queryKey: ['portal-session-courses', user?.role, apiPrefix],
     queryFn: async () => {
@@ -123,11 +141,11 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
   const schedule = useMutation({
     mutationFn: () => api(`${managerBase}/sessions${editingId ? `/${editingId}` : ''}`, {
       method: editingId ? 'PATCH' : 'POST',
-      body: JSON.stringify({ ...form, courseId: embeddedCourseId ?? form.courseId, startsAt: new Date(form.startsAt).toISOString(), durationMinutes: Number(form.durationMinutes) }),
+      body: JSON.stringify({ ...form, meetingUrl: form.meetingUrl.trim() || null, courseId: embeddedCourseId ?? form.courseId, startsAt: new Date(form.startsAt).toISOString(), durationMinutes: Number(form.durationMinutes) }),
     }),
     onSuccess: async () => {
       setEditingId('');
-      setForm({ courseId: embeddedCourseId ?? '', title: '', description: '', startsAt: '', durationMinutes: '60', freePreview: false });
+      setForm({ courseId: embeddedCourseId ?? '', title: '', description: '', startsAt: '', durationMinutes: '60', freePreview: false, meetingUrl: '' });
       await client.invalidateQueries({ queryKey: ['expert-sessions'] });
     },
   });
@@ -140,6 +158,7 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
       startsAt: dateTimeInput(session.startsAt),
       durationMinutes: String(session.durationMinutes),
       freePreview: Boolean(session.freePreview),
+      meetingUrl: session.meetingUrl ?? '',
     });
   };
   const action = useMutation({
@@ -184,20 +203,29 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
       <label className="field"><span>Start time</span><input className="input" type="datetime-local" required value={form.startsAt} onChange={(event) => setForm({ ...form, startsAt: event.target.value })} /></label>
       <label className="field"><span>Duration (minutes)</span><input className="input" type="number" min={5} max={240} required value={form.durationMinutes} onChange={(event) => setForm({ ...form, durationMinutes: event.target.value })} /></label>
       <label className="field form-grid-span"><span>Description</span><textarea className="input" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
+      <label className="field form-grid-span"><span>Google Meet link (optional; leave blank to use the in-platform room)</span><input className="input" type="url" placeholder="https://meet.google.com/…" value={form.meetingUrl} onChange={(event) => setForm({ ...form, meetingUrl: event.target.value })} /></label>
       <label className="field checkbox-field form-grid-span"><input type="checkbox" checked={form.freePreview} onChange={(event) => setForm({ ...form, freePreview: event.target.checked })} /><span>Free preview (accessible without a subscription)</span></label>
       <div className="form-grid-span button-row"><Button disabled={schedule.isPending || !courses.data?.length}>{schedule.isPending ? 'Saving…' : editingId ? 'Save changes' : 'Schedule session'}</Button>
-        {editingId && <Button type="button" variant="secondary" onClick={() => { setEditingId(''); setForm({ courseId: embeddedCourseId ?? '', title: '', description: '', startsAt: '', durationMinutes: '60', freePreview: false }); }}>Cancel edit</Button>}</div>
+        {editingId && <Button type="button" variant="secondary" onClick={() => { setEditingId(''); setForm({ courseId: embeddedCourseId ?? '', title: '', description: '', startsAt: '', durationMinutes: '60', freePreview: false, meetingUrl: '' }); }}>Cancel edit</Button>}</div>
       {schedule.isError && <p className="notice notice-error form-grid-span" role="alert">{errorText(schedule.error)}</p>}
       {schedule.isSuccess && <p className="notice notice-success form-grid-span">Session scheduled and enrolled students notified.</p>}
     </form>}
-    <div className="media-tabs" role="tablist" aria-label="Expert Session time filter">
+    <div className="expert-session-tabs" role="tablist" aria-label="Expert Session time filter">
       {sessionTabs.map((value) => <button key={value} type="button" className={`tab-button${tab === value ? ' active' : ''}`} role="tab" aria-selected={tab === value} onClick={() => setTab(value)}>{value === 'LIVE' ? 'Live now' : value === 'UPCOMING' ? 'Upcoming' : 'Past'}</button>)}
     </div>
     {sessions.isError && <p className="notice notice-error" role="alert">{errorText(sessions.error)}</p>}
     {sessions.isLoading && <div className="card">Loading Expert Sessions…</div>}
-    {!sessions.isLoading && !sessions.data?.sessions.length && <div className="card empty-state"><h2>No sessions here yet</h2><p>Scheduled sessions for your courses will appear here.</p></div>}
+    {!sessions.isLoading && !sessions.isError && !sessions.data?.sessions.length && <div className="card empty-state"><h2>No sessions here yet</h2><p>Scheduled sessions for your courses will appear here.</p></div>}
     <div className="course-list">{sessions.data?.sessions.map((session) => <article className="card" key={session.id}>
-      <div className="portal-page-heading"><div><p className="eyebrow">{session.course?.code ?? 'Class'} · {session.status}{session.freePreview ? ' · FREE PREVIEW' : ''}</p><h2>{session.title}</h2><p>{session.description}</p><p className="muted">{formatWhen(session.startsAt)} · {session.durationMinutes} minutes · Host: {session.host.name}</p></div>
+      <div className="portal-page-heading"><div>
+        <div className="session-card-badges">
+          <span className="eyebrow">{session.course?.code ?? 'Class'}</span>
+          <span className={`status-pill status-${session.status.toLowerCase()}`}>{session.status}</span>
+          {session.freePreview && <span className="status-pill status-free-preview">FREE PREVIEW</span>}
+        </div>
+        <h2>{session.title}</h2><p>{session.description}</p>
+        <p className="muted">{formatWhen(session.startsAt)} · {session.durationMinutes} minutes · {manager ? 'Host' : 'Tutor'}: {session.host.name}</p>
+      </div>
         {manager ? <div className="button-row">
           {session.status === 'SCHEDULED' && <Button variant="secondary" onClick={() => editSession(session)}>Edit</Button>}
           {session.status === 'SCHEDULED' && user?.role !== 'SUPER_ADMIN' && <Button disabled={action.isPending || startTutorSession.isPending} onClick={() => void startSession(session.id)}>{user?.role === 'TUTOR' ? 'Check camera / mic and start' : 'Start'}</Button>}
@@ -205,10 +233,13 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
           {session.status === 'LIVE' && user?.role !== 'SUPER_ADMIN' && <Link className="button" to={`${user?.role === 'TUTOR' ? '/tutor' : '/org-admin'}/sessions/${session.id}/host`}>Host</Link>}
           {session.status !== 'CANCELLED' && <Link className="button button-secondary" to={user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/sessions/${session.id}/attendees` : `${user?.role === 'TUTOR' ? '/tutor' : '/org-admin'}/sessions/${session.id}/attendees`}>Attendees</Link>}
         </div> : session.locked
-          ? <Link className="button" to="/student/payments">Pay My Fee</Link>
-          : <Link className="button" aria-disabled={!session.joinAvailable} onClick={(event) => { if (!session.joinAvailable) event.preventDefault(); }} to={`/student/sessions/${session.id}/prepare${courseFilter ? `?courseId=${encodeURIComponent(courseFilter)}` : ''}`}>{session.joinAvailable ? 'Join class' : 'Check devices / Join'}</Link>}
+          ? <div className="session-card-actions"><Button type="button" disabled>Join class</Button><Link className="button button-secondary" to="/student/payments">Pay My Fee</Link></div>
+          : session.joinAvailable
+            ? <Link className="button" to={`/student/sessions/${session.id}/prepare${courseFilter ? `?courseId=${encodeURIComponent(courseFilter)}` : ''}`}>Join class</Link>
+            : <Button type="button" disabled>Join class</Button>}
       </div>
-      {!session.joinAvailable && !manager && <p className="muted">Joining opens 10 minutes before the start and closes when the class ends.</p>}
+      {!manager && session.locked && <p className="muted">A course subscription or free preview is required to join this session.</p>}
+      {!session.joinAvailable && !session.locked && !manager && <p className="muted">Joining opens 10 minutes before the start and closes when the class ends.</p>}
       {action.isError && <p role="alert" className="notice notice-error">{errorText(action.error)}</p>}
       {startError && <p role="alert" className="notice notice-error">{startError}</p>}
       {startTutorSession.isError && <p role="alert" className="notice notice-error">{errorText(startTutorSession.error)}</p>}
@@ -331,7 +362,9 @@ export function StudentSessionPreparePage() {
       {!session.joinAvailable && <p className="muted">Joining opens 10 minutes before the start and closes when the class ends.</p>}
       <p className="muted">Leaving this page will disconnect you. Camera and microphone access requires HTTPS in production.</p>
     </div>}
-    {roomSessionId && <LiveClassRoom sessionId={roomSessionId} initialStream={stream ?? undefined} onLeave={() => { if (window.confirm('Leave this class?')) navigate(returnTo); }} />}
+    {roomSessionId && session?.meetingUrl
+      ? <section className="card external-meeting-card"><h2>Google Meet session</h2><p className="muted">If your browser or Google Meet does not allow the embedded meeting, use the button to join in a new tab.</p><iframe className="external-meeting-frame" title={`Google Meet: ${session.title}`} src={session.meetingUrl} allow="camera; microphone; fullscreen; display-capture" allowFullScreen /><div className="button-row"><a className="button button-secondary" href={session.meetingUrl} target="_blank" rel="noopener noreferrer">Join in new tab</a><Button variant="ghost" onClick={() => { if (window.confirm('Leave this class?')) navigate(returnTo); }}>Leave class</Button></div></section>
+      : roomSessionId && <LiveClassRoom sessionId={roomSessionId} initialStream={stream ?? undefined} onLeave={() => { if (window.confirm('Leave this class?')) navigate(returnTo); }} />}
     <span className="sr-only">{user?.name}</span>
   </PortalPage>;
 }
@@ -347,14 +380,14 @@ export function LibraryPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCour
   const courseFilter = manager ? '' : embeddedCourseId ?? searchParams.get('courseId') ?? '';
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('');
-  const [kind, setKind] = useState('');
   const [saved, setSaved] = useState(false);
   const [listView, setListView] = useState(false);
   const [file, setFile] = useState<File | null>(null);
-  const [form, setForm] = useState({ title: '', description: '', category: '', kind: 'BOOK', courseId: '', contentText: '', externalUrl: '', freePreview: false });
+  const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [form, setForm] = useState({ title: '', description: '', category: '', courseId: '', freePreview: false });
   const items = useQuery({
-    queryKey: ['library', user?.role, apiPrefix, search, category, kind, saved, courseFilter],
-    queryFn: () => api<{ items: LibraryItem[] }>(`${base}?${new URLSearchParams({ ...(search ? { search } : {}), ...(category ? { category } : {}), ...(kind ? { kind } : {}), ...(saved && !manager ? { saved: 'true' } : {}), ...(courseFilter ? { courseId: courseFilter } : {}) })}`),
+    queryKey: ['library', user?.role, apiPrefix, search, category, saved, courseFilter],
+    queryFn: () => api<{ items: LibraryItem[] }>(`${base}?${new URLSearchParams({ ...(search ? { search } : {}), ...(category ? { category } : {}), kind: 'BOOK', ...(saved && !manager ? { saved: 'true' } : {}), ...(courseFilter ? { courseId: courseFilter } : {}) })}`),
     enabled: !itemId,
   });
   const media = useQuery({
@@ -386,17 +419,17 @@ export function LibraryPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCour
       body.append('title', form.title);
       body.append('description', form.description);
       body.append('category', form.category);
-      body.append('kind', form.kind);
+      body.append('kind', 'BOOK');
       body.append('freePreview', String(form.freePreview));
       if (form.courseId) body.append('courseId', form.courseId);
-      if (form.contentText) body.append('contentText', form.contentText);
-      if (form.externalUrl) body.append('externalUrl', form.externalUrl);
       if (file) body.append('file', file);
+      if (coverFile) body.append('cover', coverFile);
       return api(`${base}`, { method: 'POST', body });
     },
     onSuccess: async () => {
-      setForm({ title: '', description: '', category: '', kind: 'BOOK', courseId: '', contentText: '', externalUrl: '', freePreview: false });
+      setForm({ title: '', description: '', category: '', courseId: '', freePreview: false });
       setFile(null);
+      setCoverFile(null);
       await client.invalidateQueries({ queryKey: ['library'] });
     },
   });
@@ -408,25 +441,24 @@ export function LibraryPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCour
     mutationFn: ({ id, changes }: { id: string; changes: { published?: boolean; freePreview?: boolean } }) => api(`${base}/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
     onSuccess: async () => { await client.invalidateQueries({ queryKey: ['library'] }); await client.invalidateQueries({ queryKey: ['library-item'] }); },
   });
-  if (itemId) return <PortalPage><PageHeader title={detail.data?.item.title ?? 'Library reader'} backTo={manager ? (user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/library` : user?.role === 'TUTOR' ? '/tutor/library' : '/org-admin/library') : `/student/library${courseFilter ? `?courseId=${encodeURIComponent(courseFilter)}` : ''}`} breadcrumbs={['Library', 'Reader']} />
+  if (itemId) return <PortalPage><PageHeader title={detail.data?.item.title ?? 'Reference Book'} backTo={manager ? (user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/library` : user?.role === 'TUTOR' ? '/tutor/library' : '/org-admin/library') : `/student/library${courseFilter ? `?courseId=${encodeURIComponent(courseFilter)}` : ''}`} breadcrumbs={['Reference Books', 'Reader']} />
     {!embeddedCourseId && <DailyWisdomCards />}
     {detail.isError && <p role="alert" className="notice notice-error">{errorText(detail.error)}</p>}
     {detail.data && <article className="card library-reader"><div className="button-row"><span className="eyebrow">{detail.data.item.category} · {detail.data.item.kind}</span>{!manager && <Button variant="secondary" onClick={() => save.mutate(!detail.data?.item.saved)}>{detail.data.item.saved ? 'Remove from My List' : 'Save to My List'}</Button>}</div>
+      <ReferenceBookCover item={detail.data.item} base={base} />
       <h2>{detail.data.item.title}</h2><p>{detail.data.item.description}</p>{detail.data.item.course && <p className="muted">{detail.data.item.course.code} — {detail.data.item.course.title}</p>}
-      {detail.data.item.externalUrl ? <a href={detail.data.item.externalUrl} target="_blank" rel="noreferrer">Open secure resource</a> : <div className="library-reader-pages"><div className="library-watermark" aria-hidden="true">{user?.name} · {user?.studentId ?? user?.email}</div>{detail.data.item.contentText?.split(/\n{2,}/).map((page, index) => <section key={index}><p className="eyebrow">Page {index + 1}</p><p>{page}</p></section>)}</div>}
+      {detail.data.item.externalUrl ? <a href={detail.data.item.externalUrl} target="_blank" rel="noopener noreferrer">Open secure resource</a> : <div className="library-reader-pages"><div className="library-watermark" aria-hidden="true">{user?.name} · {user?.studentId ?? user?.email}</div>{detail.data.item.contentText?.split(/\n{2,}/).map((page, index) => <section key={index}><p className="eyebrow">Page {index + 1}</p><p>{page}</p></section>)}</div>}
       {document.isLoading && <p className="loading">Preparing document viewer…</p>}
       {document.isError && <p role="alert" className="notice notice-error">{errorText(document.error)}</p>}
       {document.data && <ProtectedPdfViewer blob={document.data} watermark={`${user?.name ?? 'Student'} · ${user?.studentId ?? user?.email ?? ''}`} />}
     </article>}
   </PortalPage>;
 
-  const listedItems = embeddedCourseId ? items.data?.items.filter((item) => item.kind === 'BOOK' || item.kind === 'DOCUMENT') : items.data?.items;
-  const studentNotes = user?.role === 'STUDENT' ? listedItems?.filter((item) => item.kind === 'NOTE') : [];
-  const otherLibraryItems = user?.role === 'STUDENT' ? listedItems?.filter((item) => item.kind !== 'NOTE') : listedItems;
+  const listedItems = items.data?.items.filter((item) => item.kind === 'BOOK');
   const categories = [...new Set(listedItems?.map((item) => item.category) ?? [])];
   const renderLibraryItem = (item: LibraryItem) => <article className="card library-content-card" key={item.id}>
-    <div className="library-content-thumbnail" aria-hidden="true"><BookOpen /></div>
-    <p className="eyebrow">{item.category} · {item.kind} {item.course && `· ${item.course.code}`} {item.freePreview && '· FREE PREVIEW'}</p>
+    <ReferenceBookCover item={item} base={base} />
+    <p className="eyebrow">{item.category} · REFERENCE BOOK {item.course && `· ${item.course.code}`} {item.freePreview && '· FREE PREVIEW'}</p>
     <h2>{item.title}</h2><p>{item.description}</p>
     <time className="library-content-date" dateTime={item.createdAt}>Added {new Date(item.createdAt).toLocaleDateString()}</time>
     <div className="button-row">
@@ -440,42 +472,34 @@ export function LibraryPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCour
     {publish.isError && <p role="alert" className="notice notice-error">{errorText(publish.error)}</p>}
   </article>;
   return <PortalPage embedded={Boolean(embeddedCourseId)}>{!embeddedCourseId && <>
-    <PageHeader title={courseFilter ? 'Course Books' : 'Library'} backTo={manager ? (user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor' : '/org-admin') : courseFilter ? `/student/courses/${encodeURIComponent(courseFilter)}` : '/student'} breadcrumbs={['Learn', courseFilter ? 'Course Books' : 'Library']} />
+    <PageHeader title={courseFilter ? 'Course Reference Books' : 'Reference Books'} backTo={manager ? (user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor' : '/org-admin') : courseFilter ? `/student/courses/${encodeURIComponent(courseFilter)}` : '/student'} breadcrumbs={['Learn', courseFilter ? 'Course Reference Books' : 'Reference Books']} />
     <DailyWisdomCards />
   </>}
     {manager && <form className="card form-grid library-create-form" onSubmit={(event) => { event.preventDefault(); create.mutate(); }}>
-      <h2 className="form-grid-span">Publish Library item</h2>
+      <h2 className="form-grid-span">Publish Reference Book</h2>
       <label className="field"><span>Title</span><input required className="input" value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} /></label>
       <label className="field"><span>Category</span><input required className="input" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} /></label>
-      <label className="field"><span>Kind</span><select className="input" value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value })}>{['BOOK', 'DOCUMENT', 'NOTE', 'LINK'].map((value) => <option key={value}>{value}</option>)}</select></label>
       <label className="field"><span>Course (optional)</span><select className="input" value={form.courseId} onChange={(event) => setForm({ ...form, courseId: event.target.value })}><option value="">Organization-wide</option>{courses.data?.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></label>
       <label className="field form-grid-span"><span>Description</span><textarea className="input" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
+      <label className="field form-grid-span"><span>PDF document (up to 20 MB)</span><input className="input file-input" type="file" accept=".pdf,application/pdf" required onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
+      <label className="field form-grid-span"><span>Cover image (JPG, PNG, or WEBP; up to 5 MB)</span><input className="input file-input" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={(event) => setCoverFile(event.target.files?.[0] ?? null)} /></label>
       <label className="field checkbox-field form-grid-span"><input type="checkbox" checked={form.freePreview} onChange={(event) => setForm({ ...form, freePreview: event.target.checked })} /><span>Free preview (accessible without a subscription)</span></label>
-      {form.kind === 'LINK' ? <label className="field form-grid-span"><span>HTTPS resource URL</span><input required type="url" className="input" value={form.externalUrl} onChange={(event) => setForm({ ...form, externalUrl: event.target.value })} /></label> :
-        <>
-          <label className="field form-grid-span"><span>PDF attachment (required for books and documents; maximum 20 MB)</span><input className="input file-input" type="file" accept=".pdf,application/pdf" required={form.kind === 'BOOK' || form.kind === 'DOCUMENT'} onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
-          {form.kind === 'NOTE' && <label className="field form-grid-span"><span>Reader text (separate pages with blank lines, optional when a PDF is selected)</span><textarea required={!file} className="input library-content-input" value={form.contentText} onChange={(event) => setForm({ ...form, contentText: event.target.value })} /></label>}
-        </>}
-      <div className="form-grid-span button-row"><Button disabled={create.isPending}>{create.isPending ? 'Saving…' : 'Save as draft'}</Button></div>
+      <div className="form-grid-span button-row"><Button disabled={create.isPending}>{create.isPending ? 'Saving…' : 'Save Reference Book as Draft'}</Button></div>
       {create.isError && <p role="alert" className="notice notice-error form-grid-span">{errorText(create.error)}</p>}
-      {create.isSuccess && <p className="notice notice-success form-grid-span">Library item saved as draft.</p>}
+      {create.isSuccess && <p className="notice notice-success form-grid-span">Reference book saved as draft.</p>}
     </form>}
-    <div className="card library-toolbar"><input className="input" aria-label="Search Library" placeholder="Search title and description" value={search} onChange={(event) => setSearch(event.target.value)} />
+    <div className="card library-toolbar"><input className="input" aria-label="Search Reference Books" placeholder="Search title and description" value={search} onChange={(event) => setSearch(event.target.value)} />
       <select className="input" aria-label="Filter by category" value={category} onChange={(event) => setCategory(event.target.value)}><option value="">All categories</option>{categories.map((value) => <option key={value}>{value}</option>)}</select>
-      <select className="input" aria-label="Filter by kind" value={kind} onChange={(event) => setKind(event.target.value)}><option value="">All kinds</option>{['BOOK', 'DOCUMENT', 'NOTE', 'LINK'].map((value) => <option key={value}>{value}</option>)}</select>
       {!manager && <button type="button" className={`tab-button${saved ? ' active' : ''}`} aria-pressed={saved} onClick={() => setSaved((value) => !value)}>My List</button>}
       <button type="button" className="button button-secondary" onClick={() => setListView((value) => !value)}>{listView ? 'Card view' : 'List view'}</button>
     </div>
     {items.isError && <p role="alert" className="notice notice-error">{errorText(items.error)}</p>}
-    {items.isLoading && <div className="card">Loading Library…</div>}
+    {items.isLoading && <div className="card">Loading reference books…</div>}
     {!items.isLoading && !listedItems?.length && <div className="card empty-state">
-      <h2>{embeddedCourseId ? 'No books or documents in this course' : 'No books, documents, or notes yet'}</h2>
-      <p>{embeddedCourseId ? 'Published books and documents linked to this course will appear here.' : 'Published Library items will appear here.'}</p>
+      <h2>{embeddedCourseId ? 'No reference books in this course' : 'No reference books yet'}</h2>
+      <p>{embeddedCourseId ? 'Published reference books linked to this course will appear here.' : 'Published reference books will appear here.'}</p>
     </div>}
-    {studentNotes?.length ? <section className="library-content-section"><div className="list-heading"><h2>Notes</h2><span>{studentNotes.length} item{studentNotes.length === 1 ? '' : 's'}</span></div>
-      <div className={listView ? 'library-item-list list-view' : 'library-item-list'}>{studentNotes.map(renderLibraryItem)}</div>
-    </section> : null}
-    <div className={listView ? 'library-item-list list-view' : 'library-item-list'}>{otherLibraryItems?.map(renderLibraryItem)}</div>
+    <div className={listView ? 'library-item-list list-view' : 'library-item-list'}>{listedItems?.map(renderLibraryItem)}</div>
     {user?.role === 'STUDENT' && !embeddedCourseId && <>
       {media.isError && <p role="alert" className="notice notice-error">{errorText(media.error)}</p>}
       {(['VIDEO', 'AUDIO'] as const).map((type) => {
@@ -560,13 +584,12 @@ export function TrackKnowledgePage() {
 }
 
 export function MyCertificatesPage() {
-  const client = useQueryClient();
-  const certificates = useQuery({ queryKey: ['student-certificates'], queryFn: () => api<{ certificates: Certificate[] }>('/portal/student/certificates') });
+  const achievements = useQuery({
+    queryKey: ['student-achievements'],
+    queryFn: () => api<{ certificateCount: number; completedCourses: number; passedAssessments: number; certificates: Certificate[] }>('/student/achievements'),
+  });
+  const certificates = achievements.data?.certificates ?? [];
   const [downloadError, setDownloadError] = useState('');
-  useEffect(() => {
-    if (!certificates.data?.certificates.length) return;
-    void client.invalidateQueries({ queryKey: ['student-courses-enrolled'] });
-  }, [certificates.data, client]);
   const download = async (certificate: Certificate) => {
     setDownloadError('');
     try {
@@ -575,11 +598,26 @@ export function MyCertificatesPage() {
       setDownloadError(errorText(error));
     }
   };
-  return <PortalPage><PageHeader title="My Certificates" backTo="/student" breadcrumbs={['Progress', 'My Certificates']} />
-    {certificates.isError && <p role="alert" className="notice notice-error">{errorText(certificates.error)}</p>}
+  return <PortalPage><PageHeader title="My Achievement" backTo="/student" breadcrumbs={['Progress', 'My Achievement']} />
+    {achievements.isError && <p role="alert" className="notice notice-error">{errorText(achievements.error)}</p>}
     {downloadError && <p role="alert" className="notice notice-error">{downloadError}</p>}
-    {!certificates.isLoading && !certificates.data?.certificates.length && <div className="card empty-state"><h2>No certificates yet</h2><p>Certificates will appear here when they are issued for your completed courses.</p></div>}
-    <div className="course-list">{certificates.data?.certificates.map((certificate) => <article className="card" key={certificate.id}><p className={certificate.isSample ? 'notice notice-info' : 'eyebrow'}>{certificate.isSample ? 'SAMPLE · NOT ISSUED' : certificate.certificateNo}</p><h2>{certificate.course.title}</h2><p>{certificate.organization.name} · {certificate.isSample ? 'Sample completion' : `Issued ${new Date(certificate.issuedAt).toLocaleDateString()}`}</p><div className="button-row"><Link className="button button-secondary" to={`/student/certificates/${certificate.id}`}>View</Link><Button onClick={() => void download(certificate)}>{certificate.isSample ? 'Download Sample PDF' : 'Download PDF'}</Button>{!certificate.isSample && <Link to={`/certificate-verify/${certificate.verificationCode}`}>Verify certificate</Link>}</div></article>)}</div>
+    <div className="stats-grid achievement-summary">
+      <article className="card stat-card"><p className="eyebrow">Total Certificates</p><h2><AnimatedNumber value={achievements.data?.certificateCount ?? 0} /></h2></article>
+      <article className="card stat-card"><p className="eyebrow">Completed Courses</p><h2><AnimatedNumber value={achievements.data?.completedCourses ?? 0} /></h2></article>
+      <article className="card stat-card"><p className="eyebrow">Assessments Passed</p><h2><AnimatedNumber value={achievements.data?.passedAssessments ?? 0} /></h2></article>
+    </div>
+    {achievements.isLoading && <p className="loading">Loading your achievements…</p>}
+    {!achievements.isLoading && certificates.length === 0 && <div className="card empty-state"><h2>Complete a course to earn your first certificate</h2></div>}
+    <div className="course-list achievement-certificates">{certificates.map((certificate) => <article className="card" key={certificate.id}>
+      <p className={certificate.isSample ? 'notice notice-info' : 'eyebrow'}>{certificate.isSample ? 'SAMPLE · NOT ISSUED' : certificate.certificateNo}</p><h2>{certificate.course.title}</h2>
+      <p>{certificate.organization.name} · {certificate.isSample ? 'Sample course completion' : 'Completed'} {new Date(certificate.issuedAt).toLocaleDateString()} · {certificate.score === null || certificate.score === undefined ? 'Score unavailable' : `Score ${Math.round(certificate.score)}%`} · {certificate.isSample ? 'Sample reference' : `Certificate ID ${certificate.certificateNo}`}</p>
+      <div className="button-row">
+        <Link className="button button-secondary" to={`/student/certificates/${certificate.id}`}>View</Link>
+        <Button onClick={() => void download(certificate)}>{certificate.isSample ? 'Download Sample Certificate' : 'Download'}</Button>
+        <Link className="button button-secondary" to={`/student/certificates/${certificate.id}?print=true`}>Print</Link>
+        {!certificate.isSample && <Link to={`/certificate-verify/${certificate.verificationCode}`}>Verify certificate</Link>}
+      </div>
+    </article>)}</div>
   </PortalPage>;
 }
 

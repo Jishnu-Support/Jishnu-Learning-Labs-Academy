@@ -11,15 +11,61 @@ const extensionMimeTypes: Record<MediaType, Record<string, string[]>> = {
     '.mkv': ['video/x-matroska'],
   },
   AUDIO: {
-    '.mp3': ['audio/mpeg'],
-    '.m4a': ['audio/mp4'],
+    '.mp3': ['audio/mpeg', 'audio/mp3'],
+    '.m4a': ['audio/mp4', 'audio/x-m4a', 'audio/m4a'],
     '.aac': ['audio/aac', 'audio/x-aac'],
     '.wav': ['audio/wav', 'audio/x-wav', 'audio/wave'],
     '.ogg': ['audio/ogg', 'application/ogg'],
+    '.oga': ['audio/ogg', 'application/ogg'],
+    '.opus': ['audio/opus', 'audio/ogg', 'application/ogg'],
+    '.flac': ['audio/flac', 'audio/x-flac'],
+    '.wma': ['audio/x-ms-wma', 'video/x-ms-asf'],
+    '.amr': ['audio/amr'],
+    '.weba': ['audio/webm', 'video/webm'],
+    '.webm': ['audio/webm', 'video/webm'],
+    '.mp4a': ['audio/mp4', 'audio/m4a'],
+    '.mpeg': ['audio/mpeg', 'video/mpeg', 'audio/mpeg3'],
+    '.mpg': ['audio/mpeg', 'video/mpeg', 'audio/mpeg3'],
+    '.mpga': ['audio/mpeg', 'video/mpeg', 'audio/mpeg3'],
   },
 };
 
+const acceptedAudioMimeTypes = new Set([
+  ...Object.values(extensionMimeTypes.AUDIO).flat(),
+  'audio/mpeg',
+  'video/mpeg',
+  'audio/mpeg3',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/m4a',
+  'audio/aac',
+  'audio/ogg',
+  'audio/opus',
+  'audio/flac',
+  'audio/x-flac',
+  'audio/webm',
+  'audio/amr',
+  'audio/x-ms-wma',
+]);
+const genericMimeTypes = new Set(['application/octet-stream']);
+
 const extension = z.string().regex(/^\.[a-z0-9]{2,5}$/);
+
+export function isAllowedUploadMimeType(type: MediaType, fileExtension: string, mimeType?: string): boolean {
+  const expectedMimeTypes = extensionMimeTypes[type][fileExtension.toLowerCase()];
+  if (!expectedMimeTypes) return false;
+  const normalizedMimeType = mimeType?.trim().toLowerCase() ?? '';
+  if (type === MediaType.AUDIO) {
+    return !normalizedMimeType ||
+      genericMimeTypes.has(normalizedMimeType) ||
+      acceptedAudioMimeTypes.has(normalizedMimeType);
+  }
+  return expectedMimeTypes.includes(normalizedMimeType);
+}
 
 export function youtubeVideoIdFromUrl(value: string): string | null {
   try {
@@ -51,7 +97,7 @@ export const createMediaSchema = z.object({
   youtubeUrl: z.string().url().optional(),
   sizeBytes: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   extension: extension.optional(),
-  mimeType: z.string().trim().min(3).max(100).optional(),
+  mimeType: z.string().trim().max(100).optional(),
   fileName: z.string().min(1).max(255).refine((value) => !/[\\/]/.test(value), 'File name must not contain a path').optional(),
   publishOnReady: z.boolean().optional().default(false),
   freePreview: z.boolean().optional().default(false),
@@ -69,11 +115,10 @@ export const createMediaSchema = z.object({
   } else if (value.youtubeUrl !== undefined) {
     context.addIssue({ code: 'custom', path: ['youtubeUrl'], message: 'A YouTube URL requires the YouTube link source' });
   }
-  if (!value.sizeBytes || !value.extension || !value.mimeType || !value.fileName) {
+  if (!value.sizeBytes || !value.extension || !value.fileName) {
     return;
   }
-  const allowedMimeTypes = extensionMimeTypes[value.type][value.extension];
-  if (!allowedMimeTypes || !allowedMimeTypes.includes(value.mimeType.toLowerCase())) {
+  if (!isAllowedUploadMimeType(value.type, value.extension, value.mimeType)) {
     context.addIssue({ code: 'custom', path: ['extension'], message: 'File extension and MIME type do not match the selected media type' });
   }
 });

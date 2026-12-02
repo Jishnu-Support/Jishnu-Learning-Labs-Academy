@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405" role="img" aria-labelledby="title">
+  <title id="title">SAP Enterprise Systems</title>
+  <rect width="720" height="405" fill="#14246B"/>
+  <path d="M0 322c117-109 268-57 375-3s229 36 345-45v131H0Z" fill="#9B1D80" opacity=".8"/>
+  <circle cx="588" cy="75" r="116" fill="#8DC63F" opacity=".78"/>
+  <rect x="112" y="99" width="180" height="205" rx="20" fill="#fff"/>
+  <rect x="146" y="132" width="113" height="17" rx="8" fill="#14246B"/>
+  <rect x="146" y="170" width="113" height="12" rx="6" fill="#aeb6d1"/>
+  <rect x="146" y="198" width="113" height="12" rx="6" fill="#aeb6d1"/>
+  <rect x="146" y="238" width="46" height="40" rx="8" fill="#9B1D80"/><rect x="204" y="221" width="55" height="57" rx="8" fill="#8DC63F"/>
+  <circle cx="441" cy="201" r="77" fill="#fff"/>
+  <path d="m407 202 23 23 48-52" fill="none" stroke="#14246B" stroke-linecap="round" stroke-linejoin="round" stroke-width="15"/>
+  <path d="M292 201h69m155 0h55" stroke="#fff" stroke-width="9" stroke-dasharray="8 12"/>
+</svg>

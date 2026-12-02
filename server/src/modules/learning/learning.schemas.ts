@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const questionTypes = ['MCQ_SINGLE', 'MCQ_MULTIPLE', 'TRUE_FALSE', 'MATCH', 'FILL_BLANK', 'FILL_IN_BLANK', 'SHORT_ANSWER'] as const;
+const questionTypes = ['MCQ_SINGLE', 'MCQ_MULTIPLE', 'TRUE_FALSE', 'MATCH', 'FILL_BLANK', 'FILL_IN_BLANK', 'SHORT_ANSWER', 'SCENARIO', 'PRACTICAL_APPLICATION'] as const;
 const difficulties = ['BEGINNER', 'INTERMEDIATE', 'ADVANCED'] as const;
 
 const questionObject = z.object({
@@ -14,6 +14,7 @@ const questionObject = z.object({
   difficulty: z.enum(difficulties),
   marks: z.number().int().min(1).max(100),
   explanation: z.string().trim().max(4000).nullable().optional(),
+  published: z.boolean().default(true),
 });
 
 function validateQuestion(
@@ -51,7 +52,8 @@ function validateQuestion(
       }
     }
   }
-  if ((value.type === 'FILL_BLANK' || value.type === 'FILL_IN_BLANK' || value.type === 'SHORT_ANSWER') &&
+  if ((value.type === 'FILL_BLANK' || value.type === 'FILL_IN_BLANK' || value.type === 'SHORT_ANSWER' ||
+      value.type === 'SCENARIO' || value.type === 'PRACTICAL_APPLICATION') &&
       !(typeof value.correctAnswer === 'string' || (Array.isArray(value.correctAnswer) && value.correctAnswer.length > 0))) {
     context.addIssue({ code: 'custom', message: 'Provide accepted answer text', path: ['correctAnswer'] });
   }
@@ -83,6 +85,9 @@ export const generatedAssessmentQuestionSchema = z.object({
 });
 
 export const questionIdSchema = z.object({ questionId: z.string().cuid() });
+export const questionImportIdSchema = z.object({ importId: z.string().min(1).max(64) });
+export const createQuestionImportSchema = z.object({ courseId: z.string().cuid() });
+export const questionImportListQuerySchema = z.object({ courseId: z.string().cuid().optional() });
 export const assessmentIdSchema = z.object({ assessmentId: z.string().cuid() });
 export const assessmentQuestionIdSchema = z.object({ assessmentId: z.string().cuid(), questionId: z.string().cuid() });
 export const attemptIdSchema = z.object({ attemptId: z.string().cuid() });
@@ -99,12 +104,25 @@ export const questionListQuerySchema = z.object({
 export const practiceSetListQuerySchema = z.object({ courseId: z.string().cuid().optional() });
 
 export const createQuestionSchema = questionSchema;
+export const importedQuestionDraftSchema = z.object({
+  type: z.enum(questionTypes),
+  prompt: z.string().trim().min(2).max(4000),
+  options: z.unknown().nullable().optional(),
+  correctAnswer: z.unknown().optional(),
+  topic: z.string().trim().min(1).max(120),
+  difficulty: z.enum(difficulties),
+  marks: z.number().int().min(1).max(100),
+  explanation: z.string().trim().max(4000).nullable().optional(),
+});
+export const updateQuestionImportSchema = z.object({
+  questions: z.array(importedQuestionDraftSchema).min(1).max(100),
+});
 export const updateQuestionSchema = questionObject.partial().omit({ courseId: true }).refine(
   (value) => Object.keys(value).length > 0,
   'Provide at least one field to update',
 );
 
-const assessmentQuestionObject = questionObject.omit({ courseId: true }).extend({
+const assessmentQuestionObject = questionObject.omit({ courseId: true, published: true }).extend({
   sourceQuestionId: z.string().cuid().optional(),
   order: z.number().int().min(0).optional(),
 });
@@ -125,6 +143,13 @@ const assessmentFields = {
   resultReleaseMode: z.enum(['IMMEDIATE', 'MANUAL']).default('IMMEDIATE'),
   answerReviewAllowed: z.boolean().default(true),
   weight: z.number().positive().nullable().optional(),
+  kind: z.enum(['MOCK_TEST', 'FINAL_REVIEW']).default('MOCK_TEST'),
+  sequenceOrder: z.number().int().min(0).max(1000).default(0),
+  sequentialUnlock: z.boolean().default(true),
+  unlockMode: z.enum(['SUBMIT', 'PASS']).default('SUBMIT'),
+  passingPercentage: z.number().int().min(0).max(100).default(0),
+  manuallyLocked: z.boolean().default(false),
+  finalUnlockMode: z.enum(['ALL_MOCKS_COMPLETED', 'ALL_MOCKS_PASSED', 'MANUAL_APPROVAL']).default('ALL_MOCKS_COMPLETED'),
   questions: z.array(assessmentQuestionSchema).max(200).default([]),
 };
 
@@ -147,6 +172,16 @@ export const reorderAssessmentQuestionsSchema = z.object({
   questionIds: z.array(z.string().cuid()).min(1).max(200),
 }).refine((value) => new Set(value.questionIds).size === value.questionIds.length, 'Question IDs must be unique');
 export const regradeSchema = z.object({ questionId: z.string().cuid(), correctAnswer: z.unknown() });
+export const assessmentProgressOverrideSchema = z.object({
+  studentId: z.string().cuid(),
+  unlocked: z.boolean(),
+  reason: z.string().trim().min(3).max(500),
+  restoreSequence: z.boolean().default(false),
+});
+export const assessmentProgressListSchema = z.object({
+  courseId: z.string().cuid().optional(),
+  studentId: z.string().cuid().optional(),
+});
 export const answerSchema = z.object({ questionId: z.string().cuid(), answer: z.unknown() });
 export const practiceStartSchema = z.object({
   courseId: z.string().cuid(),
@@ -162,6 +197,7 @@ const practiceSetFields = {
   topic: z.string().trim().min(1).max(120),
   difficulty: z.enum(difficulties),
   questionIds: z.array(z.string().cuid()).min(1).max(100),
+  timeLimitMinutes: z.number().int().min(1).max(1440).nullable().optional(),
   published: z.boolean().default(false),
 };
 export const createPracticeSetSchema = z.object(practiceSetFields).refine(
@@ -173,6 +209,7 @@ export const updatePracticeSetSchema = z.object({
   topic: practiceSetFields.topic.optional(),
   difficulty: practiceSetFields.difficulty.optional(),
   questionIds: practiceSetFields.questionIds.optional(),
+  timeLimitMinutes: practiceSetFields.timeLimitMinutes,
   published: practiceSetFields.published.optional(),
 }).refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update')
   .refine((value) => !value.questionIds || new Set(value.questionIds).size === value.questionIds.length, 'Question IDs must be unique');

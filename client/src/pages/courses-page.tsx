@@ -10,15 +10,24 @@ import { ApiError, api } from '../lib/api';
 import type { Role } from '../types';
 
 type Status = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
+type LearnerCategory = 'SCHOOL' | 'COLLEGE' | 'PROFESSIONAL';
 type Instructor = { id: string; name: string };
+const learnerCategoryLabels: Record<LearnerCategory, string> = {
+  SCHOOL: 'School Student',
+  COLLEGE: 'College Student',
+  PROFESSIONAL: 'Professional',
+};
+const learnerCategoryOptions = Object.entries(learnerCategoryLabels) as Array<[LearnerCategory, string]>;
 type Course = {
   id: string;
-  organization: { currency: string };
+  organization: { id?: string; name?: string; code?: string; currency: string };
   code: string;
   title: string;
   description: string | null;
   thumbnailUrl: string | null;
   category: string;
+  learnerCategory: LearnerCategory;
+  eligibleLearnerCategories: LearnerCategory[];
   plannedHours: number;
   registrationMonthlyFee: number | string | null;
   startDate: string;
@@ -29,6 +38,7 @@ type Course = {
   instructors: Array<{ instructor: Instructor }>;
   topics: Array<{ id: string; plannedHours: number }>;
   _count: { enrollments: number; notes: number };
+  createdAt: string;
   updatedAt: string;
 };
 type CourseForm = {
@@ -37,6 +47,7 @@ type CourseForm = {
   description: string;
   thumbnailUrl: string;
   category: string;
+  eligibleLearnerCategories: LearnerCategory[];
   plannedHours: string;
   registrationMonthlyFee: string;
   startDate: string;
@@ -46,12 +57,15 @@ type CourseForm = {
   instructorIds: string[];
 };
 const noInstructors: Instructor[] = [];
+const learnerCategoryName = (category: LearnerCategory) => learnerCategoryLabels[category];
 
 function routeForRole(role: Role) {
   return role === 'ORG_ADMIN' ? '/org-admin/courses' : '/tutor/courses';
 }
 
 function safeReturnTo(value: string | null, base: string) {
+  if (base.startsWith('/super-admin/organizations/') && value
+    && (value === '/super-admin/courses' || value.startsWith('/super-admin/courses?'))) return value;
   if (value && !value.startsWith('//') && (value === base || value.startsWith(`${base}?`))) return value;
   return base;
 }
@@ -67,6 +81,7 @@ function emptyForm(instructors: Instructor[], role: Role, userId?: string): Cour
     description: '',
     thumbnailUrl: '',
     category: '',
+    eligibleLearnerCategories: ['PROFESSIONAL'],
     plannedHours: '',
     registrationMonthlyFee: '',
     startDate: '',
@@ -81,22 +96,55 @@ export function CoursesPage() {
   const { user } = useAuth();
   const role: Role = user?.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : user?.role === 'ORG_ADMIN' ? 'ORG_ADMIN' : 'TUTOR';
   const { organizationId } = useParams();
-  const base = role === 'SUPER_ADMIN'
+  const isPlatformScope = role === 'SUPER_ADMIN' && !organizationId;
+  const base = isPlatformScope
+    ? '/super-admin/courses'
+    : role === 'SUPER_ADMIN'
     ? `/super-admin/organizations/${encodeURIComponent(organizationId ?? '')}/courses`
     : routeForRole(role);
   const apiBase = role === 'SUPER_ADMIN' ? base : '/courses';
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [showOrganizationPicker, setShowOrganizationPicker] = useState(false);
+  const [selectedOrganizationId, setSelectedOrganizationId] = useState('');
   const search = searchParams.get('search') ?? '';
   const status = searchParams.get('status') ?? '';
+  const category = searchParams.get('category') ?? '';
   const page = Math.max(1, Number(searchParams.get('page') ?? 1) || 1);
   const query = useQuery({
-    queryKey: ['courses', role, search, status],
-    queryFn: () => api<{ courses: Course[] }>(`${apiBase}?${new URLSearchParams({ ...(search ? { search } : {}), ...(status ? { status } : {}) })}`),
+    queryKey: ['courses', role, organizationId ?? 'all', search, status, category],
+    queryFn: () => api<{ courses: Course[] }>(`${apiBase}?${new URLSearchParams({
+      ...(search ? { search } : {}),
+      ...(status ? { status } : {}),
+      ...(category ? { category } : {}),
+    })}`),
   });
+  const organizations = useQuery({
+    queryKey: ['super-admin-organizations', 'course-creation'],
+    queryFn: () => api<{ organizations: Array<{ id: string; name: string; code: string; status: string }> }>('/super-admin/organizations'),
+    enabled: isPlatformScope && showOrganizationPicker,
+  });
+  const availableOrganizations = (organizations.data?.organizations ?? []).filter(({ status: organizationStatus }) =>
+    organizationStatus === 'ACTIVE' || organizationStatus === 'APPROVED');
   const courses = query.data?.courses ?? [];
   const pageSize = 8;
   const pageCount = Math.max(1, Math.ceil(courses.length / pageSize));
   const visibleCourses = courses.slice((page - 1) * pageSize, page * pageSize);
+  const queryClient = useQueryClient();
+  const [actionError, setActionError] = useState('');
+  const archiveMutation = useMutation({
+    mutationFn: ({ courseId, targetOrganizationId }: { courseId: string; targetOrganizationId?: string }) => {
+      const scopedBase = isPlatformScope
+        ? `/super-admin/organizations/${encodeURIComponent(targetOrganizationId ?? '')}/courses`
+        : apiBase;
+      return api(`${scopedBase}/${courseId}/archive`, { method: 'POST' });
+    },
+    onSuccess: async () => {
+      setActionError('');
+      await queryClient.invalidateQueries({ queryKey: ['courses'] });
+    },
+    onError: (cause) => setActionError(cause instanceof ApiError ? cause.message : 'Course could not be archived.'),
+  });
   const updateQuery = (key: string, value: string) => {
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
@@ -115,33 +163,77 @@ export function CoursesPage() {
         <p className="muted">Build course outlines, assign faculty, and track topic delivery.</p>
         <div className="directory-filters">
           <label className="field search-field"><span>Search courses</span><input className="input" value={search} onChange={(event) => updateQuery('search', event.target.value)} /></label>
+          <label className="field"><span>Student audience</span><select className="input" value={category} onChange={(event) => updateQuery('category', event.target.value)}><option value="">All categories</option>{learnerCategoryOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <label className="field"><span>Status</span><select className="input" value={status} onChange={(event) => updateQuery('status', event.target.value)}><option value="">All statuses</option><option value="DRAFT">Draft</option><option value="PUBLISHED">Published</option><option value="ARCHIVED">Archived</option></select></label>
-          {(role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <Link className="button button-primary" to={`${base}/new?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Create course</Link>}
+          {role === 'ORG_ADMIN' && <Link className="button button-primary" to={`${base}/new?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Add New Course</Link>}
+          {role === 'SUPER_ADMIN' && (isPlatformScope
+            ? <Button type="button" onClick={() => setShowOrganizationPicker(true)}>Add New Course</Button>
+            : <Link className="button button-primary" to={`${base}/new?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Add New Course</Link>)}
         </div>
         {query.isLoading && <p className="loading">Loading courses…</p>}
         {query.error && <p className="notice notice-error" role="alert">{query.error instanceof ApiError ? query.error.message : 'Courses could not be loaded.'}</p>}
-        {query.data && courses.length === 0 && <div className="card empty-state"><h2>No courses found</h2><p>{search || status ? 'Adjust your search or filters.' : 'Create a course to get started.'}</p></div>}
-        <div className="course-list">
-          {visibleCourses.map((course) => (
-            <article className="card course-card" key={course.id}>
-              <div className="course-meta"><span className={`status-pill status-${course.status.toLowerCase()}`}>{course.status}</span><span>{course.code}</span></div>
-              <h3>{course.title}</h3>
-              <p className="muted course-description">{course.category} · {course.plannedHours} planned hours</p>
-              {(role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <p className="muted course-description">First-month registration fee: {course.registrationMonthlyFee === null ? 'Not set' : new Intl.NumberFormat(undefined, { style: 'currency', currency: course.organization.currency }).format(Number(course.registrationMonthlyFee))}</p>}
-              <p className="course-description">{course.description || 'No description yet.'}</p>
-              <p className="muted course-description">Faculty: {course.instructors.map(({ instructor }) => instructor.name).join(', ') || 'None'} · {course._count.enrollments} enrollments · {course._count.notes} notes</p>
-              <div className="course-actions">
-                <Link className="button button-secondary" to={`${base}/${course.id}?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Manage course</Link>
-                {course.status !== 'ARCHIVED' && (role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <Link className="button button-ghost" to={`${base}/${course.id}/edit?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Edit</Link>}
-              </div>
-            </article>
-          ))}
-        </div>
+        {actionError && <p className="notice notice-error" role="alert">{actionError}</p>}
+        {query.data && courses.length === 0 && <div className="card empty-state"><h2>No courses found</h2><p>{search || status || category ? 'Adjust your search or filters.' : 'Create a course to get started.'}</p></div>}
+        {courses.length > 0 && <div className="table-scroll card course-management-table-scroll">
+          <table className={`data-table course-management-table${isPlatformScope ? ' course-management-table--platform' : ''}`}>
+            <thead><tr>{isPlatformScope && <th>Organization</th>}<th>Course ID</th><th>Course name</th><th>Description</th><th>Assigned Tutors</th><th>Category / Audience</th><th>Duration</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
+            <tbody>{visibleCourses.map((course) => <tr key={course.id}>
+              {isPlatformScope && <td>{course.organization.name}<small>{course.organization.code}</small></td>}
+              <td><code title={course.id}>{course.id.slice(0, 12)}</code><small className="course-code">{course.code}</small></td>
+              <td><strong>{course.title}</strong></td>
+              <td className="course-management-description">{course.description || 'No description provided.'}</td>
+              <td>{course.instructors.map(({ instructor }) => instructor.name).join(', ') || 'No Tutors assigned'}</td>
+              <td><strong>{course.category}</strong><small>{course.eligibleLearnerCategories.map(learnerCategoryName).join(', ')}</small></td>
+              <td>{course.plannedHours} planned hours<small>{new Date(course.startDate).toLocaleDateString()} – {new Date(course.endDate).toLocaleDateString()}</small></td>
+              <td><span className={`status-pill status-${course.status.toLowerCase()}`}>{course.status}</span></td>
+              <td>{new Date(course.createdAt).toLocaleDateString()}</td>
+              <td className="table-actions">
+                <Link className="button button-secondary" to={`${isPlatformScope
+                  ? `/super-admin/organizations/${encodeURIComponent(course.organization.id ?? '')}/courses`
+                  : base}/${course.id}?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>View</Link>
+                {course.status !== 'ARCHIVED' && (role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <>
+                  <Link className="button button-ghost" to={`${isPlatformScope
+                    ? `/super-admin/organizations/${encodeURIComponent(course.organization.id ?? '')}/courses`
+                    : base}/${course.id}/edit?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Edit</Link>
+                  <Button type="button" variant="danger" disabled={archiveMutation.isPending} onClick={() => {
+                    if (window.confirm(`Archive ${course.title}? Existing course records and enrollments will be preserved.`)) {
+                      archiveMutation.mutate({ courseId: course.id, targetOrganizationId: course.organization.id });
+                    }
+                  }}>Archive</Button>
+                </>}
+              </td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
         {courses.length > pageSize && <nav className="pagination" aria-label="Course pages">
           <Button variant="secondary" disabled={page <= 1} onClick={() => updateQuery('page', String(page - 1))}>Previous</Button>
           <span>Page {page} of {pageCount}</span>
           <Button variant="secondary" disabled={page >= pageCount} onClick={() => updateQuery('page', String(page + 1))}>Next</Button>
         </nav>}
+        {showOrganizationPicker && <div className="dialog-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setShowOrganizationPicker(false);
+        }}>
+          <section className="dialog card detail-dialog" role="dialog" aria-modal="true" aria-labelledby="course-organization-title">
+            <h2 id="course-organization-title">Choose an organization</h2>
+            <p className="muted">Courses are created within an organization so Tutor assignments and student access remain tenant-scoped.</p>
+            {organizations.isLoading && <p className="loading" role="status">Loading organizations…</p>}
+            {organizations.error && <p className="notice notice-error" role="alert">{organizations.error instanceof ApiError ? organizations.error.message : 'Organizations could not be loaded.'}</p>}
+            {organizations.data && availableOrganizations.length === 0 && <p className="muted">No active organizations are available for course creation.</p>}
+            {availableOrganizations.length > 0 && <label className="field">
+              <span>Organization</span>
+              <select className="input" value={selectedOrganizationId} onChange={(event) => setSelectedOrganizationId(event.target.value)}>
+                <option value="">Select an organization</option>
+                {availableOrganizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name} ({organization.code})</option>)}
+              </select>
+            </label>}
+            <div className="row-actions">
+              <Button type="button" disabled={!selectedOrganizationId} onClick={() => navigate(
+                `/super-admin/organizations/${encodeURIComponent(selectedOrganizationId)}/courses/new?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`,
+              )}>Continue</Button>
+              <Button type="button" variant="secondary" onClick={() => setShowOrganizationPicker(false)}>Cancel</Button>
+            </div>
+          </section>
+        </div>}
       </section>
     </div>
   );
@@ -172,6 +264,7 @@ export function CourseFormPage() {
   const [form, setForm] = useState<CourseForm>(() => emptyForm([], role, user?.id));
   const [baseline, setBaseline] = useState('');
   const [error, setError] = useState('');
+  const [instructorSearch, setInstructorSearch] = useState('');
   const queryClient = useQueryClient();
   useEffect(() => {
     if (courseQuery.data) {
@@ -182,6 +275,9 @@ export function CourseFormPage() {
         description: course.description ?? '',
         thumbnailUrl: course.thumbnailUrl ?? '',
         category: course.category,
+        eligibleLearnerCategories: course.eligibleLearnerCategories?.length
+          ? course.eligibleLearnerCategories
+          : [course.learnerCategory],
         plannedHours: String(course.plannedHours),
         registrationMonthlyFee: course.registrationMonthlyFee === null ? '' : String(course.registrationMonthlyFee),
         startDate: course.startDate.slice(0, 10),
@@ -211,6 +307,10 @@ export function CourseFormPage() {
         minimumAttendancePercent: Number(form.minimumAttendancePercent),
         description: form.description || null,
         thumbnailUrl: form.thumbnailUrl || null,
+        ...((role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') ? {
+          learnerCategory: form.eligibleLearnerCategories[0] ?? 'PROFESSIONAL',
+          eligibleLearnerCategories: form.eligibleLearnerCategories,
+        } : {}),
         ...(role === 'ORG_ADMIN' || role === 'SUPER_ADMIN'
           ? { registrationMonthlyFee: form.registrationMonthlyFee.trim() ? Number(form.registrationMonthlyFee) : null }
           : {}),
@@ -228,18 +328,11 @@ export function CourseFormPage() {
   });
   const update = <K extends keyof CourseForm>(key: K, value: CourseForm[K]) => setForm((current) => ({ ...current, [key]: value }));
   const selectedCourse = courseQuery.data?.course;
-  const pageTitle = courseId ? 'Edit course' : 'Create course';
+  const pageTitle = courseId ? 'Edit course' : 'Add New Course';
   const backTo = returnTo || base;
   const invalidDateOrder = Boolean(form.startDate && form.endDate && form.endDate < form.startDate);
-  const instructorChecks = instructors.map((instructor) => (
-    <label key={instructor.id} className="course-instructor-option">
-      <input type="checkbox" checked={form.instructorIds.includes(instructor.id)} disabled={role === 'TUTOR'}
-        onChange={(event) => update('instructorIds', event.target.checked
-          ? [...form.instructorIds, instructor.id]
-          : form.instructorIds.filter((id) => id !== instructor.id))} />
-      <span>{instructor.name}</span>
-    </label>
-  ));
+  const selectedInstructors = instructors.filter(({ id }) => form.instructorIds.includes(id));
+  const filteredInstructors = instructors.filter(({ name }) => name.toLowerCase().includes(instructorSearch.trim().toLowerCase()));
 
   return (
     <div className="portal-layout">
@@ -247,7 +340,9 @@ export function CourseFormPage() {
       <section className="portal-content">
         <PageHeader title={pageTitle} backTo={backTo} breadcrumbs={['Courses', selectedCourse?.title ?? pageTitle]} hasUnsavedChanges={dirty} />
         {courseQuery.isLoading && <p className="loading">Loading course…</p>}
-        {(courseQuery.error || instructorQuery.error) && <p className="notice notice-error" role="alert">Course form data could not be loaded.</p>}
+        {(courseQuery.error || instructorQuery.error) && <p className="notice notice-error" role="alert">
+          {[courseQuery.error, instructorQuery.error].filter(Boolean).map((cause) => cause instanceof ApiError ? cause.message : 'Course form data could not be loaded.').join(' ')}
+        </p>}
         {(instructorQuery.data || !courseId) && <form className="card course-editor course-form" onSubmit={(event) => { event.preventDefault(); setError(''); mutation.mutate(); }}>
           <div className="form-grid">
             <Field label="Course code" value={form.code} onChange={(event) => update('code', event.target.value.toUpperCase())} required maxLength={24} />
@@ -259,15 +354,58 @@ export function CourseFormPage() {
             <Field label="Minimum attendance (%)" type="number" min={0} max={100} value={form.minimumAttendancePercent} onChange={(event) => update('minimumAttendancePercent', event.target.value)} required />
             {(role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <Field label="First-month registration fee (organization currency)" type="number" min={0.01} step="0.01" value={form.registrationMonthlyFee} onChange={(event) => update('registrationMonthlyFee', event.target.value)} />}
           </div>
+          {(role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <fieldset className="course-instructor-list">
+            <legend>Available to learner categories</legend>
+            <p className="muted">Students see this course only when their registration category is selected.</p>
+            {learnerCategoryOptions.map(([value, label]) => (
+              <label key={value} className="course-instructor-option">
+                <input
+                  type="checkbox"
+                  checked={form.eligibleLearnerCategories.includes(value)}
+                  onChange={(event) => update('eligibleLearnerCategories', event.target.checked
+                    ? [...form.eligibleLearnerCategories, value]
+                    : form.eligibleLearnerCategories.filter((category) => category !== value))}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </fieldset>}
           {(role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <p className="muted">This fee is collected for the registration period only. Future renewals continue through Pay My Fee using the selected Tutor’s plan.</p>}
           <label className="field"><span>Description</span><textarea className="input textarea" value={form.description} onChange={(event) => update('description', event.target.value)} maxLength={5000} /></label>
           <Field label="Course thumbnail URL (HTTPS)" type="url" value={form.thumbnailUrl} onChange={(event) => update('thumbnailUrl', event.target.value)} maxLength={2000} />
           <label className="course-instructor-option"><input type="checkbox" checked={form.requiresAssessmentPass} onChange={(event) => update('requiresAssessmentPass', event.target.checked)} /><span>Require passing the course assessment for completion</span></label>
-          <fieldset className="course-instructor-list"><legend>Course faculty</legend>{instructors.length ? instructorChecks : <p className="muted">No approved Tutors are available.</p>}</fieldset>
+          <fieldset className="course-instructor-list"><legend>Assign Tutors</legend>
+            {instructorQuery.isLoading && <p className="loading" role="status">Loading approved Tutors…</p>}
+            {!instructorQuery.isLoading && instructors.length === 0 && <p className="muted">No approved Tutors are available.</p>}
+            {instructors.length > 0 && <>
+              <div className="selected-instructor-tags" aria-label="Selected Tutors">
+                {selectedInstructors.map((instructor) => <span className="selected-instructor-tag" key={instructor.id}>
+                  {instructor.name}
+                  {role !== 'TUTOR' && <Button type="button" variant="ghost" aria-label={`Remove ${instructor.name}`} onClick={() => update('instructorIds', form.instructorIds.filter((id) => id !== instructor.id))}>×</Button>}
+                </span>)}
+                {selectedInstructors.length === 0 && <span className="muted">No Tutors selected.</span>}
+              </div>
+              <details className="tutor-multiselect">
+                <summary>Select Tutors ({selectedInstructors.length} selected)</summary>
+                <label className="field"><span>Search Tutors</span><input className="input" type="search" value={instructorSearch} onChange={(event) => setInstructorSearch(event.target.value)} placeholder="Search by Tutor name" /></label>
+                <div className="course-instructor-options" role="group" aria-label="Available Tutors">
+                  {filteredInstructors.length
+                    ? filteredInstructors.map((instructor) => <label key={instructor.id} className="course-instructor-option">
+                      <input type="checkbox" checked={form.instructorIds.includes(instructor.id)} disabled={role === 'TUTOR'}
+                        onChange={(event) => update('instructorIds', event.target.checked
+                          ? [...form.instructorIds, instructor.id]
+                          : form.instructorIds.filter((id) => id !== instructor.id))} />
+                      <span>{instructor.name}</span>
+                    </label>)
+                    : <p className="muted">No Tutors match that search.</p>}
+                </div>
+              </details>
+            </>}
+          </fieldset>
           {invalidDateOrder && <p className="notice notice-error" role="alert">End date must be on or after the start date.</p>}
           {error && <p className="notice notice-error" role="alert">{error}</p>}
           <div className="row-actions">
-            <Button type="submit" disabled={mutation.isPending || !form.instructorIds.length || invalidDateOrder}>{mutation.isPending ? 'Saving…' : courseId ? 'Save changes' : 'Create course'}</Button>
+            <Button type="submit" disabled={mutation.isPending || !form.instructorIds.length || invalidDateOrder || ((role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && !form.eligibleLearnerCategories.length)}>{mutation.isPending ? 'Saving…' : courseId ? 'Save changes' : 'Create course'}</Button>
             <Button type="button" variant="secondary" onClick={() => {
               if (!dirty || window.confirm('Discard changes? You have unsaved changes.')) navigate(backTo);
             }} disabled={mutation.isPending}>Cancel</Button>
