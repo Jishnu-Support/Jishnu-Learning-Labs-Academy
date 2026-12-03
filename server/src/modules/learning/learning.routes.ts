@@ -13,6 +13,7 @@ import {
   assessmentQuestionIdSchema, createAssessmentSchema, createPracticeSetSchema, createQuestionImportSchema, createQuestionSchema,
   generateAssessmentQuestionsSchema,
   practiceSessionIdSchema, practiceSetIdSchema, practiceStartSchema, questionIdSchema, questionImportIdSchema,
+  attemptQuestionDocumentPageParamsSchema, questionImportPageParamsSchema,
   reorderAssessmentQuestionsSchema, updateAssessmentQuestionSchema, updateAssessmentSchema,
   updatePracticeSetSchema, updateQuestionImportSchema, updateQuestionSchema,
   assessmentProgressListSchema, assessmentProgressOverrideSchema,
@@ -32,12 +33,20 @@ const aiGenerationLimiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
 });
+const questionDocumentPageLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: env.NODE_ENV === 'test' ? 1000 : 90,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+});
 teacherRouter.get('/questions/template.csv', controller.questionTemplate);
 teacherRouter.get('/questions', controller.listQuestions);
 teacherRouter.post('/questions', validateBody(createQuestionSchema), controller.createQuestion);
 teacherRouter.post('/questions/import', controller.importQuestions);
 teacherRouter.get('/questions/imports', controller.listQuestionImports);
 teacherRouter.post('/questions/imports', questionImportUpload.single('file'), validateBody(createQuestionImportSchema), controller.createQuestionImport);
+teacherRouter.get('/questions/imports/:importId/viewer', validateParams(questionImportIdSchema), controller.getQuestionImportViewer);
+teacherRouter.get('/questions/imports/:importId/pages/:pageNumber', questionDocumentPageLimiter, validateParams(questionImportPageParamsSchema), controller.renderQuestionImportPage);
 teacherRouter.patch('/questions/imports/:importId', validateParams(questionImportIdSchema), validateBody(updateQuestionImportSchema), controller.updateQuestionImport);
 teacherRouter.post('/questions/imports/:importId/publish', validateParams(questionImportIdSchema), controller.publishQuestionImport);
 teacherRouter.delete('/questions/imports/:importId', validateParams(questionImportIdSchema), controller.deleteQuestionImport);
@@ -79,6 +88,8 @@ const submissionLimiter = rateLimit({
 studentRouter.get('/assessments', controller.studentAssessments);
 studentRouter.post('/assessments/:assessmentId/attempts', submissionLimiter, validateParams(assessmentIdSchema), controller.startAttempt);
 studentRouter.get('/attempts/:attemptId', validateParams(attemptIdSchema), controller.getAttempt);
+studentRouter.get('/attempts/:attemptId/question-document/viewer', validateParams(attemptIdSchema), controller.getStudentAttemptQuestionDocumentViewer);
+studentRouter.get('/attempts/:attemptId/question-document/pages/:pageNumber', questionDocumentPageLimiter, validateParams(attemptQuestionDocumentPageParamsSchema), controller.renderStudentAttemptQuestionDocumentPage);
 studentRouter.put('/attempts/:attemptId/answers', submissionLimiter, validateParams(attemptIdSchema), validateBody(answerSchema), controller.saveAttemptAnswer);
 studentRouter.post('/attempts/:attemptId/submit', submissionLimiter, validateParams(attemptIdSchema), controller.submitAttempt);
 studentRouter.post('/attempts/:attemptId/events', validateParams(attemptIdSchema), controller.attemptEvent);

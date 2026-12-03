@@ -7,6 +7,7 @@ import {
   createQuestionImportSchema, questionImportListQuerySchema, practiceSetListQuerySchema, regradeSchema,
   updateQuestionImportSchema,
   assessmentProgressListSchema, assessmentProgressOverrideSchema,
+  attemptQuestionDocumentPageParamsSchema, questionImportPageParamsSchema,
 } from './learning.schemas.js';
 
 function actor(req: Request) {
@@ -41,10 +42,24 @@ export const listQuestionImports: RequestHandler = async (req, res) => {
   res.json({ data: { imports: await service.listQuestionImports(actor(req), questionImportListQuerySchema.parse(req.query).courseId) } });
 };
 
+export const getQuestionImportViewer: RequestHandler = async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+  res.json({ data: { viewer: await service.getQuestionImportViewer(actor(req), param(req, 'importId')) } });
+};
+
+export const renderQuestionImportPage: RequestHandler = async (req, res) => {
+  const { importId, pageNumber } = questionImportPageParamsSchema.parse(req.params);
+  const page = await service.renderQuestionImportPage(actor(req), importId, pageNumber);
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  res.type('image/png').send(page);
+};
+
 export const createQuestionImport: RequestHandler = async (req, res) => {
   if (!req.file) throw new HttpError(400, 'Choose a PDF, JPEG, DOC, or DOCX file to upload');
-  const { courseId } = createQuestionImportSchema.parse(req.body);
-  const questionImport = await service.createQuestionImport(actor(req), courseId, req.file);
+  const { courseId, questionOnlyConfirmed } = createQuestionImportSchema.parse(req.body);
+  const questionImport = await service.createQuestionImport(actor(req), courseId, req.file, questionOnlyConfirmed);
   res.status(201).json({ data: { import: questionImport } });
 };
 
@@ -222,6 +237,20 @@ export const startAttempt: RequestHandler = async (req, res) => {
 
 export const getAttempt: RequestHandler = async (req, res) => {
   res.json({ data: { attempt: await service.getAttempt(actor(req), param(req, 'attemptId')) } });
+};
+
+export const getStudentAttemptQuestionDocumentViewer: RequestHandler = async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+  res.json({ data: { viewer: await service.getStudentAttemptQuestionDocumentViewer(actor(req), param(req, 'attemptId')) } });
+};
+
+export const renderStudentAttemptQuestionDocumentPage: RequestHandler = async (req, res) => {
+  const { attemptId, pageNumber } = attemptQuestionDocumentPageParamsSchema.parse(req.params);
+  const page = await service.renderStudentAttemptQuestionDocumentPage(actor(req), attemptId, pageNumber);
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  res.type('image/png').send(page);
 };
 
 export const saveAttemptAnswer: RequestHandler = async (req, res) => {

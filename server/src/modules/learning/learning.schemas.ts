@@ -86,11 +86,25 @@ export const generatedAssessmentQuestionSchema = z.object({
 
 export const questionIdSchema = z.object({ questionId: z.string().cuid() });
 export const questionImportIdSchema = z.object({ importId: z.string().min(1).max(64) });
-export const createQuestionImportSchema = z.object({ courseId: z.string().cuid() });
+export const createQuestionImportSchema = z.object({
+  courseId: z.string().cuid(),
+  questionOnlyConfirmed: z.preprocess(
+    (value) => value === 'true' ? true : value === 'false' ? false : value,
+    z.boolean().default(false),
+  ),
+});
 export const questionImportListQuerySchema = z.object({ courseId: z.string().cuid().optional() });
 export const assessmentIdSchema = z.object({ assessmentId: z.string().cuid() });
 export const assessmentQuestionIdSchema = z.object({ assessmentId: z.string().cuid(), questionId: z.string().cuid() });
 export const attemptIdSchema = z.object({ attemptId: z.string().cuid() });
+export const questionImportPageParamsSchema = z.object({
+  importId: z.string().min(1).max(64),
+  pageNumber: z.coerce.number().int().min(1).max(2000),
+});
+export const attemptQuestionDocumentPageParamsSchema = z.object({
+  attemptId: z.string().cuid(),
+  pageNumber: z.coerce.number().int().min(1).max(2000),
+});
 export const practiceSessionIdSchema = z.object({ sessionId: z.string().cuid() });
 export const practiceSetIdSchema = z.object({ setId: z.string().cuid() });
 
@@ -135,6 +149,7 @@ const assessmentFields = {
   totalMarks: z.number().int().min(1).max(10000),
   passMark: z.number().int().min(0).max(10000),
   durationMinutes: z.number().int().min(1).max(1440),
+  questionImportId: z.string().min(1).max(64).nullable().optional(),
   opensAt: z.iso.datetime().nullable().optional(),
   closesAt: z.iso.datetime().nullable().optional(),
   maxAttempts: z.number().int().min(1).max(20).default(1),

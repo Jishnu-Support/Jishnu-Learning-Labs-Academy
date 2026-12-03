@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
 import { Button } from '../components/ui/button';
+import { DurationFields } from '../components/duration-fields';
+import { AssessmentQuestionDocumentField, type AssessmentQuestionDocument } from '../components/assessment-question-document';
 import { ApiError, api } from '../lib/api';
 
 type Course = { id: string; code: string; title: string };
@@ -52,6 +54,7 @@ export function TutorCourseAssessmentPage() {
   const [instructions, setInstructions] = useState('');
   const [passMark, setPassMark] = useState('1');
   const [durationMinutes, setDurationMinutes] = useState('30');
+  const [questionDocument, setQuestionDocument] = useState<AssessmentQuestionDocument | null>(null);
   const [questions, setQuestions] = useState<DraftQuestion[]>([blankQuestion()]);
   const [topic, setTopic] = useState('');
   const [questionCount, setQuestionCount] = useState('5');
@@ -102,6 +105,7 @@ export function TutorCourseAssessmentPage() {
           totalMarks: marks,
           passMark: Number(passMark),
           durationMinutes: Number(durationMinutes),
+          questionImportId: questionDocument?.id ?? null,
           questions: cleanQuestions,
         }),
       });
@@ -164,10 +168,16 @@ export function TutorCourseAssessmentPage() {
           <section className="card form-grid">
             <h2 className="form-grid-span">{mode === 'ai' ? 'Review assessment' : 'Assessment details'}</h2>
             <label className="field"><span>Assessment title</span><input className="input" required minLength={2} maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-            <label className="field"><span>Duration (minutes)</span><input className="input" type="number" min={1} max={1440} required value={durationMinutes} onChange={(event) => setDurationMinutes(event.target.value)} /></label>
+            <DurationFields value={durationMinutes} onChange={setDurationMinutes} label="Assessment duration" />
             <label className="field"><span>Pass mark (of {totalMarks})</span><input className="input" type="number" min={0} max={totalMarks} required value={passMark} onChange={(event) => setPassMark(event.target.value)} /></label>
             <label className="field form-grid-span"><span>Instructions (optional)</span><textarea className="input" maxLength={5000} value={instructions} onChange={(event) => setInstructions(event.target.value)} /></label>
           </section>
+          <AssessmentQuestionDocumentField
+            teacherBase="/learning/teacher"
+            courseId={courseId}
+            document={questionDocument}
+            onChange={setQuestionDocument}
+          />
           {questions.map((question, index) => <section className="card form-grid" key={index}>
             <div className="list-heading form-grid-span"><h2>Question {index + 1}</h2>{questions.length > 1 && <Button type="button" variant="danger" onClick={() => setQuestions((current) => current.filter((_item, itemIndex) => itemIndex !== index))}>Remove</Button>}</div>
             <label className="field form-grid-span"><span>Question</span><textarea className="input" required minLength={2} maxLength={4000} value={question.prompt} onChange={(event) => updateQuestion(index, { prompt: event.target.value })} /></label>
@@ -180,7 +190,7 @@ export function TutorCourseAssessmentPage() {
           </section>)}
           <div className="button-row">
             {mode === 'manual' && <Button type="button" variant="secondary" onClick={() => setQuestions((current) => [...current, blankQuestion()])}>Add question</Button>}
-            <Button type="submit" disabled={create.isPending || !questions.length}>{create.isPending ? 'Saving…' : 'Save as draft'}</Button>
+            <Button type="submit" disabled={create.isPending || !questions.length || !Number.isInteger(Number(durationMinutes)) || Number(durationMinutes) < 1 || Number(durationMinutes) > 1440}>{create.isPending ? 'Saving…' : 'Save as draft'}</Button>
           </div>
           {create.isError && <p className="notice notice-error" role="alert">{errorText(create.error)}</p>}
           {createdAssessment && <section className="card notice-success" role="status">

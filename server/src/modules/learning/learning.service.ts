@@ -9,10 +9,14 @@ import { extname } from 'node:path';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { prisma } from '../../config/prisma.js';
+import { logger } from '../../config/logger.js';
 import { HttpError } from '../../utils/http-error.js';
 import { notifyAfterCommit, notifyCourseStudents, notifyUsers } from '../notifications/notifications.service.js';
 import { canAccessContent, requireContentAccess } from '../student-portal/content-access.service.js';
 import { tryIssueStudentCertificate } from '../student-portal/student-portal.service.js';
+import {
+  convertOfficeDocumentToPdf, countDocumentPages, renderDocumentPage,
+} from '../student-portal/library-document.service.js';
 import { localMediaStorage } from '../media/media.storage.js';
 import {
   generatedAssessmentQuestionSchema, importedQuestionDraftSchema, questionSchema,
@@ -37,6 +41,7 @@ type AssessmentInput = {
   passingPercentage?: number;
   manuallyLocked?: boolean;
   finalUnlockMode?: FinalReviewUnlockMode;
+  questionImportId?: string | null;
 };
 type PracticeSetInput = {
   courseId?: string;
@@ -48,7 +53,7 @@ type PracticeSetInput = {
   published?: boolean;
 };
 type ImportedQuestionDraft = z.infer<typeof importedQuestionDraftSchema>;
-type QuestionImportUpload = { originalname: string; buffer: Buffer };
+type QuestionImportUpload = { originalname: string; mimetype: string; buffer: Buffer };
 type SnapshotQuestion = {
   id: string; type: QuestionType; prompt: string; options: unknown; correctAnswer: unknown;
   explanation: string | null; marks: number; topic: string; difficulty: QuestionDifficulty;
@@ -493,7 +498,9 @@ function safeQuestionImport(record: {
   courseId: string;
   createdById: string;
   originalName: string;
+  mimeType?: string | null;
   storageKey: string;
+  questionOnlyConfirmed?: boolean;
   questions: Prisma.JsonValue;
   publishedQuestionIds: Prisma.JsonValue | null;
   status: PracticeQuestionImportStatus;
@@ -504,6 +511,8 @@ function safeQuestionImport(record: {
     id: record.id,
     courseId: record.courseId,
     originalName: record.originalName,
+    mimeType: record.mimeType ?? null,
+    questionOnlyConfirmed: record.questionOnlyConfirmed ?? false,
     questions: record.questions,
     publishedQuestionIds: record.publishedQuestionIds,
     status: record.status,
@@ -512,12 +521,24 @@ function safeQuestionImport(record: {
   };
 }
 
+function questionDocumentMimeType(extension: string) {
+  switch (extension) {
+    case '.pdf': return 'application/pdf';
+    case '.jpg':
+    case '.jpeg': return 'image/jpeg';
+    case '.doc': return 'application/msword';
+    case '.docx': return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    default: throw new HttpError(415, 'Upload a PDF, JPEG/JPG, DOC, or DOCX file');
+  }
+}
+
 export async function listQuestionImports(actor: Actor, courseId?: string) {
   assertTeacher(actor);
   if (courseId) await managedCourse(actor, courseId);
   const imports = await prisma.practiceQuestionImport.findMany({
     where: {
       organizationId: actor.organizationId,
+      assessmentId: null,
       ...(courseId ? { courseId } : {}),
       ...(actor.role === Role.TUTOR ? { course: { instructors: { some: { instructorId: actor.userId } } } } : {}),
     },
@@ -527,7 +548,12 @@ export async function listQuestionImports(actor: Actor, courseId?: string) {
   return imports.map(({ course, ...record }) => ({ ...safeQuestionImport(record), course }));
 }
 
-export async function createQuestionImport(actor: Actor, courseId: string, file: QuestionImportUpload) {
+export async function createQuestionImport(
+  actor: Actor,
+  courseId: string,
+  file: QuestionImportUpload,
+  questionOnlyConfirmed = false,
+) {
   assertTeacher(actor);
   await managedCourse(actor, courseId);
   const originalName = safeQuestionImportFileName(file.originalname);
@@ -553,8 +579,10 @@ export async function createQuestionImport(actor: Actor, courseId: string, file:
           courseId,
           createdById: actor.userId,
           originalName,
+          mimeType: questionDocumentMimeType(extname(originalName).toLowerCase()),
           storageKey: adoptedKey,
           questions: json(validatedQuestions),
+          questionOnlyConfirmed,
         },
       });
       await audit(tx, actor, 'PRACTICE_QUESTION_IMPORT_CREATED', 'PracticeQuestionImport', saved.id, {
@@ -577,6 +605,7 @@ export async function updateQuestionImport(actor: Actor, importId: string, quest
     where: {
       id: importId,
       organizationId: actor.organizationId,
+      assessmentId: null,
       status: PracticeQuestionImportStatus.DRAFT,
       ...(actor.role === Role.TUTOR ? { course: { instructors: { some: { instructorId: actor.userId } } } } : {}),
     },
@@ -596,6 +625,7 @@ export async function publishQuestionImport(actor: Actor, importId: string) {
     where: {
       id: importId,
       organizationId: actor.organizationId,
+      assessmentId: null,
       status: PracticeQuestionImportStatus.DRAFT,
       ...(actor.role === Role.TUTOR ? { course: { instructors: { some: { instructorId: actor.userId } } } } : {}),
     },
@@ -645,10 +675,11 @@ export async function deleteQuestionImport(actor: Actor, importId: string) {
     where: {
       id: importId,
       organizationId: actor.organizationId,
+      assessmentId: null,
       status: PracticeQuestionImportStatus.DRAFT,
       ...(actor.role === Role.TUTOR ? { course: { instructors: { some: { instructorId: actor.userId } } } } : {}),
     },
-    select: { id: true, storageKey: true },
+    select: { id: true, storageKey: true, renderedStorageKey: true },
   });
   if (!current) throw new HttpError(404, 'Draft practice question import not found');
   await prisma.$transaction(async (tx) => {
@@ -656,6 +687,173 @@ export async function deleteQuestionImport(actor: Actor, importId: string) {
     await audit(tx, actor, 'PRACTICE_QUESTION_IMPORT_DELETED', 'PracticeQuestionImport', current.id);
   });
   await localMediaStorage.removeKey(current.storageKey);
+  if (current.renderedStorageKey) await localMediaStorage.removeKey(current.renderedStorageKey);
+}
+
+async function findManagedQuestionImport(actor: Actor, importId: string) {
+  assertTeacher(actor);
+  const record = await prisma.practiceQuestionImport.findFirst({
+    where: {
+      id: importId,
+      organizationId: actor.organizationId,
+      ...(actor.role === Role.TUTOR ? {
+        createdById: actor.userId,
+        course: { instructors: { some: { instructorId: actor.userId } } },
+      } : {}),
+    },
+  });
+  if (!record) throw new HttpError(404, 'Question document not found');
+  return record;
+}
+
+async function saveRenderedQuestionDocument(organizationId: string, importId: string, buffer: Buffer) {
+  const incoming = await localMediaStorage.createIncomingFile();
+  let storageKey: string | undefined;
+  try {
+    await localMediaStorage.writeIncoming(Readable.from([buffer]), incoming.path, 40 * 1024 * 1024);
+    storageKey = await localMediaStorage.adoptIncoming(incoming.path, organizationId, `${importId}-rendered`, '.pdf');
+    return storageKey;
+  } catch (error) {
+    if (storageKey) await localMediaStorage.removeKey(storageKey);
+    else await localMediaStorage.removeIncoming(incoming.path);
+    throw error;
+  }
+}
+
+async function readQuestionDocument(record: {
+  id: string;
+  organizationId: string;
+  originalName: string;
+  storageKey: string;
+  renderedStorageKey: string | null;
+}) {
+  if (record.renderedStorageKey) {
+    return { buffer: await localMediaStorage.readKey(record.renderedStorageKey), mimeType: 'application/pdf' };
+  }
+  const extension = extname(record.originalName).toLowerCase();
+  const mimeType = questionDocumentMimeType(extension);
+  const original = await localMediaStorage.readKey(record.storageKey);
+  if (extension !== '.doc' && extension !== '.docx') return { buffer: original, mimeType };
+
+  const pdf = await convertOfficeDocumentToPdf({
+    buffer: original,
+    originalName: record.originalName,
+    mimeType,
+    extension,
+  });
+  const renderedStorageKey = await saveRenderedQuestionDocument(record.organizationId, record.id, pdf);
+  const updated = await prisma.practiceQuestionImport.updateMany({
+    where: { id: record.id, organizationId: record.organizationId, renderedStorageKey: null },
+    data: { renderedStorageKey },
+  });
+  if (updated.count === 1) return { buffer: pdf, mimeType: 'application/pdf' };
+
+  await localMediaStorage.removeKey(renderedStorageKey);
+  const saved = await prisma.practiceQuestionImport.findFirst({
+    where: { id: record.id, organizationId: record.organizationId },
+    select: { renderedStorageKey: true },
+  });
+  if (!saved?.renderedStorageKey) throw new HttpError(404, 'Question document not found');
+  return { buffer: await localMediaStorage.readKey(saved.renderedStorageKey), mimeType: 'application/pdf' };
+}
+
+async function viewerWatermark(actor: Actor) {
+  const user = await prisma.user.findUnique({
+    where: { id: actor.userId },
+    select: {
+      name: true,
+      studentProfile: { select: { studentId: true } },
+      tutorProfile: { select: { tutorId: true } },
+    },
+  });
+  if (!user) throw new HttpError(404, 'Viewer identity not found');
+  const identifier = actor.role === Role.STUDENT
+    ? user.studentProfile?.studentId
+    : actor.role === Role.TUTOR
+      ? user.tutorProfile?.tutorId
+      : actor.role;
+  return `${user.name} · ${identifier ?? actor.userId}`;
+}
+
+export async function getQuestionImportViewer(actor: Actor, importId: string) {
+  const record = await findManagedQuestionImport(actor, importId);
+  const document = await readQuestionDocument(record);
+  const pageCount = await countDocumentPages(document);
+  return { originalName: record.originalName, pageCount, pageMimeType: 'image/png' };
+}
+
+export async function renderQuestionImportPage(actor: Actor, importId: string, pageNumber: number) {
+  const record = await findManagedQuestionImport(actor, importId);
+  const document = await readQuestionDocument(record);
+  try {
+    return await renderDocumentPage({
+      ...document,
+      pageNumber,
+      watermark: await viewerWatermark(actor),
+    });
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    logger.warn({ err: error, importId, pageNumber }, 'Unable to render a tutor question document page');
+    throw new HttpError(422, 'This question document page could not be rendered');
+  }
+}
+
+async function studentAttemptQuestionDocument(actor: Actor, attemptId: string) {
+  if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');
+  const attempt = await prisma.assessmentAttempt.findFirst({
+    where: { id: attemptId, organizationId: actor.organizationId, studentId: actor.userId },
+    select: {
+      id: true,
+      status: true,
+      expiresAt: true,
+      assessment: {
+        select: {
+          courseId: true,
+          questionDocument: {
+            select: { id: true, organizationId: true, originalName: true, storageKey: true, renderedStorageKey: true, questionOnlyConfirmed: true },
+          },
+        },
+      },
+    },
+  });
+  if (!attempt) throw new HttpError(404, 'Assessment attempt not found');
+  await requireContentAccess({
+    organizationId: actor.organizationId,
+    userId: actor.userId,
+    role: actor.role,
+    courseId: attempt.assessment.courseId,
+    published: true,
+  });
+  await expireIfNeeded({ ...attempt, organizationId: actor.organizationId });
+  if (attempt.status !== AssessmentAttemptStatus.IN_PROGRESS || attempt.expiresAt <= new Date()) {
+    throw new HttpError(409, 'Assessment time has expired or the attempt is no longer active');
+  }
+  const document = attempt.assessment.questionDocument;
+  if (!document || !document.questionOnlyConfirmed) throw new HttpError(404, 'No student question document is available');
+  return document;
+}
+
+export async function getStudentAttemptQuestionDocumentViewer(actor: Actor, attemptId: string) {
+  const record = await studentAttemptQuestionDocument(actor, attemptId);
+  const document = await readQuestionDocument(record);
+  const pageCount = await countDocumentPages(document);
+  return { originalName: record.originalName, pageCount, pageMimeType: 'image/png' };
+}
+
+export async function renderStudentAttemptQuestionDocumentPage(actor: Actor, attemptId: string, pageNumber: number) {
+  const record = await studentAttemptQuestionDocument(actor, attemptId);
+  const document = await readQuestionDocument(record);
+  try {
+    return await renderDocumentPage({
+      ...document,
+      pageNumber,
+      watermark: await viewerWatermark(actor),
+    });
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    logger.warn({ err: error, attemptId, pageNumber }, 'Unable to render a student assessment question page');
+    throw new HttpError(422, 'This question document page could not be rendered');
+  }
 }
 
 function assessmentData(input: AssessmentInput) {
@@ -826,7 +1024,11 @@ async function managedAssessment(actor: Actor, assessmentId: string) {
         createdById: actor.userId,
         course: { instructors: { some: { instructorId: actor.userId } } },
       } : {}) },
-    include: { questions: { orderBy: { order: 'asc' } }, course: { select: { id: true, code: true, title: true } } },
+    include: {
+      questions: { orderBy: { order: 'asc' } },
+      course: { select: { id: true, code: true, title: true } },
+      questionDocument: { select: { id: true, originalName: true, mimeType: true, questionOnlyConfirmed: true } },
+    },
   });
   if (!assessment) throw new HttpError(404, 'Assessment not found');
   return assessment;
@@ -951,9 +1153,14 @@ export async function listAssessments(actor: Actor) {
         course: { instructors: { some: { instructorId: actor.userId } } },
       } : {}),
     },
-    include: { course: { select: { id: true, code: true, title: true } }, _count: { select: { questions: true, attempts: true } } },
+    include: {
+      course: { select: { id: true, code: true, title: true } },
+      questionDocument: { select: { id: true, originalName: true, mimeType: true, questionOnlyConfirmed: true } },
+      _count: { select: { questions: true, attempts: true } },
+    },
     orderBy: { createdAt: 'desc' },
   });
+  return items;
 }
 
 export async function getAssessment(actor: Actor, assessmentId: string) {
@@ -969,6 +1176,22 @@ export async function createAssessment(actor: Actor, input: AssessmentInput & { 
     await validateQuestionSource(actor, input.courseId, question.sourceQuestionId);
   }
   return prisma.$transaction(async (tx) => {
+    let questionDocumentId: string | null = null;
+    if (input.questionImportId) {
+      const questionDocument = await tx.practiceQuestionImport.findFirst({
+        where: {
+          id: input.questionImportId,
+          organizationId: actor.organizationId,
+          courseId: input.courseId,
+          assessmentId: null,
+          questionOnlyConfirmed: true,
+          ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),
+        },
+        select: { id: true },
+      });
+      if (!questionDocument) throw new HttpError(404, 'Confirmed question document not found for this course');
+      questionDocumentId = questionDocument.id;
+    }
     const assessment = await tx.assessment.create({
       data: {
         organizationId: actor.organizationId, courseId: input.courseId, createdById: actor.userId,
@@ -987,6 +1210,12 @@ export async function createAssessment(actor: Actor, input: AssessmentInput & { 
         finalUnlockMode: input.finalUnlockMode ?? 'ALL_MOCKS_COMPLETED',
       },
     });
+    if (questionDocumentId) {
+      await tx.practiceQuestionImport.update({
+        where: { id: questionDocumentId },
+        data: { assessmentId: assessment.id },
+      });
+    }
     if (input.questions.length) {
       await tx.assessmentQuestion.createMany({
         data: input.questions.map((question, index) => ({
@@ -1000,7 +1229,13 @@ export async function createAssessment(actor: Actor, input: AssessmentInput & { 
       });
     }
     await audit(tx, actor, 'ASSESSMENT_CREATED', 'Assessment', assessment.id, { courseId: input.courseId });
-    return tx.assessment.findUniqueOrThrow({ where: { id: assessment.id }, include: { questions: { orderBy: { order: 'asc' } } } });
+    return tx.assessment.findUniqueOrThrow({
+      where: { id: assessment.id },
+      include: {
+        questions: { orderBy: { order: 'asc' } },
+        questionDocument: { select: { id: true, originalName: true, mimeType: true, questionOnlyConfirmed: true } },
+      },
+    });
   });
 }
 
@@ -1010,11 +1245,58 @@ export async function updateAssessment(actor: Actor, assessmentId: string, input
   const data = assessmentData(input);
   const totalMarks = input.totalMarks ?? assessment.totalMarks;
   if (input.passMark !== undefined && input.passMark > totalMarks) throw new HttpError(400, 'Pass mark cannot exceed total marks');
-  return prisma.$transaction(async (tx) => {
+  const removedStorageKeys: string[] = [];
+  const updated = await prisma.$transaction(async (tx) => {
+    let nextQuestionDocumentId: string | null | undefined;
+    if (input.questionImportId !== undefined) {
+      nextQuestionDocumentId = input.questionImportId;
+      if (nextQuestionDocumentId && nextQuestionDocumentId !== assessment.questionDocument?.id) {
+        const questionDocument = await tx.practiceQuestionImport.findFirst({
+          where: {
+            id: nextQuestionDocumentId,
+            organizationId: actor.organizationId,
+            courseId: assessment.courseId,
+            assessmentId: null,
+            questionOnlyConfirmed: true,
+            ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),
+          },
+          select: { id: true },
+        });
+        if (!questionDocument) throw new HttpError(404, 'Confirmed question document not found for this course');
+      }
+    }
     const updated = await tx.assessment.update({ where: { id: assessment.id }, data });
+    if (nextQuestionDocumentId !== undefined && nextQuestionDocumentId !== assessment.questionDocument?.id) {
+      if (assessment.questionDocument) {
+        const oldDocument = await tx.practiceQuestionImport.findFirst({
+          where: { id: assessment.questionDocument.id, organizationId: actor.organizationId },
+          select: { id: true, storageKey: true, renderedStorageKey: true },
+        });
+        if (oldDocument) {
+          await tx.practiceQuestionImport.delete({ where: { id: oldDocument.id } });
+          removedStorageKeys.push(oldDocument.storageKey);
+          if (oldDocument.renderedStorageKey) removedStorageKeys.push(oldDocument.renderedStorageKey);
+        }
+      }
+      if (nextQuestionDocumentId) {
+        await tx.practiceQuestionImport.update({
+          where: { id: nextQuestionDocumentId },
+          data: { assessmentId: assessment.id },
+        });
+      }
+    }
     await audit(tx, actor, 'ASSESSMENT_UPDATED', 'Assessment', updated.id);
-    return updated;
+    return tx.assessment.findUniqueOrThrow({
+      where: { id: updated.id },
+      include: {
+        questions: { orderBy: { order: 'asc' } },
+        course: { select: { id: true, code: true, title: true } },
+        questionDocument: { select: { id: true, originalName: true, mimeType: true, questionOnlyConfirmed: true } },
+      },
+    });
   });
+  for (const storageKey of removedStorageKeys) await localMediaStorage.removeKey(storageKey);
+  return updated;
 }
 
 export async function addAssessmentQuestion(actor: Actor, assessmentId: string, input: QuestionInput) {
@@ -1958,7 +2240,11 @@ async function expireIfNeeded(attempt: { id: string; expiresAt: Date; organizati
 async function safeAttempt(attemptId: string, organizationId: string, studentId: string) {
   const attempt = await prisma.assessmentAttempt.findFirst({
     where: { id: attemptId, organizationId, studentId },
-    include: { answers: true, assessment: { select: { id: true, courseId: true, title: true, totalMarks: true, passMark: true, resultReleaseMode: true, answerReviewAllowed: true, resultsReleasedAt: true } } },
+    include: { answers: true, assessment: { select: {
+      id: true, courseId: true, title: true, totalMarks: true, passMark: true, resultReleaseMode: true,
+      answerReviewAllowed: true, resultsReleasedAt: true,
+      questionDocument: { select: { id: true, originalName: true, questionOnlyConfirmed: true } },
+    } } },
   });
   if (!attempt) throw new HttpError(404, 'Assessment attempt not found');
   await requireContentAccess({
@@ -1971,7 +2257,11 @@ async function safeAttempt(attemptId: string, organizationId: string, studentId:
   await expireIfNeeded(attempt);
   const fresh = await prisma.assessmentAttempt.findFirstOrThrow({
     where: { id: attemptId, organizationId, studentId },
-    include: { answers: true, assessment: { select: { id: true, courseId: true, title: true, totalMarks: true, passMark: true, resultReleaseMode: true, answerReviewAllowed: true, resultsReleasedAt: true } } },
+    include: { answers: true, assessment: { select: {
+      id: true, courseId: true, title: true, totalMarks: true, passMark: true, resultReleaseMode: true,
+      answerReviewAllowed: true, resultsReleasedAt: true,
+      questionDocument: { select: { id: true, originalName: true, questionOnlyConfirmed: true } },
+    } } },
   });
   const released = fresh.assessment.resultReleaseMode === ResultReleaseMode.IMMEDIATE || Boolean(fresh.assessment.resultsReleasedAt);
   const review = fresh.status !== AssessmentAttemptStatus.IN_PROGRESS && released && fresh.assessment.answerReviewAllowed;
@@ -1993,7 +2283,12 @@ async function safeAttempt(attemptId: string, organizationId: string, studentId:
       percentage: historyReleased ? item.percentage : null,
       passed: historyReleased ? item.passed : null,
     })),
-    assessment: fresh.assessment,
+    assessment: {
+      ...fresh.assessment,
+      questionDocument: fresh.assessment.questionDocument?.questionOnlyConfirmed
+        ? { id: fresh.assessment.questionDocument.id, originalName: fresh.assessment.questionDocument.originalName }
+        : null,
+    },
     score: released ? fresh.score : null, percentage: released ? fresh.percentage : null, passed: released ? fresh.passed : null,
     questions: questions.map((question) => review
       ? { ...question, answer: answerMap.get(question.id) ?? null }

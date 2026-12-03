@@ -8,11 +8,15 @@ import {
 import { app } from '../src/app.js';
 import { env } from '../src/config/env.js';
 import { questionSchema } from '../src/modules/learning/learning.schemas.js';
+import { localMediaStorage } from '../src/modules/media/media.storage.js';
+import { createCanvas } from '@napi-rs/canvas';
+import { Readable } from 'node:stream';
 
 const prisma = new PrismaClient();
 const password = 'LearningTest!1234';
 const prefix = `l-${Date.now()}`;
 const organizationIds: string[] = [];
+const questionDocumentStorageKeys: string[] = [];
 
 async function makeOrganization(suffix: string) {
   const organization = await prisma.organization.create({
@@ -130,6 +134,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  for (const storageKey of questionDocumentStorageKeys) await localMediaStorage.removeKey(storageKey);
   if (organizationIds.length) {
     await prisma.expertSession.deleteMany({ where: { organizationId: { in: organizationIds } } });
     await prisma.course.deleteMany({ where: { organizationId: { in: organizationIds } } });
@@ -456,6 +461,104 @@ describe('SP1 practice and assessment workflows', () => {
 
     expect(response.status).toBe(415);
     expect(response.body.error.message).toMatch(/PDF|JPEG|DOC/i);
+  });
+
+  it('attaches only confirmed course documents and exposes no storage paths to students', async () => {
+    const documentId = `${prefix}-question-doc`;
+    const image = createCanvas(240, 320).toBuffer('image/jpeg');
+    const incoming = await localMediaStorage.createIncomingFile();
+    await localMediaStorage.writeIncoming(Readable.from([image]), incoming.path, image.length);
+    const storageKey = await localMediaStorage.adoptIncoming(incoming.path, organization.id, documentId, '.jpg');
+    questionDocumentStorageKeys.push(storageKey);
+    await prisma.practiceQuestionImport.create({
+      data: {
+        id: documentId,
+        organizationId: organization.id,
+        courseId,
+        createdById: instructor.id,
+        originalName: 'questions-only.jpg',
+        mimeType: 'image/jpeg',
+        storageKey,
+        questions: [],
+        questionOnlyConfirmed: true,
+      },
+    });
+    const rejectedDocumentId = `${prefix}-unconfirmed-question-doc`;
+    await prisma.practiceQuestionImport.create({
+      data: {
+        id: rejectedDocumentId,
+        organizationId: organization.id,
+        courseId,
+        createdById: instructor.id,
+        originalName: 'unconfirmed.pdf',
+        mimeType: 'application/pdf',
+        storageKey: `originals/${organization.id}/${rejectedDocumentId}/source.pdf`,
+        questions: [],
+      },
+    });
+    const requestBody = {
+      courseId,
+      title: `${prefix} document assessment`,
+      instructions: '',
+      totalMarks: 1,
+      passMark: 1,
+      durationMinutes: 90,
+      questions: [question()],
+    };
+    const unconfirmed = await request(app)
+      .post('/api/learning/teacher/assessments')
+      .set('Cookie', instructorCookie)
+      .send({ ...requestBody, questionImportId: rejectedDocumentId });
+    expect(unconfirmed.status).toBe(404);
+
+    const created = await request(app)
+      .post('/api/learning/teacher/assessments')
+      .set('Cookie', instructorCookie)
+      .send({ ...requestBody, questionImportId: documentId });
+    expect(created.status).toBe(201);
+    expect(created.body.data.assessment.questionDocument).toMatchObject({
+      id: documentId,
+      originalName: 'questions-only.jpg',
+      questionOnlyConfirmed: true,
+    });
+    expect(created.body.data.assessment.questionDocument).not.toHaveProperty('storageKey');
+    expect(created.body.data.assessment.questionDocument).not.toHaveProperty('renderedStorageKey');
+    const tutorViewer = await request(app)
+      .get(`/api/learning/teacher/questions/imports/${documentId}/viewer`)
+      .set('Cookie', instructorCookie);
+    expect(tutorViewer.status).toBe(200);
+    expect(tutorViewer.body.data.viewer.pageCount).toBe(1);
+    const tutorPage = await request(app)
+      .get(`/api/learning/teacher/questions/imports/${documentId}/pages/1`)
+      .set('Cookie', instructorCookie);
+    expect(tutorPage.status).toBe(200);
+    expect(tutorPage.type).toBe('image/png');
+
+    const assessmentId = created.body.data.assessment.id as string;
+    await request(app).post(`/api/learning/teacher/assessments/${assessmentId}/publish`).set('Cookie', instructorCookie).expect(200);
+    const started = await request(app).post(`/api/learning/student/assessments/${assessmentId}/attempts`).set('Cookie', studentCookie);
+    expect(started.status).toBe(201);
+    const attemptId = started.body.data.attempt.id as string;
+    expect(started.body.data.attempt.assessment.questionDocument).toEqual({
+      id: documentId,
+      originalName: 'questions-only.jpg',
+    });
+    expect(started.body.data.attempt.assessment.questionDocument).not.toHaveProperty('storageKey');
+    expect(started.body.data.attempt.assessment.questionDocument).not.toHaveProperty('questions');
+    expect((await request(app).get(`/api/learning/student/attempts/${attemptId}/question-document/viewer`).set('Cookie', secondStudentCookie)).status).toBe(404);
+    const studentViewer = await request(app)
+      .get(`/api/learning/student/attempts/${attemptId}/question-document/viewer`)
+      .set('Cookie', studentCookie);
+    expect(studentViewer.status).toBe(200);
+    expect(studentViewer.body.data.viewer.pageCount).toBe(1);
+    const studentPage = await request(app)
+      .get(`/api/learning/student/attempts/${attemptId}/question-document/pages/1`)
+      .set('Cookie', studentCookie);
+    expect(studentPage.status).toBe(200);
+    expect(studentPage.type).toBe('image/png');
+    expect(studentPage.headers['cache-control']).toContain('no-store');
+    await request(app).post(`/api/learning/student/attempts/${attemptId}/submit`).set('Cookie', studentCookie).expect(200);
+    expect((await request(app).get(`/api/learning/student/attempts/${attemptId}/question-document/viewer`).set('Cookie', studentCookie)).status).toBe(409);
   });
 
   it('publishes immutable snapshots, grades on the server, and enforces attempt limits', async () => {

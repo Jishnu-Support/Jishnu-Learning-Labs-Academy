@@ -5,6 +5,9 @@ import { useAuth } from '../auth/auth-context';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
 import { PracticeAnswerInput } from '../components/practice-answer-input';
+import { DurationFields } from '../components/duration-fields';
+import { AssessmentQuestionDocumentField, type AssessmentQuestionDocument } from '../components/assessment-question-document';
+import { ProtectedDocumentViewer } from '../components/protected-document-viewer';
 import { Button } from '../components/ui/button';
 import { ApiError, api } from '../lib/api';
 
@@ -31,6 +34,7 @@ type Assessment = {
   locked?: boolean;
   attempts?: Array<{ id: string; status: string; score: number | null; submittedAt: string | null; passed?: boolean | null }>;
   availability?: 'UPCOMING' | 'OPEN' | 'CLOSED';
+  questionDocument?: { id: string; originalName: string; mimeType?: string | null; questionOnlyConfirmed: boolean } | null;
 };
 type AssessmentDetail = Assessment & { questions: Array<Record<string, unknown> & { id: string }> };
 type LearningQuestion = {
@@ -73,7 +77,7 @@ type Attempt = {
   id: string; status: string; remainingSeconds: number; timeTakenSeconds: number | null;
   score: number | null; percentage: number | null; passed: boolean | null;
   history: Array<{ id: string; status: string; startedAt: string; submittedAt: string | null; score: number | null; percentage: number | null; passed: boolean | null }>;
-  assessment: { title: string; totalMarks: number; passMark: number };
+  assessment: { title: string; totalMarks: number; passMark: number; questionDocument?: { id: string; originalName: string } | null };
   questions: LearningQuestion[];
 };
 
@@ -106,6 +110,12 @@ function assessmentReturnTo(state: unknown) {
 
 function parseJsonOrText(input: string): unknown {
   try { return JSON.parse(input) as unknown; } catch { return input; }
+}
+
+function formatDuration(minutes: number) {
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return hours ? `${hours}h ${remainder}m` : `${remainder}m`;
 }
 
 function hasAnswer(value: unknown): boolean {
@@ -501,15 +511,20 @@ export function PracticeQuestionBankPage({ embeddedCourseId, apiPrefix = '' }: {
           <Field label="Title"><input className="input" value={practiceSetForm.title} onChange={(event) => setPracticeSetForm((current) => ({ ...current, title: event.target.value }))} /></Field>
           <Field label="Difficulty"><select className="input" value={practiceSetForm.difficulty} onChange={(event) => setPracticeSetForm((current) => ({ ...current, difficulty: event.target.value, topic: '', questionIds: [] }))}>{['BEGINNER', 'INTERMEDIATE', 'ADVANCED'].map((value) => <option key={value}>{value}</option>)}</select></Field>
           <Field label="Topic"><select className="input" value={practiceSetForm.topic} onChange={(event) => setPracticeSetForm((current) => ({ ...current, topic: event.target.value, questionIds: [] }))}><option value="">Select a topic</option>{[...new Set((setQuestions.data?.questions ?? []).map((question) => question.topic))].map((topic) => <option key={topic}>{topic}</option>)}</select></Field>
-          <Field label="Time limit (minutes, optional)"><input className="input" type="number" min="1" max="1440" value={practiceSetForm.timeLimitMinutes} onChange={(event) => setPracticeSetForm((current) => ({ ...current, timeLimitMinutes: event.target.value }))} placeholder="No limit" /></Field>
+          <DurationFields
+            label="Practice time limit"
+            optional
+            value={practiceSetForm.timeLimitMinutes}
+            onChange={(timeLimitMinutes) => setPracticeSetForm((current) => ({ ...current, timeLimitMinutes }))}
+          />
         </div>
         <fieldset className="practice-set-question-picker"><legend>Questions ({setQuestionOptions.length})</legend>{setQuestions.isPending ? <p className="muted">Loading questions…</p> : setQuestionOptions.length ? setQuestionOptions.map((question) => <label key={question.id}><input type="checkbox" checked={practiceSetForm.questionIds.includes(question.id)} onChange={(event) => setPracticeSetForm((current) => ({ ...current, questionIds: event.target.checked ? [...current.questionIds, question.id] : current.questionIds.filter((id) => id !== question.id) }))} /><span>{question.prompt}</span></label>) : <p className="muted">Choose a course, difficulty, and topic with active questions.</p>}</fieldset>
-        <Button type="button" disabled={createSet.isPending || !practiceSetForm.courseId || practiceSetForm.title.trim().length < 2 || !practiceSetForm.topic || !practiceSetForm.questionIds.length} onClick={() => createSet.mutate()}>{createSet.isPending ? 'Saving…' : 'Save as draft'}</Button>
+        <Button type="button" disabled={createSet.isPending || !practiceSetForm.courseId || practiceSetForm.title.trim().length < 2 || !practiceSetForm.topic || !practiceSetForm.questionIds.length || (practiceSetForm.timeLimitMinutes !== '' && (!Number.isInteger(Number(practiceSetForm.timeLimitMinutes)) || Number(practiceSetForm.timeLimitMinutes) < 1 || Number(practiceSetForm.timeLimitMinutes) > 1440))} onClick={() => createSet.mutate()}>{createSet.isPending ? 'Saving…' : 'Save as draft'}</Button>
       </div>
       {practiceSets.isError && <p className="notice notice-error" role="alert">{formatError(practiceSets.error)}</p>}
       <div className="practice-set-list">{visiblePracticeSets.map((set) => <article className="card practice-set-card" key={set.id}>
-        <div><p className="eyebrow">{set.course.code} · {set.topic} · {set.difficulty}</p><h3>{set.title}</h3><p className="muted">{set.questionCount} questions · {set.published ? 'Published' : 'Draft'} · {set.timeLimitMinutes ? `${set.timeLimitMinutes} minute limit` : 'No time limit'}</p>
-          {editingSetDurationId === set.id && <div className="practice-set-duration-editor"><Field label="Time limit in minutes"><input className="input" type="number" min="1" max="1440" value={editingSetDuration} onChange={(event) => setEditingSetDuration(event.target.value)} placeholder="No limit" /></Field><Button type="button" disabled={updateSetDuration.isPending} onClick={() => updateSetDuration.mutate(set.id)}>{updateSetDuration.isPending ? 'Saving…' : 'Save time limit'}</Button><Button type="button" variant="secondary" onClick={() => setEditingSetDurationId('')}>Cancel</Button></div>}
+        <div><p className="eyebrow">{set.course.code} · {set.topic} · {set.difficulty}</p><h3>{set.title}</h3><p className="muted">{set.questionCount} questions · {set.published ? 'Published' : 'Draft'} · {set.timeLimitMinutes ? `${formatDuration(set.timeLimitMinutes)} limit` : 'No time limit'}</p>
+          {editingSetDurationId === set.id && <div className="practice-set-duration-editor"><DurationFields label="Practice time limit" optional value={editingSetDuration} onChange={setEditingSetDuration} /><Button type="button" disabled={updateSetDuration.isPending || (editingSetDuration !== '' && (Number(editingSetDuration) < 1 || Number(editingSetDuration) > 1440))} onClick={() => updateSetDuration.mutate(set.id)}>{updateSetDuration.isPending ? 'Saving…' : 'Save time limit'}</Button><Button type="button" variant="secondary" onClick={() => setEditingSetDurationId('')}>Cancel</Button></div>}
         </div>
         <div className="practice-set-actions"><Button type="button" variant="secondary" onClick={() => { setPreviewSetId(set.id); setPreviewChecked(false); setPreviewAnswers({}); }}>View</Button>{!set.published && <Button type="button" variant="secondary" onClick={() => { setEditingSetDurationId(set.id); setEditingSetDuration(set.timeLimitMinutes === null ? '' : String(set.timeLimitMinutes)); }}>Edit time limit</Button>}<Button type="button" variant="secondary" disabled={setPublication.isPending} onClick={() => setPublication.mutate({ id: set.id, published: !set.published })}>{set.published ? 'Unpublish' : 'Publish'}</Button><Button type="button" variant="secondary" onClick={() => { if (window.confirm(`Delete practice set "${set.title}"?`)) removeSet.mutate(set.id); }}>Delete</Button></div>
       </article>)}</div>
@@ -541,6 +556,7 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
   const [resultReleaseMode, setResultReleaseMode] = useState<'IMMEDIATE' | 'MANUAL'>('IMMEDIATE');
   const [answerReviewAllowed, setAnswerReviewAllowed] = useState(true);
   const [questionsJson, setQuestionsJson] = useState('[{"type":"MCQ_SINGLE","prompt":"Example question?","options":["A","B"],"correctAnswer":"A","topic":"General","difficulty":"BEGINNER","marks":10}]');
+  const [questionDocument, setQuestionDocument] = useState<AssessmentQuestionDocument | null>(null);
   const [selectedBankQuestions, setSelectedBankQuestions] = useState<string[]>([]);
   const [editingAssessmentId, setEditingAssessmentId] = useState('');
   const [originalQuestionIds, setOriginalQuestionIds] = useState<string[]>([]);
@@ -587,6 +603,7 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       const questions = JSON.parse(questionsJson) as Array<Record<string, unknown> & { id?: string }>;
       const config = {
         courseId, title, instructions, totalMarks: Number(totalMarks), passMark: Number(passMark), durationMinutes: Number(durationMinutes),
+        questionImportId: questionDocument?.id ?? null,
         opensAt: opensAt ? new Date(opensAt).toISOString() : null, closesAt: closesAt ? new Date(closesAt).toISOString() : null,
         maxAttempts: Number(maxAttempts), shuffleQuestions, shuffleOptions, resultReleaseMode, answerReviewAllowed,
         kind,
@@ -633,7 +650,7 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       return undefined;
     },
     onSuccess: async () => {
-      setTitle(''); setEditingAssessmentId(''); setOriginalQuestionIds([]); setError('');
+      setTitle(''); setEditingAssessmentId(''); setOriginalQuestionIds([]); setQuestionDocument(null); setError('');
       await client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] });
     },
     onError: (reason) => setError(formatError(reason)),
@@ -649,6 +666,7 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       setResultReleaseMode(assessment.resultReleaseMode); setShuffleQuestions(assessment.shuffleQuestions); setShuffleOptions(assessment.shuffleOptions);
       setAnswerReviewAllowed(assessment.answerReviewAllowed); setQuestionsJson(JSON.stringify(assessment.questions, null, 2));
       setKind(assessment.kind ?? 'MOCK_TEST');
+      setQuestionDocument(assessment.questionDocument?.questionOnlyConfirmed ? assessment.questionDocument : null);
       setSequenceOrder(String(assessment.sequenceOrder ?? 0));
       setSequentialUnlock(assessment.sequentialUnlock ?? true);
       setUnlockMode(assessment.unlockMode ?? 'SUBMIT');
@@ -659,6 +677,26 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       setError(formatError(reason));
     }
   };
+  function appendImportedAssessmentQuestions(imported: ImportedQuestionDraft[]) {
+    try {
+      const current: unknown = JSON.parse(questionsJson);
+      if (!Array.isArray(current)) throw new Error('Question data must be an array.');
+      const appended = imported.map((question) => ({
+        type: question.type,
+        prompt: question.prompt,
+        options: question.options ?? null,
+        correctAnswer: question.correctAnswer ?? '',
+        topic: question.topic,
+        difficulty: question.difficulty,
+        marks: question.marks,
+        explanation: question.explanation ?? null,
+      }));
+      setQuestionsJson(JSON.stringify([...current, ...appended], null, 2));
+      setError('');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Fix the question JSON before appending extracted questions.');
+    }
+  }
   const action = useMutation({
     mutationFn: ({ id, operation }: { id: string; operation: 'publish' | 'duplicate' | 'release' | 'close' | 'reopen' }) => api(`${teacherBase}/assessments/${id}/${operation === 'release' ? 'results/release' : operation}`, { method: 'POST' }),
     onSuccess: async () => { await client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }); if (selectedId) await client.invalidateQueries({ queryKey: ['learning', 'assessment-results', apiPrefix, selectedId] }); },
@@ -708,7 +746,7 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       <Field label="Title"><input className="input" value={title} onChange={(event) => setTitle(event.target.value)} /></Field>
       <Field label="Total marks"><input className="input" type="number" value={totalMarks} onChange={(event) => setTotalMarks(event.target.value)} /></Field>
       <Field label="Pass mark"><input className="input" type="number" value={passMark} onChange={(event) => setPassMark(event.target.value)} /></Field>
-      <Field label="Duration in minutes"><input className="input" type="number" value={durationMinutes} onChange={(event) => setDurationMinutes(event.target.value)} /></Field>
+      <DurationFields value={durationMinutes} onChange={setDurationMinutes} label="Assessment duration" />
       <Field label="Maximum attempts"><input className="input" type="number" min="1" max="20" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)} /></Field>
       <Field label="Opens at"><input className="input" type="datetime-local" value={opensAt} onChange={(event) => setOpensAt(event.target.value)} /></Field>
       <Field label="Closes at"><input className="input" type="datetime-local" value={closesAt} onChange={(event) => setClosesAt(event.target.value)} /></Field>
@@ -716,14 +754,23 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       <Field label="Assessment type"><select className="input" value={kind} onChange={(event) => setKind(event.target.value as 'MOCK_TEST' | 'FINAL_REVIEW')}><option value="MOCK_TEST">Mock Test</option><option value="FINAL_REVIEW">Final Review Assessment</option></select></Field>
       {kind === 'MOCK_TEST' && <><Field label="Mock sequence number"><input className="input" type="number" min="0" value={sequenceOrder} onChange={(event) => setSequenceOrder(event.target.value)} /></Field><Field label="Unlock after previous test"><select className="input" value={unlockMode} onChange={(event) => setUnlockMode(event.target.value as 'SUBMIT' | 'PASS')}><option value="SUBMIT">Submitted — unlock immediately</option><option value="PASS">Passed minimum percentage</option></select></Field><Field label="Required passing percentage"><input className="input" type="number" min="0" max="100" value={passingPercentage} onChange={(event) => setPassingPercentage(event.target.value)} /></Field><label className="checkbox-field"><input type="checkbox" checked={sequentialUnlock} onChange={(event) => setSequentialUnlock(event.target.checked)} /> Enable sequential unlocking</label></>}
       {kind === 'FINAL_REVIEW' && <><Field label="Final unlock condition"><select className="input" value={finalUnlockMode} onChange={(event) => setFinalUnlockMode(event.target.value as 'ALL_MOCKS_COMPLETED' | 'ALL_MOCKS_PASSED' | 'MANUAL_APPROVAL')}><option value="ALL_MOCKS_COMPLETED">Completion of all mock tests</option><option value="ALL_MOCKS_PASSED">Passing all mock tests</option><option value="MANUAL_APPROVAL">Manual Tutor approval</option></select></Field></>}
-    </div>    <Field label="Write your questions (JSON array; all question types are supported, and the question bank is optional)"><textarea className="input" value={questionsJson} onChange={(event) => setQuestionsJson(event.target.value)} /></Field>
+    </div>
+      <AssessmentQuestionDocumentField
+        teacherBase={teacherBase}
+        courseId={courseId}
+        assessmentId={editingAssessmentId || undefined}
+        document={questionDocument}
+        onChange={setQuestionDocument}
+        onAppendQuestions={appendImportedAssessmentQuestions}
+      />
+      <Field label="Write your questions (JSON array; all question types are supported, and the question bank is optional)"><textarea className="input" value={questionsJson} onChange={(event) => setQuestionsJson(event.target.value)} /></Field>
       <Field label="Instructions"><textarea className="input" value={instructions} onChange={(event) => setInstructions(event.target.value)} /></Field>
       <label className="checkbox-field"><input type="checkbox" checked={shuffleQuestions} onChange={(event) => setShuffleQuestions(event.target.checked)} /> Shuffle questions per attempt</label>
       <label className="checkbox-field"><input type="checkbox" checked={shuffleOptions} onChange={(event) => setShuffleOptions(event.target.checked)} /> Shuffle options per attempt</label>
       <label className="checkbox-field"><input type="checkbox" checked={answerReviewAllowed} onChange={(event) => setAnswerReviewAllowed(event.target.checked)} /> Allow answer review after results release</label>
       {bankQuestions.data?.questions.length ? <div><h3>Pick questions from the bank</h3>{bankQuestions.data.questions.map((question) => <label className="checkbox-field" key={question.id}><input type="checkbox" checked={selectedBankQuestions.includes(question.id)} onChange={(event) => setSelectedBankQuestions((current) => event.target.checked ? [...current, question.id] : current.filter((id) => id !== question.id))} />{question.prompt} · {question.marks} mark(s)</label>)}</div> : null}
-      <Button disabled={!title || !courseId || create.isPending} onClick={() => create.mutate()}>{create.isPending ? 'Saving…' : editingAssessmentId ? 'Save draft changes' : 'Create Your Own Assessment'}</Button>
-      {editingAssessmentId && <Button variant="secondary" onClick={() => { setEditingAssessmentId(''); setOriginalQuestionIds([]); }}>Cancel edit</Button>}
+      <Button disabled={!title || !courseId || create.isPending || !Number.isInteger(Number(durationMinutes)) || Number(durationMinutes) < 1 || Number(durationMinutes) > 1440} onClick={() => create.mutate()}>{create.isPending ? 'Saving…' : editingAssessmentId ? 'Save draft changes' : 'Create Your Own Assessment'}</Button>
+      {editingAssessmentId && <Button variant="secondary" onClick={() => { setEditingAssessmentId(''); setOriginalQuestionIds([]); setQuestionDocument(null); }}>Cancel edit</Button>}
     </div>
     {visibleByTab.map((assessment) => <article className="card assessment-progression-card" key={assessment.id}>
       <p className="eyebrow">{assessment.course.code} · {assessment.status}</p><h2>{assessment.title}</h2><p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes</p>
@@ -1053,6 +1100,11 @@ export function StudentAssessmentAttemptPage() {
   const attempt = query.data?.attempt;
   const attemptStatus = attempt?.status;
   const attemptRemainingSeconds = attempt?.remainingSeconds;
+  const questionDocumentViewer = useQuery({
+    queryKey: ['learning', 'attempt-question-document', attemptId, attempt?.assessment.questionDocument?.id],
+    queryFn: () => api<{ viewer: { pageCount: number } }>(`/learning/student/attempts/${encodeURIComponent(attemptId)}/question-document/viewer`),
+    enabled: Boolean(attempt?.status === 'IN_PROGRESS' && attempt.assessment.questionDocument?.id),
+  });
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const save = useMutation({
     mutationFn: ({ questionId, answer }: { questionId: string; answer: string }) => api(`/learning/student/attempts/${attemptId}/answers`, { method: 'PUT', body: JSON.stringify({ questionId, answer: parseJsonOrText(answer) }) }),
@@ -1103,7 +1155,7 @@ export function StudentAssessmentAttemptPage() {
     document.addEventListener('visibilitychange', logVisibility);
     return () => { events.forEach((name) => document.removeEventListener(name, logEvent)); document.removeEventListener('visibilitychange', logVisibility); };
   }, [attemptId]);
-  const formattedTime = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const formattedTime = `${String(Math.floor(seconds / 3600)).padStart(2, '0')}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   if (query.error) return <section className="portal-content"><PageHeader title="Assessment unavailable" backTo={returnTo} /><p className="notice notice-error">{formatError(query.error)}</p></section>;
   return <div className="portal-layout"><PortalSidebar role="STUDENT" /><section className="portal-content">
     {unlockCelebration && <div className="assessment-celebration-backdrop" role="presentation"><section className="assessment-celebration-popup" role="dialog" aria-modal="true" aria-label="Mock test unlocked">
@@ -1116,6 +1168,16 @@ export function StudentAssessmentAttemptPage() {
     </section></div>}
     <PageHeader title={attempt?.assessment.title ?? 'Assessment'} backTo={returnTo} hasUnsavedChanges={attempt?.status === 'IN_PROGRESS'} breadcrumbs={['My Course', 'Assessments', 'In progress']} />
     {attempt && <><p className="eyebrow">Server timer · {formattedTime} remaining · {attempt.assessment.totalMarks} marks</p>
+      {attempt.assessment.questionDocument && attempt.status === 'IN_PROGRESS' && <section className="card">
+        <h2>Uploaded question document</h2>
+        <p className="muted">{attempt.assessment.questionDocument.originalName} · watermarked, view-only pages. Browser controls cannot prevent operating-system screenshots or external recording.</p>
+        {questionDocumentViewer.isError && <p className="notice notice-error" role="alert">{formatError(questionDocumentViewer.error)}</p>}
+        {questionDocumentViewer.isPending && <p className="loading" role="status">Preparing the protected document…</p>}
+        {questionDocumentViewer.data && <ProtectedDocumentViewer
+          pageCount={questionDocumentViewer.data.viewer.pageCount}
+          pageUrlBase={`/learning/student/attempts/${encodeURIComponent(attemptId)}/question-document/pages`}
+        />}
+      </section>}
       {attempt.status === 'IN_PROGRESS' && seconds > 0 && seconds <= 300 && <p className="notice notice-warning" role="status">Only {Math.ceil(seconds / 60)} minute(s) remain. Your answers are saved as you go.</p>}
       {submit.isError && <p className="notice notice-error" role="alert">{formatError(submit.error)}. Reconnect and retry submission; the server will retain the original expiry time.</p>}
       {save.isError && <p className="notice notice-error" role="alert">{formatError(save.error)}. Reconnect to save your latest answer.</p>}
