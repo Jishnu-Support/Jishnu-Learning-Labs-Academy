@@ -4,6 +4,7 @@ import { z } from 'zod';
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(4000),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(0),
   CLIENT_URL: z.string().url(),
   DATABASE_URL: z.string().min(1),
   JWT_ACCESS_SECRET: z.string().min(32),
@@ -15,6 +16,7 @@ const envSchema = z.object({
   SHOW_PARTNER_ORG_NAME: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   STUDY_MATERIALS_SAVED_ONLY: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
   NOTE_STORAGE_DIR: z.string().default('storage/notes'),
+  LIBREOFFICE_PATH: z.string().default('soffice'),
   TUTOR_STORAGE_DIR: z.string().default('storage/tutors'),
   STUDENT_STORAGE_DIR: z.string().default('storage/students'),
   PII_ENCRYPTION_KEY: z.string().optional().default(process.env.STUDENT_ID_ENCRYPTION_KEY ?? ''),

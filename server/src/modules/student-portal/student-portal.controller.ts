@@ -5,12 +5,18 @@ import { HttpError } from '../../utils/http-error.js';
 import * as service from './student-portal.service.js';
 import {
   attendanceMarkSchema, createLibraryItemSchema, createSessionSchema, gameRatingSchema,
-  libraryQuerySchema, sessionListQuerySchema, studentReportsQuerySchema, updateLibraryItemSchema, updateSessionSchema,
+  libraryAssignmentsSchema, libraryPageParamsSchema, libraryQuerySchema, platformLibraryAssignmentsSchema,
+  sessionListQuerySchema, studentReportsQuerySchema, updateLibraryItemSchema, updateSessionSchema,
 } from './student-portal.schemas.js';
 
 function actor(req: Request) {
   if (!req.auth) throw new HttpError(401, 'Authentication required');
   return { organizationId: getOrganizationId(req), userId: req.auth.userId, role: req.auth.role };
+}
+
+function platformActor(req: Request) {
+  if (!req.auth) throw new HttpError(401, 'Authentication required');
+  return { organizationId: req.auth.organizationId, userId: req.auth.userId, role: req.auth.role };
 }
 
 function param(req: Request, key: string) {
@@ -85,16 +91,27 @@ export const getLibraryItem: RequestHandler = async (req, res) => {
 
 export const viewLibraryContent: RequestHandler = async (req, res, next) => {
   try {
-    const result = await service.viewLibraryContent(actor(req), param(req, 'itemId'));
-    const fallbackName = result.item.originalName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
-    res.setHeader('Content-Type', result.item.mimeType);
-    res.setHeader('Content-Disposition', `inline; filename="${fallbackName}"; filename*=UTF-8''${encodeURIComponent(result.item.originalName)}`);
-    res.setHeader('Content-Length', result.file.size);
-    res.setHeader('Cache-Control', 'private, no-store');
+    await service.viewLibraryContent(actor(req), param(req, 'itemId'));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getLibraryViewer: RequestHandler = async (req, res) => {
+  res.json({ data: await service.getLibraryViewer(actor(req), param(req, 'itemId')) });
+};
+
+export const viewLibraryPage: RequestHandler = async (req, res, next) => {
+  try {
+    const params = libraryPageParamsSchema.parse(req.params);
+    const page = await service.renderLibraryPage(actor(req), params.itemId, params.pageNumber);
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Content-Length', page.byteLength);
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-    result.file.stream.on('error', next);
-    result.file.stream.pipe(res);
+    res.end(page);
   } catch (error) {
     next(error);
   }
@@ -106,6 +123,21 @@ export const viewLibraryCover: RequestHandler = async (req, res, next) => {
     res.setHeader('Content-Type', result.item.mimeType);
     res.setHeader('Content-Length', result.file.size);
     res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    result.file.stream.on('error', next);
+    result.file.stream.pipe(res);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const viewPlatformLibraryCover: RequestHandler = async (req, res, next) => {
+  try {
+    const result = await service.viewLibraryCover(platformActor(req), param(req, 'itemId'));
+    res.setHeader('Content-Type', result.item.mimeType);
+    res.setHeader('Content-Length', result.file.size);
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     result.file.stream.on('error', next);
@@ -128,6 +160,84 @@ export const deleteLibraryItem: RequestHandler = async (req, res) => {
 export const saveLibraryItem: RequestHandler = async (req, res) => {
   const saved = req.method === 'PUT';
   res.json({ data: await service.saveLibraryItem(actor(req), param(req, 'itemId'), saved) });
+};
+
+export const listPlatformLibrary: RequestHandler = async (req, res) => {
+  const query = libraryQuerySchema.parse(req.query);
+  res.json({ data: await service.listPlatformLibrary(platformActor(req), query) });
+};
+
+export const libraryAssignmentTargets: RequestHandler = async (req, res) => {
+  const currentActor = actor(req);
+  res.json({ data: await service.getLibraryAssignmentTargets(currentActor, currentActor.organizationId) });
+};
+
+export const platformLibraryAssignmentTargets: RequestHandler = async (req, res) => {
+  res.json({
+    data: await service.getLibraryAssignmentTargets(platformActor(req), param(req, 'organizationId')),
+  });
+};
+
+export const createPlatformLibraryItem: RequestHandler = async (req, res) => {
+  const input = createLibraryItemSchema.parse(req.body);
+  const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+  res.status(201).json({
+    data: {
+      item: await service.createPlatformLibraryItem(platformActor(req), input, files?.file?.[0], files?.cover?.[0]),
+    },
+  });
+};
+
+export const updatePlatformLibraryItem: RequestHandler = async (req, res) => {
+  const input = updateLibraryItemSchema.omit({ courseId: true }).parse(req.body);
+  res.json({ data: { item: await service.updatePlatformLibraryItem(platformActor(req), param(req, 'itemId'), input) } });
+};
+
+export const deletePlatformLibraryItem: RequestHandler = async (req, res) => {
+  await service.deletePlatformLibraryItem(platformActor(req), param(req, 'itemId'));
+  res.status(204).end();
+};
+
+export const assignPlatformLibraryItem: RequestHandler = async (req, res) => {
+  const input = platformLibraryAssignmentsSchema.parse(req.body);
+  res.json({ data: await service.setPlatformLibraryAssignments(platformActor(req), param(req, 'itemId'), input) });
+};
+
+export const getPlatformLibraryItem: RequestHandler = async (req, res) => {
+  res.json({ data: { item: await service.getLibraryItem(platformActor(req), param(req, 'itemId')) } });
+};
+
+export const getPlatformLibraryViewer: RequestHandler = async (req, res) => {
+  res.json({ data: await service.getLibraryViewer(platformActor(req), param(req, 'itemId')) });
+};
+
+export const viewPlatformLibraryPage: RequestHandler = async (req, res, next) => {
+  try {
+    const params = libraryPageParamsSchema.parse(req.params);
+    const page = await service.renderLibraryPage(platformActor(req), params.itemId, params.pageNumber);
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Content-Length', page.byteLength);
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.end(page);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const assignOrganizationLibraryItem: RequestHandler = async (req, res) => {
+  const input = libraryAssignmentsSchema.parse(req.body);
+  res.json({ data: await service.setOrganizationLibraryAssignments(actor(req), param(req, 'itemId'), input) });
+};
+
+export const libraryUsage: RequestHandler = async (req, res) => {
+  res.json({ data: await service.getLibraryUsage(actor(req), param(req, 'itemId')) });
+};
+
+export const platformLibraryUsage: RequestHandler = async (req, res) => {
+  res.json({ data: await service.getLibraryUsage(platformActor(req), param(req, 'itemId')) });
 };
 
 export const studentCertificates: RequestHandler = async (req, res) => {

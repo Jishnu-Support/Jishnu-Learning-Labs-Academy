@@ -5,8 +5,13 @@ const id = z.string().min(1).max(64);
 
 export const sessionIdSchema = z.object({ sessionId: id });
 export const courseIdSchema = z.object({ courseId: id });
+export const organizationIdSchema = z.object({ organizationId: id });
 export const sessionAttendanceParamsSchema = z.object({ sessionId: id, studentId: id });
 export const libraryItemIdSchema = z.object({ itemId: id });
+export const libraryPageParamsSchema = z.object({
+  itemId: id,
+  pageNumber: z.coerce.number().int().min(1).max(2000),
+});
 export const verificationCodeSchema = z.object({ verificationCode: z.string().min(16).max(100) });
 export const studentReportsQuerySchema = z.object({ courseId: id.optional() });
 
@@ -46,6 +51,7 @@ export const createLibraryItemSchema = z.object({
   kind: z.nativeEnum(LibraryKind),
   freePreview: z.preprocess((value) => value === 'true' ? true : value === 'false' ? false : value, z.boolean()).optional().default(false),
   category: z.string().trim().min(2).max(80),
+  subject: z.string().trim().max(80).optional(),
   title: z.string().trim().min(2).max(160),
   description: z.string().trim().max(4000).default(''),
   contentText: z.string().trim().max(100_000).optional(),
@@ -61,6 +67,24 @@ export const updateLibraryItemSchema = z.object({
   freePreview: z.preprocess((value) => value === 'true' ? true : value === 'false' ? false : value, z.boolean()).optional(),
   title: z.string().trim().min(2).max(160).optional(),
   description: z.string().trim().max(4000).optional(),
+  category: z.string().trim().min(2).max(80).optional(),
+  subject: z.string().trim().max(80).nullable().optional(),
+  courseId: id.nullable().optional(),
+});
+
+const assignmentIds = z.array(id).max(200).refine((values) => new Set(values).size === values.length, 'Assignments must not contain duplicates');
+
+export const libraryAssignmentsSchema = z.object({
+  courseId: id.nullable().optional(),
+  tutorIds: assignmentIds.default([]),
+  batchIds: assignmentIds.default([]),
+});
+
+export const platformLibraryAssignmentsSchema = z.object({
+  organizationId: id,
+  courseIds: assignmentIds.default([]),
+  tutorIds: assignmentIds.default([]),
+  batchIds: assignmentIds.default([]),
 });
 
 export const gameRatingSchema = z.object({

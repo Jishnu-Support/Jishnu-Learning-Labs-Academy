@@ -34,6 +34,7 @@ type Course = {
   id: string;
   code: string;
   title: string;
+  description?: string | null;
   category: string;
   status: string;
   learnerCategory?: LearnerCategory;
@@ -69,11 +70,41 @@ type Advertisement = {
   course: Course;
 };
 
+type RegistrationCourseDraft = {
+  code: string;
+  title: string;
+  description: string;
+  category: string;
+  plannedHours: string;
+  registrationMonthlyFee: string;
+  startDate: string;
+  endDate: string;
+  instructorId: string;
+};
+
 const learnerLabels: Record<LearnerCategory, string> = {
-  SCHOOL: 'School Student',
-  COLLEGE: 'College Student',
+  SCHOOL: 'School Students',
+  COLLEGE: 'College Students',
   PROFESSIONAL: 'Professional',
 };
+
+function emptyRegistrationCourse(): RegistrationCourseDraft {
+  const start = new Date();
+  const end = new Date(start);
+  end.setFullYear(end.getFullYear() + 1);
+  const dateValue = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  return {
+    code: '',
+    title: '',
+    description: '',
+    category: '',
+    plannedHours: '1',
+    registrationMonthlyFee: '',
+    startDate: dateValue(start),
+    endDate: dateValue(end),
+    instructorId: '',
+  };
+}
 
 const coreFields = [
   { key: 'name', label: 'Student Name', type: 'SHORT_TEXT', required: true, enabled: true, system: true },
@@ -149,8 +180,11 @@ export function EditCustomizePage() {
   const [fieldEditorOpen, setFieldEditorOpen] = useState(false);
   const [editingFieldId, setEditingFieldId] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [courseCategory, setCourseCategory] = useState<'' | LearnerCategory>('');
+  const [courseCategory, setCourseCategory] = useState<LearnerCategory>('SCHOOL');
   const [courseSearch, setCourseSearch] = useState('');
+  const [courseEditorOpen, setCourseEditorOpen] = useState(false);
+  const [editingCourseId, setEditingCourseId] = useState('');
+  const [courseDraft, setCourseDraft] = useState<RegistrationCourseDraft>(emptyRegistrationCourse);
   const [adEditorOpen, setAdEditorOpen] = useState(false);
   const [editingAdId, setEditingAdId] = useState('');
   const [adDraft, setAdDraft] = useState({ ...emptyAdvertisement });
@@ -158,6 +192,10 @@ export function EditCustomizePage() {
   const [adPreviewOpen, setAdPreviewOpen] = useState(false);
 
   const organizationParams = isSuper && organizationId ? `?organizationId=${encodeURIComponent(organizationId)}` : '';
+  const courseScopeReady = !isSuper || Boolean(organizationId);
+  const courseApiBase = isSuper && organizationId
+    ? `/super-admin/organizations/${encodeURIComponent(organizationId)}/courses`
+    : '/courses';
   const fields = useQuery({
     queryKey: ['customization-fields', role, organizationId],
     queryFn: () => api<{ fields: CustomField[] }>(`${base}/fields${organizationParams}`),
@@ -165,6 +203,7 @@ export function EditCustomizePage() {
   const visibility = useQuery({
     queryKey: ['customization-course-visibility', role, organizationId],
     queryFn: () => api<{ courses: Visibility[] }>(`${base}/course-visibility${organizationParams}`),
+    enabled: courseScopeReady,
   });
   const advertisements = useQuery({
     queryKey: ['customization-advertisements', role, organizationId],
@@ -177,16 +216,20 @@ export function EditCustomizePage() {
   });
   const courses = useQuery({
     queryKey: ['customization-courses', role, organizationId],
-    queryFn: () => isSuper
-      ? api<{ courses: Course[] }>(organizationId
-        ? `/super-admin/organizations/${encodeURIComponent(organizationId)}/courses`
-        : '/super-admin/courses')
-      : api<{ courses: Course[] }>('/courses'),
+    queryFn: () => api<{ courses: Course[] }>(courseApiBase),
+    enabled: courseScopeReady,
+  });
+  const courseInstructors = useQuery({
+    queryKey: ['customization-course-instructors', role, organizationId],
+    queryFn: () => api<{ instructors: Array<{ id: string; name: string }> }>(`${courseApiBase}/faculty`),
+    enabled: courseEditorOpen && !editingCourseId && courseScopeReady,
   });
 
   useEffect(() => {
     setNotice('');
     setError('');
+    setCourseEditorOpen(false);
+    setEditingCourseId('');
   }, [tab, organizationId]);
 
   const fieldMutation = useMutation({
@@ -248,14 +291,57 @@ export function EditCustomizePage() {
     onSuccess: async () => {
       setNotice('Course registration visibility updated.');
       await queryClient.invalidateQueries({ queryKey: ['customization-course-visibility', role, organizationId] });
+      await queryClient.invalidateQueries({ queryKey: ['registration-options'] });
+      await queryClient.invalidateQueries({ queryKey: ['registration-courses'] });
     },
     onError: (reason) => setError(errorText(reason)),
   });
-  const removeVisibility = useMutation({
-    mutationFn: (id: string) => api(`${base}/course-visibility/${id}${organizationParams}`, { method: 'DELETE' }),
+  const courseMutation = useMutation({
+    mutationFn: () => api<{ course: Course }>(
+      editingCourseId ? `${courseApiBase}/${editingCourseId}` : courseApiBase,
+      {
+        method: editingCourseId ? 'PATCH' : 'POST',
+        body: JSON.stringify({
+          code: courseDraft.code,
+          title: courseDraft.title,
+          description: courseDraft.description || null,
+          category: courseDraft.category,
+          ...(editingCourseId ? {} : {
+            learnerCategory: courseCategory,
+            eligibleLearnerCategories: [courseCategory],
+            plannedHours: Number(courseDraft.plannedHours),
+            registrationMonthlyFee: Number(courseDraft.registrationMonthlyFee),
+            startDate: courseDraft.startDate,
+            endDate: courseDraft.endDate,
+            minimumAttendancePercent: 75,
+            requiresAssessmentPass: false,
+            instructorIds: [courseDraft.instructorId],
+            registrationVisibilityEnabled: true,
+          }),
+        }),
+      },
+    ),
     onSuccess: async () => {
-      setNotice('Course removed from registration dropdown.');
+      const wasEditing = Boolean(editingCourseId);
+      setCourseEditorOpen(false);
+      setEditingCourseId('');
+      setCourseDraft(emptyRegistrationCourse());
+      setNotice(wasEditing ? 'Course details updated.' : `${learnerLabels[courseCategory]} course added and enabled for registration.`);
+      await queryClient.invalidateQueries({ queryKey: ['customization-courses', role, organizationId] });
       await queryClient.invalidateQueries({ queryKey: ['customization-course-visibility', role, organizationId] });
+      await queryClient.invalidateQueries({ queryKey: ['registration-options'] });
+      await queryClient.invalidateQueries({ queryKey: ['registration-courses'] });
+    },
+    onError: (reason) => setError(errorText(reason)),
+  });
+  const archiveCourse = useMutation({
+    mutationFn: (id: string) => api(`${courseApiBase}/${id}/archive`, { method: 'POST' }),
+    onSuccess: async () => {
+      setNotice('Course archived. Existing registrations and learning records are preserved.');
+      await queryClient.invalidateQueries({ queryKey: ['customization-courses', role, organizationId] });
+      await queryClient.invalidateQueries({ queryKey: ['customization-course-visibility', role, organizationId] });
+      await queryClient.invalidateQueries({ queryKey: ['registration-options'] });
+      await queryClient.invalidateQueries({ queryKey: ['registration-courses'] });
     },
     onError: (reason) => setError(errorText(reason)),
   });
@@ -318,6 +404,15 @@ export function EditCustomizePage() {
   const visibleCourses = visibility.data?.courses ?? [];
   const allCourses = (courses.data?.courses ?? []).filter((course) =>
     !courseSearch || `${course.title} ${course.code} ${course.category}`.toLowerCase().includes(courseSearch.toLowerCase()));
+  const categoryCourses = allCourses.filter((course) =>
+    course.eligibleLearnerCategories?.includes(courseCategory) || course.learnerCategory === courseCategory);
+  const categoryCourseCounts = Object.fromEntries(
+    (['SCHOOL', 'COLLEGE', 'PROFESSIONAL'] as const).map((category) => [
+      category,
+      (courses.data?.courses ?? []).filter((course) =>
+        course.eligibleLearnerCategories?.includes(category) || course.learnerCategory === category).length,
+    ]),
+  ) as Record<LearnerCategory, number>;
   const previewFields: Array<{ label: string; type: FieldType; required: boolean; placeholder?: string; options: string[] }> = [
     ...coreFields.map((field) => ({
       label: field.label,
@@ -381,6 +476,24 @@ export function EditCustomizePage() {
     }
     setBannerFile(null);
     setAdEditorOpen(true);
+  };
+
+  const openCourseEditor = (course?: Course) => {
+    setError('');
+    if (course) {
+      setEditingCourseId(course.id);
+      setCourseDraft({
+        ...emptyRegistrationCourse(),
+        code: course.code,
+        title: course.title,
+        description: course.description ?? '',
+        category: course.category,
+      });
+    } else {
+      setEditingCourseId('');
+      setCourseDraft(emptyRegistrationCourse());
+    }
+    setCourseEditorOpen(true);
   };
 
   const reorderField = (field: CustomField, direction: -1 | 1) => {
@@ -490,55 +603,93 @@ export function EditCustomizePage() {
           <section className="customize-panel">
             <div className="customize-panel-header">
               <div><p className="eyebrow">Registration dropdown</p><h2>Manage Registration Courses</h2></div>
-              <label className="customize-search"><Search size={16} /><input value={courseSearch} onChange={(event) => setCourseSearch(event.target.value)} placeholder="Search courses" /></label>
+              <div className="customize-course-toolbar">
+                <label className="customize-search"><Search size={16} /><input value={courseSearch} onChange={(event) => setCourseSearch(event.target.value)} placeholder={`Search ${learnerLabels[courseCategory].toLowerCase()}`} /></label>
+                <Button onClick={() => openCourseEditor()} disabled={!courseScopeReady}><Plus size={16} /> Add Course</Button>
+              </div>
             </div>
             <div className="customize-category-tabs">
-              {(['', 'SCHOOL', 'COLLEGE', 'PROFESSIONAL'] as const).map((category) => (
-                <button type="button" key={category || 'ALL'} className={courseCategory === category ? 'active' : ''} onClick={() => setCourseCategory(category)}>
-                  {category ? learnerLabels[category] : 'All categories'}
+              {(['SCHOOL', 'COLLEGE', 'PROFESSIONAL'] as const).map((category) => (
+                <button type="button" key={category} className={courseCategory === category ? 'active' : ''} onClick={() => setCourseCategory(category)}>
+                  {learnerLabels[category]} <span className="customize-tab-count">{categoryCourseCounts[category]}</span>
                 </button>
               ))}
             </div>
-            {courses.isLoading ? <div className="customize-skeleton">{[1,2,3].map((item) => <div key={item} />)}</div> : (
+            {isSuper && !organizationId ? (
+              <div className="customize-empty-inline">Select a target organization above to manage its registration courses.</div>
+            ) : courses.isLoading || visibility.isLoading ? <div className="customize-skeleton">{[1,2,3].map((item) => <div key={item} />)}</div> : (
+              courses.isError || visibility.isError ? <p className="notice notice-error">{errorText(courses.error ?? visibility.error)}</p> : (
               <div className="customize-table-scroll">
                 <table className="customize-table">
-                  <thead><tr><th>Course</th><th>Category</th><th>Status</th><th>Dropdown visibility</th><th>Display order</th><th>Action</th></tr></thead>
+                  <thead><tr><th>Course</th><th>Subject</th><th>Status</th><th>Registration</th><th>Display order</th><th>Actions</th></tr></thead>
                   <tbody>
-                    {allCourses.filter((course) => !courseCategory || course.eligibleLearnerCategories?.includes(courseCategory) || course.learnerCategory === courseCategory).map((course) => (
-                      (courseCategory ? [courseCategory] : (course.eligibleLearnerCategories?.length ? course.eligibleLearnerCategories : ['SCHOOL','COLLEGE','PROFESSIONAL'] as LearnerCategory[])).map((category) => {
-                        const visibilityRow = visibleCourses.find((item) => item.courseId === course.id && item.learnerCategory === category);
-                        return (
-                          <tr key={`${course.id}-${category}`}>
-                            <td><strong>{course.title}</strong><small>{course.code}</small></td>
-                            <td>{course.category}</td>
-                            <td><span className={`customize-status customize-status--${course.status.toLowerCase()}`}>{course.status}</span></td>
-                            <td><button type="button" className={`customize-toggle ${visibilityRow?.enabled ? 'active' : ''}`} onClick={() => setVisibility.mutate({
-                              id: visibilityRow?.id ?? '',
-                              courseId: course.id,
-                              learnerCategory: category,
-                              enabled: !visibilityRow?.enabled,
-                              displayOrder: visibilityRow?.displayOrder ?? 0,
-                              course,
-                            })}>{visibilityRow?.enabled ? <ToggleRight size={23} /> : <ToggleLeft size={23} />}<span>{visibilityRow?.enabled ? 'Visible' : 'Hidden'}</span></button></td>
-                            <td><input className="customize-order-input" type="number" min="0" value={visibilityRow?.displayOrder ?? 0} onChange={(event) => {
-                              const displayOrder = Number(event.target.value);
-                              void setVisibility.mutate({
+                    {categoryCourses.map((course) => {
+                      const visibilityRow = visibleCourses.find((item) =>
+                        item.courseId === course.id && item.learnerCategory === courseCategory);
+                      const isVisible = visibilityRow?.enabled ?? course.status === 'PUBLISHED';
+                      return (
+                        <tr key={course.id}>
+                          <td><strong>{course.title}</strong><small>{course.code}{course.description ? ` · ${course.description}` : ''}</small></td>
+                          <td>{course.category}</td>
+                          <td>
+                            <span className={`customize-status ${course.status === 'ARCHIVED' ? 'customize-status--archived' : isVisible ? 'customize-status--published' : 'customize-status--draft'}`}>
+                              {course.status === 'ARCHIVED' ? 'Archived' : isVisible ? 'Active' : 'Inactive'}
+                            </span>
+                            <small className="customize-course-lifecycle">{course.status.toLowerCase()}</small>
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className={`customize-toggle ${isVisible ? 'active' : ''}`}
+                              aria-label={`${isVisible ? 'Disable' : 'Enable'} ${course.title} for ${learnerLabels[courseCategory]}`}
+                              disabled={course.status === 'ARCHIVED' || setVisibility.isPending}
+                              onClick={() => setVisibility.mutate({
                                 id: visibilityRow?.id ?? '',
                                 courseId: course.id,
-                                learnerCategory: category,
-                                enabled: visibilityRow?.enabled ?? true,
-                                displayOrder,
+                                learnerCategory: courseCategory,
+                                enabled: !isVisible,
+                                displayOrder: visibilityRow?.displayOrder ?? 0,
                                 course,
-                              });
-                            }} /></td>
-                            <td>{visibilityRow && <button type="button" className="customize-icon-button" title="Remove from registration" onClick={() => { if (window.confirm(`Remove "${course.title}" from ${learnerLabels[category]} registration only?`)) removeVisibility.mutate(visibilityRow.id); }}><X size={16} /></button>}</td>
-                          </tr>
-                        );
-                      })
-                    ))}
+                              })}
+                            >{isVisible ? <ToggleRight size={23} /> : <ToggleLeft size={23} />}<span>{isVisible ? 'Enabled' : 'Disabled'}</span></button>
+                          </td>
+                          <td><input
+                            className="customize-order-input"
+                            type="number"
+                            min="0"
+                            aria-label={`Display order for ${course.title}`}
+                            defaultValue={visibilityRow?.displayOrder ?? 0}
+                            disabled={course.status === 'ARCHIVED'}
+                            onBlur={(event) => {
+                              const displayOrder = Number(event.currentTarget.value);
+                              if (displayOrder !== (visibilityRow?.displayOrder ?? 0)) {
+                                setVisibility.mutate({
+                                  id: visibilityRow?.id ?? '',
+                                  courseId: course.id,
+                                  learnerCategory: courseCategory,
+                                  enabled: isVisible,
+                                  displayOrder,
+                                  course,
+                                });
+                              }
+                            }}
+                          /></td>
+                          <td><div className="customize-row-actions">
+                            <button type="button" title={`Edit ${course.title}`} aria-label={`Edit ${course.title}`} disabled={course.status === 'ARCHIVED'} onClick={() => openCourseEditor(course)}><Settings2 size={16} /></button>
+                            <button type="button" title={`Delete ${course.title}`} aria-label={`Delete ${course.title}`} disabled={course.status === 'ARCHIVED'} onClick={() => {
+                              if (window.confirm(`Archive "${course.title}"? It will be removed from future registration forms. Existing registrations and learning records will be preserved.`)) {
+                                archiveCourse.mutate(course.id);
+                              }
+                            }}><X size={16} /></button>
+                          </div></td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
+                {!categoryCourses.length && <div className="customize-empty-inline">{courseSearch ? 'No courses match your search.' : `No courses are set up for ${learnerLabels[courseCategory].toLowerCase()} yet.`}</div>}
               </div>
+              )
             )}
           </section>
         )}
@@ -598,6 +749,75 @@ export function EditCustomizePage() {
               )
             )}
           </section>
+        )}
+        {courseEditorOpen && (
+          <div className="customize-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setCourseEditorOpen(false); }}>
+            <aside className="customize-drawer" role="dialog" aria-modal="true" aria-label="Registration course editor">
+              <div className="customize-drawer-header">
+                <div><p className="eyebrow">{learnerLabels[courseCategory]} registration</p><h2>{editingCourseId ? 'Edit Course' : 'Add Course'}</h2></div>
+                <button type="button" onClick={() => setCourseEditorOpen(false)} aria-label="Close"><X size={20} /></button>
+              </div>
+              <form className="customize-drawer-body" onSubmit={(event) => {
+                event.preventDefault();
+                if (!courseDraft.title.trim() || !courseDraft.code.trim() || !courseDraft.category.trim()) {
+                  setError('Enter a course name, course code, and subject.');
+                  return;
+                }
+                if (!editingCourseId && (!courseDraft.instructorId || !courseDraft.startDate || !courseDraft.endDate)) {
+                  setError('Choose an active Tutor and course dates.');
+                  return;
+                }
+                if (!editingCourseId && Number(courseDraft.plannedHours) < 1) {
+                  setError('Planned hours must be at least one.');
+                  return;
+                }
+                if (!editingCourseId && Number(courseDraft.registrationMonthlyFee) <= 0) {
+                  setError('Enter a registration fee greater than zero.');
+                  return;
+                }
+                if (courseDraft.startDate && courseDraft.endDate < courseDraft.startDate) {
+                  setError('End date must be on or after the start date.');
+                  return;
+                }
+                setError('');
+                courseMutation.mutate();
+              }}>
+                <div className="customize-form-grid">
+                  <Field label="Course name"><input className="input" required maxLength={160} value={courseDraft.title} onChange={(event) => {
+                    const title = event.target.value;
+                    setCourseDraft((current) => ({
+                      ...current,
+                      title,
+                      ...(!editingCourseId ? { code: title.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) } : {}),
+                    }));
+                  }} /></Field>
+                  <Field label="Course code"><input className="input" required minLength={2} maxLength={24} pattern="[A-Z0-9][A-Z0-9-]*" value={courseDraft.code} onChange={(event) => setCourseDraft((current) => ({ ...current, code: event.target.value.toUpperCase() }))} /></Field>
+                  <Field label="Subject"><input className="input" required maxLength={100} value={courseDraft.category} onChange={(event) => setCourseDraft((current) => ({ ...current, category: event.target.value }))} placeholder="e.g. Mathematics" /></Field>
+                  <label className="customize-field customize-form-span"><span>Description (optional)</span><textarea className="input" maxLength={5000} value={courseDraft.description} onChange={(event) => setCourseDraft((current) => ({ ...current, description: event.target.value }))} /></label>
+                  {!editingCourseId && <>
+                    <Field label="Assigned Tutor">
+                      <select className="input" required value={courseDraft.instructorId} onChange={(event) => setCourseDraft((current) => ({ ...current, instructorId: event.target.value }))}>
+                        <option value="">Select an active Tutor</option>
+                        {courseInstructors.data?.instructors.map((instructor) => <option key={instructor.id} value={instructor.id}>{instructor.name}</option>)}
+                      </select>
+                    </Field>
+                    <Field label="Planned hours"><input className="input" type="number" min="1" max="10000" required value={courseDraft.plannedHours} onChange={(event) => setCourseDraft((current) => ({ ...current, plannedHours: event.target.value }))} /></Field>
+                    <Field label="Registration fee"><input className="input" type="number" min="0.01" step="0.01" required value={courseDraft.registrationMonthlyFee} onChange={(event) => setCourseDraft((current) => ({ ...current, registrationMonthlyFee: event.target.value }))} /></Field>
+                    <Field label="Course start date"><input className="input" type="date" required value={courseDraft.startDate} onChange={(event) => setCourseDraft((current) => ({ ...current, startDate: event.target.value }))} /></Field>
+                    <Field label="Course end date"><input className="input" type="date" required value={courseDraft.endDate} onChange={(event) => setCourseDraft((current) => ({ ...current, endDate: event.target.value }))} /></Field>
+                  </>}
+                </div>
+                {!editingCourseId && courseInstructors.isError && <p className="notice notice-error">{errorText(courseInstructors.error)}</p>}
+                {!editingCourseId && !courseInstructors.isLoading && !courseInstructors.data?.instructors.length && <p className="notice notice-error">Add and approve a Tutor in this organization before adding a course.</p>}
+                {courseMutation.error && <p className="notice notice-error">{errorText(courseMutation.error)}</p>}
+                {error && <p className="notice notice-error" role="alert">{error}</p>}
+                <div className="customize-drawer-footer">
+                  <button type="button" className="customize-button customize-button--secondary" onClick={() => setCourseEditorOpen(false)}>Cancel</button>
+                  <button type="submit" className="customize-button customize-button--primary" disabled={courseMutation.isPending || (!editingCourseId && (!courseInstructors.data?.instructors.length || courseInstructors.isLoading))}>{courseMutation.isPending ? 'Saving...' : editingCourseId ? 'Save changes' : 'Add and enable course'}</button>
+                </div>
+              </form>
+            </aside>
+          </div>
         )}
         {fieldEditorOpen && (
           <div className="customize-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setFieldEditorOpen(false); }}>

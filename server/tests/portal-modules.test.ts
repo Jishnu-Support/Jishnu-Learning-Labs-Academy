@@ -774,10 +774,16 @@ describe('PF-2 student portal APIs', () => {
     const saved = await request(app).get('/api/portal/student/library?saved=true').set('Cookie', studentCookie);
     expect(saved.body.data.items[0]).toMatchObject({ id: pdfItemId, saved: true });
     const pdfContent = await request(app).get(`/api/portal/student/library/${pdfItemId}/content`).set('Cookie', studentCookie);
-    expect(pdfContent.status).toBe(200);
-    expect(pdfContent.headers['content-type']).toContain('application/pdf');
-    expect(pdfContent.headers['content-disposition']).toContain('inline');
-    expect(pdfContent.body.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(pdfContent.status).toBe(410);
+    expect(pdfContent.body.error.message).toContain('secure page viewer');
+    const viewer = await request(app).get(`/api/portal/student/library/${pdfItemId}/viewer`).set('Cookie', studentCookie);
+    expect(viewer.status).toBe(200);
+    expect(viewer.body.data.pageCount).toBeGreaterThanOrEqual(1);
+    const renderedPage = await request(app).get(`/api/portal/student/library/${pdfItemId}/pages/1`).set('Cookie', studentCookie);
+    expect(renderedPage.status).toBe(200);
+    expect(renderedPage.headers['content-type']).toContain('image/png');
+    expect(renderedPage.headers['cache-control']).toContain('no-store');
+    expect(renderedPage.body.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
     expect((await request(app).get(`/api/portal/student/library/${pdfItemId}/content`).set('Cookie', otherStudentCookie)).status).toBe(404);
 
     const cover = createCanvas(1, 1).toBuffer('image/png');

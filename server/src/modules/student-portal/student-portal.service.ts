@@ -3,7 +3,7 @@ import { basename, extname } from 'node:path';
 import type { Express } from 'express';
 import { fileTypeFromBuffer } from 'file-type';
 import {
-  AssessmentAttemptStatus, AssessmentStatus, AttendanceMark, EnrollmentStatus, ExpertSessionStatus, LibraryKind,
+  AssessmentAttemptStatus, AssessmentStatus, AttendanceMark, EnrollmentStatus, ExpertSessionStatus, LibraryItemScope, LibraryKind,
   MediaSource, MediaStatus, MediaType, MediaVisibility, NotificationType, ResultReleaseMode, Role,
 } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
@@ -12,9 +12,9 @@ import { HttpError } from '../../utils/http-error.js';
 import { notifyAfterCommit, notifyCourseStudents } from '../notifications/notifications.service.js';
 import { localDiskStorage } from '../notes/storage.service.js';
 import { assertActiveCourseEnrollment, canAccessContent, requireContentAccess } from './content-access.service.js';
+import { convertOfficeDocumentToPdf, countDocumentPages, renderDocumentPage, validateLibraryFile } from './library-document.service.js';
 
 type Actor = { organizationId: string | null; userId: string; role: Role };
-const maxLibraryFileBytes = 20 * 1024 * 1024;
 const maxLibraryCoverBytes = 5 * 1024 * 1024;
 
 function tenantId(actor: Actor) {
@@ -540,14 +540,28 @@ export async function studentAttendance(actor: Actor, courseId?: string) {
 }
 
 function librarySummary(item: {
-  id: string; kind: LibraryKind; category: string; title: string; description: string; published: boolean; freePreview?: boolean; createdAt: Date;
+  id: string; scope: LibraryItemScope; organizationId: string | null; kind: LibraryKind; category: string; subject: string | null;
+  title: string; description: string; published: boolean; freePreview?: boolean; createdAt: Date;
   course: { id: string; code: string; title: string } | null; savedBy: Array<{ studentId: string }>;
-  coverStorageKey?: string | null;
+  coverStorageKey?: string | null; storageKey?: string | null; originalName?: string | null;
+  platformCourseAssignments?: Array<{ course: { id: string; code: string; title: string } }>;
+  tutorAssignments?: Array<{ tutor: { id: string; name: string; tutorProfile: { tutorId: string } | null } }>;
+  batchAssignments?: Array<{ batch: { id: string; name: string } }>;
 }) {
   return {
-    id: item.id, kind: item.kind, category: item.category, title: item.title,
+    id: item.id, scope: item.scope, organizationId: item.organizationId, kind: item.kind, category: item.category,
+    subject: item.subject, title: item.title,
     description: item.description, published: item.published, freePreview: item.freePreview ?? false, createdAt: item.createdAt,
-    course: item.course, saved: item.savedBy.length > 0, hasCover: Boolean(item.coverStorageKey),
+    course: item.course,
+    assignedCourses: item.platformCourseAssignments?.map(({ course }) => course) ?? [],
+    assignedTutors: item.tutorAssignments?.map(({ tutor }) => ({
+      id: tutor.id, name: tutor.name, tutorId: tutor.tutorProfile?.tutorId ?? null,
+    })) ?? [],
+    assignedBatches: item.batchAssignments?.map(({ batch }) => batch) ?? [],
+    saved: item.savedBy.length > 0,
+    hasDocument: Boolean(item.storageKey),
+    documentName: item.originalName,
+    hasCover: Boolean(item.coverStorageKey),
   };
 }
 
@@ -560,6 +574,7 @@ export async function listLibrary(actor: Actor, input: {
   }
   if (actor.role === Role.TUTOR && input.courseId) await canManageCourse(actor, input.courseId);
   const student = actor.role === Role.STUDENT;
+  const tutor = actor.role === Role.TUTOR;
   const studentProfile = student ? await prisma.studentProfile.findFirst({
     where: { organizationId, userId: actor.userId },
     select: { learnerCategory: true },
@@ -576,112 +591,286 @@ export async function listLibrary(actor: Actor, input: {
       select: { courseId: true },
     })).map(({ courseId }) => courseId)
     : undefined;
-  const tutorCourseIds = actor.role === Role.TUTOR
+  const tutorCourseIds = tutor
     ? (await prisma.courseInstructor.findMany({
       where: { organizationId, instructorId: actor.userId },
       select: { courseId: true },
     })).map(({ courseId }) => courseId)
     : undefined;
+  const studentBatchIds = student
+    ? (await prisma.batchStudent.findMany({
+      where: { organizationId, studentId: actor.userId },
+      select: { batchId: true },
+    })).map(({ batchId }) => batchId)
+    : [];
+  const tutorBatchIds = tutor
+    ? (await prisma.batchInstructor.findMany({
+      where: { organizationId, instructorId: actor.userId },
+      select: { batchId: true },
+    })).map(({ batchId }) => batchId)
+    : [];
   const visibilityConditions = student
-    ? [{ OR: [{ courseId: null }, { courseId: { in: courseIds } }] }]
-    : actor.role === Role.TUTOR
-      ? [
-        { OR: [{ published: true }, { createdById: actor.userId }] },
-        { OR: [{ courseId: null }, { courseId: { in: tutorCourseIds } }] },
-      ]
-      : [];
+    ? [{
+      OR: [
+        { scope: LibraryItemScope.ORGANIZATION, organizationId, published: true, courseId: { in: courseIds } },
+        ...(courseIds?.length && studentBatchIds.length
+          ? [{ scope: LibraryItemScope.ORGANIZATION, organizationId, published: true, batchAssignments: { some: { organizationId, batchId: { in: studentBatchIds } } } }]
+          : []),
+        { scope: LibraryItemScope.PLATFORM, published: true, platformCourseAssignments: { some: { organizationId, courseId: { in: courseIds } } } },
+        ...(courseIds?.length && studentBatchIds.length
+          ? [{ scope: LibraryItemScope.PLATFORM, published: true, batchAssignments: { some: { organizationId, batchId: { in: studentBatchIds } } } }]
+          : []),
+      ],
+    }]
+    : tutor
+      ? [{
+        OR: [
+          { scope: LibraryItemScope.ORGANIZATION, organizationId, createdById: actor.userId },
+          {
+            scope: LibraryItemScope.ORGANIZATION, organizationId, published: true,
+            OR: [
+              { courseId: { in: tutorCourseIds } },
+              { tutorAssignments: { some: { organizationId, tutorId: actor.userId } } },
+              ...(tutorBatchIds.length ? [{ batchAssignments: { some: { organizationId, batchId: { in: tutorBatchIds } } } }] : []),
+            ],
+          },
+          {
+            scope: LibraryItemScope.PLATFORM, published: true,
+            OR: [
+              { platformCourseAssignments: { some: { organizationId, courseId: { in: tutorCourseIds } } } },
+              { tutorAssignments: { some: { organizationId, tutorId: actor.userId } } },
+              ...(tutorBatchIds.length ? [{ batchAssignments: { some: { organizationId, batchId: { in: tutorBatchIds } } } }] : []),
+            ],
+          },
+        ],
+      }]
+      : [{
+        OR: [
+          { scope: LibraryItemScope.ORGANIZATION, organizationId },
+          {
+            scope: LibraryItemScope.PLATFORM,
+            OR: [
+              { platformCourseAssignments: { some: { organizationId } } },
+              { tutorAssignments: { some: { organizationId } } },
+              { batchAssignments: { some: { organizationId } } },
+            ],
+          },
+        ],
+      }];
   const searchConditions = input.search
     ? [{
       OR: [
         { title: { contains: input.search, mode: 'insensitive' as const } },
         { description: { contains: input.search, mode: 'insensitive' as const } },
+        { subject: { contains: input.search, mode: 'insensitive' as const } },
+      ],
+    }]
+    : [];
+  const courseFilter = input.courseId
+    ? [{
+      OR: [
+        { scope: LibraryItemScope.ORGANIZATION, organizationId, courseId: input.courseId },
+        { scope: LibraryItemScope.PLATFORM, platformCourseAssignments: { some: { organizationId, courseId: input.courseId } } },
       ],
     }]
     : [];
   const items = await prisma.libraryItem.findMany({
     where: {
-      organizationId, deletedAt: null,
-      ...(student ? { published: true } : {}),
-      ...(student ? { kind: LibraryKind.BOOK } : {}),
-      ...(input.courseId ? { courseId: input.courseId } : {}),
+      deletedAt: null,
       ...(input.category ? { category: input.category } : {}),
       ...(input.kind ? { kind: input.kind } : {}),
-      ...(visibilityConditions.length || searchConditions.length
-        ? { AND: [...visibilityConditions, ...searchConditions] }
-        : {}),
-      ...(student && input.saved === 'true' ? { savedBy: { some: { studentId: actor.userId } } } : {}),
-      ...(student && input.saved === 'false' ? { savedBy: { none: { studentId: actor.userId } } } : {}),
+      AND: [...visibilityConditions, ...searchConditions, ...courseFilter],
+      ...(student && input.saved === 'true' ? { savedBy: { some: { organizationId, studentId: actor.userId } } } : {}),
+      ...(student && input.saved === 'false' ? { savedBy: { none: { organizationId, studentId: actor.userId } } } : {}),
     },
     include: {
       course: { select: { id: true, code: true, title: true } },
-      savedBy: student ? { where: { studentId: actor.userId }, select: { studentId: true } } : false,
+      platformCourseAssignments: {
+        where: { organizationId },
+        include: { course: { select: { id: true, code: true, title: true } } },
+      },
+      tutorAssignments: {
+        where: { organizationId },
+        include: { tutor: { select: { id: true, name: true, tutorProfile: { select: { tutorId: true } } } } },
+      },
+      batchAssignments: {
+        where: { organizationId },
+        include: { batch: { select: { id: true, name: true } } },
+      },
+      savedBy: student ? { where: { organizationId, studentId: actor.userId }, select: { studentId: true } } : false,
     },
-    orderBy: [{ category: 'asc' }, { title: 'asc' }],
+    orderBy: [{ scope: 'asc' }, { category: 'asc' }, { title: 'asc' }],
   });
-  const summaries = items.map((item) => librarySummary({ ...item, savedBy: item.savedBy ?? [] }));
+  const summaries = items.map((item) => ({
+    ...librarySummary({ ...item, savedBy: item.savedBy ?? [] }),
+    canManage: item.scope === LibraryItemScope.ORGANIZATION && (
+      actor.role === Role.ORG_ADMIN || actor.role === Role.SUPER_ADMIN ||
+      actor.role === Role.TUTOR && item.createdById === actor.userId
+    ),
+  }));
   return {
-    items: student
-      ? await Promise.all(summaries.map(async (item) => ({
+    items: student ? await Promise.all(summaries.map(async (item) => {
+      const applicableCourseId = item.scope === LibraryItemScope.PLATFORM
+        ? item.assignedCourses.find((course) => courseIds?.includes(course.id))?.id ?? null
+        : item.course?.id ?? null;
+      return {
         ...item,
-        locked: !await canAccessContent({
-          organizationId,
-          userId: actor.userId,
-          role: actor.role,
-          courseId: item.course?.id ?? null,
-          published: item.published,
-          freePreview: item.freePreview,
-        }),
-      })))
-      : summaries,
+        locked: applicableCourseId
+          ? !await canAccessContent({
+            organizationId, userId: actor.userId, role: actor.role,
+            courseId: applicableCourseId, published: item.published, freePreview: item.freePreview,
+          })
+          : false,
+      };
+    })) : summaries,
   };
 }
 
 async function canAccessLibraryItem(actor: Actor, itemId: string) {
-  const organizationId = tenantId(actor);
-  const item = await prisma.libraryItem.findFirst({
-    where: { id: itemId, organizationId, deletedAt: null },
-    include: { course: { select: { id: true, code: true, title: true } }, savedBy: { where: { studentId: actor.userId }, select: { studentId: true } } },
+  const organizationId = actor.organizationId;
+  const item = await prisma.libraryItem.findUnique({
+    where: { id: itemId },
+    include: {
+      course: { select: { id: true, code: true, title: true } },
+      savedBy: {
+        where: organizationId ? { organizationId, studentId: actor.userId } : { studentId: actor.userId },
+        select: { studentId: true },
+      },
+      platformCourseAssignments: {
+        where: organizationId ? { organizationId } : {},
+        include: { course: { select: { id: true, code: true, title: true } } },
+      },
+      tutorAssignments: {
+        where: organizationId ? { organizationId } : {},
+        include: { tutor: { select: { id: true, name: true, tutorProfile: { select: { tutorId: true } } } } },
+      },
+      batchAssignments: {
+        where: organizationId ? { organizationId } : {},
+        include: { batch: { select: { id: true, name: true } } },
+      },
+    },
   });
-  if (!item) throw new HttpError(404, 'Library item not found');
-  if (actor.role === Role.STUDENT && (item.kind !== LibraryKind.BOOK || !item.published ||
-      (item.courseId !== null && !await canAccessCourse(organizationId, actor.userId, item.courseId)))) {
-    throw new HttpError(404, 'Library item not found in your enrolled courses');
-  }
-  if (actor.role === Role.TUTOR && item.courseId) await canManageCourse(actor, item.courseId);
-  await requireContentAccess({
-    organizationId,
-    userId: actor.userId,
-    role: actor.role,
-    courseId: item.courseId,
-    published: item.published,
-    freePreview: item.freePreview,
-  });
-  if (actor.role === Role.TUTOR && !item.published && item.createdById !== actor.userId) {
+  if (!item || item.deletedAt) throw new HttpError(404, 'Library item not found');
+  if (item.scope === LibraryItemScope.ORGANIZATION && item.organizationId !== organizationId) {
     throw new HttpError(404, 'Library item not found');
+  }
+  if (item.scope === LibraryItemScope.PLATFORM && actor.role !== Role.SUPER_ADMIN &&
+      (!organizationId || !item.platformCourseAssignments.length && !item.tutorAssignments.length && !item.batchAssignments.length)) {
+    throw new HttpError(404, 'Library item not found');
+  }
+  if (item.scope === LibraryItemScope.PLATFORM && actor.role === Role.SUPER_ADMIN && organizationId &&
+      !item.platformCourseAssignments.length && !item.tutorAssignments.length && !item.batchAssignments.length) {
+    throw new HttpError(404, 'Library item not assigned to this organization');
+  }
+  if (actor.role === Role.STUDENT || actor.role === Role.TUTOR) {
+    if (!item.published && !(actor.role === Role.TUTOR && item.scope === LibraryItemScope.ORGANIZATION && item.createdById === actor.userId)) {
+      throw new HttpError(404, 'Library item not found');
+    }
+    if (!organizationId) throw new HttpError(403, 'An organization-scoped account is required');
+    const assignedCourseIds = item.scope === LibraryItemScope.ORGANIZATION
+      ? item.courseId ? [item.courseId] : []
+      : item.platformCourseAssignments.map(({ courseId }) => courseId);
+    if (actor.role === Role.STUDENT) {
+      const profile = await prisma.studentProfile.findFirst({
+        where: { organizationId, userId: actor.userId },
+        select: { learnerCategory: true },
+      });
+      if (!profile) throw new HttpError(404, 'Student profile not found');
+      const activeEnrollments = await prisma.enrollment.findMany({
+        where: {
+          organizationId, studentId: actor.userId, status: EnrollmentStatus.ACTIVE,
+          ...(profile.learnerCategory ? { course: { learnerCategory: profile.learnerCategory } } : {}),
+        },
+        select: { courseId: true },
+      });
+      const activeCourseIds = activeEnrollments.map(({ courseId }) => courseId);
+      const matchingCourseId = assignedCourseIds.find((courseId) => activeCourseIds.includes(courseId));
+      const matchingBatch = item.batchAssignments.length
+        ? await prisma.batchStudent.findFirst({
+          where: {
+            organizationId,
+            studentId: actor.userId,
+            batchId: { in: item.batchAssignments.map(({ batchId }) => batchId) },
+          },
+          select: { batchId: true },
+        })
+        : null;
+      if (!matchingCourseId && (!matchingBatch || activeCourseIds.length === 0)) {
+        throw new HttpError(404, 'Library item not assigned to your enrolled courses or group');
+      }
+      if (matchingCourseId) {
+        await requireContentAccess({
+          organizationId, userId: actor.userId, role: actor.role,
+          courseId: matchingCourseId, published: item.published, freePreview: item.freePreview,
+        });
+      } else if (activeCourseIds.length && item.freePreview === false) {
+        const hasEntitledCourse = await Promise.all(activeCourseIds.map((courseId) => canAccessContent({
+          organizationId, userId: actor.userId, role: actor.role,
+          courseId, published: item.published, freePreview: false,
+        }))).then((results) => results.some(Boolean));
+        if (!hasEntitledCourse) throw new HttpError(402, 'A current course subscription is required. Open Pay My Fee to unlock access.');
+      }
+    } else {
+      const courseAccess = assignedCourseIds.length
+        ? await prisma.courseInstructor.findFirst({
+          where: { organizationId, courseId: { in: assignedCourseIds }, instructorId: actor.userId },
+          select: { courseId: true },
+        })
+        : null;
+      const tutorAssignment = item.tutorAssignments.some(({ tutorId }) => tutorId === actor.userId);
+      const batchAssignment = item.batchAssignments.length
+        ? await prisma.batchInstructor.findFirst({
+          where: {
+            organizationId,
+            instructorId: actor.userId,
+            batchId: { in: item.batchAssignments.map(({ batchId }) => batchId) },
+          },
+          select: { batchId: true },
+        })
+        : null;
+      const ownDraft = item.scope === LibraryItemScope.ORGANIZATION && item.createdById === actor.userId && !item.published;
+      if (!ownDraft && !courseAccess && !tutorAssignment && !batchAssignment) {
+        throw new HttpError(404, 'Library item is not assigned to your courses or groups');
+      }
+    }
   }
   return item;
 }
 
-export async function createLibraryItem(actor: Actor, input: {
-  courseId?: string | null; kind: LibraryKind; category: string; title: string; description: string; contentText?: string; externalUrl?: string; freePreview?: boolean;
-}, file?: Express.Multer.File, cover?: Express.Multer.File) {
-  requireManager(actor.role);
-  const organizationId = tenantId(actor);
-  if (input.courseId) await canManageCourse(actor, input.courseId);
+type LibraryCreateInput = {
+  courseId?: string | null;
+  kind: LibraryKind;
+  category: string;
+  subject?: string;
+  title: string;
+  description: string;
+  contentText?: string;
+  externalUrl?: string;
+  freePreview?: boolean;
+};
+
+async function createLibraryRecord(
+  actor: Actor,
+  scope: LibraryItemScope,
+  organizationId: string | null,
+  input: LibraryCreateInput,
+  file?: Express.Multer.File,
+  cover?: Express.Multer.File,
+) {
   if ((input.kind === LibraryKind.BOOK || input.kind === LibraryKind.DOCUMENT) && !file) {
-    throw new HttpError(400, 'Upload a PDF for books and documents');
+    throw new HttpError(400, 'Upload a PDF, DOCX, PPTX, JPG, JPEG, or PNG file for books and documents');
   }
   if (input.kind !== LibraryKind.LINK && !file && !input.contentText) {
-    throw new HttpError(400, 'Add readable content or upload a PDF');
+    throw new HttpError(400, 'Add readable content or upload a supported file');
   }
-  if (file) {
-    const extension = extname(file.originalname).toLowerCase();
-    if (extension !== '.pdf' || file.mimetype.toLowerCase() !== 'application/pdf' ||
-        file.buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
-      throw new HttpError(400, 'Library attachments must be valid PDF files');
-    }
-    if (file.size > maxLibraryFileBytes) throw new HttpError(413, 'Library PDFs must be 20 MB or smaller');
+  if (scope === LibraryItemScope.PLATFORM && input.courseId) {
+    throw new HttpError(400, 'Platform materials must be assigned to organization courses separately');
   }
+  if (scope === LibraryItemScope.ORGANIZATION && !organizationId) {
+    throw new HttpError(403, 'An organization-scoped account is required');
+  }
+  if (input.courseId && organizationId) await canManageCourse(actor, input.courseId);
+  const uploadedFile = file ? validateLibraryFile(file) : undefined;
   if (cover) {
     if (input.kind !== LibraryKind.BOOK) throw new HttpError(400, 'Cover images are only supported for reference books');
     if (cover.size > maxLibraryCoverBytes) throw new HttpError(413, 'Reference book cover images must be 5 MB or smaller');
@@ -698,31 +887,44 @@ export async function createLibraryItem(actor: Actor, input: {
     }
   }
   const originalName = file
-    ? basename(file.originalname.replaceAll('\\', '/')).replace(/[\r\n"]/g, '').slice(0, 255)
+    ? basename(uploadedFile!.originalName.replaceAll('\\', '/')).replace(/[\r\n"]/g, '').slice(0, 255)
     : null;
-  if (file && !originalName) throw new HttpError(400, 'The uploaded PDF must have a valid filename');
+  if (file && !originalName) throw new HttpError(400, 'The uploaded file must have a valid filename');
   const coverOriginalName = cover
     ? basename(cover.originalname.replaceAll('\\', '/')).replace(/[\r\n"]/g, '').slice(0, 255)
     : null;
   if (cover && !coverOriginalName) throw new HttpError(400, 'The reference book cover must have a valid filename');
   let storageKey: string | null = null;
+  let renderedStorageKey: string | null = null;
   let coverStorageKey: string | null = null;
   try {
-    storageKey = file ? await localDiskStorage.save(file.buffer, '.pdf') : null;
+    storageKey = uploadedFile ? await localDiskStorage.save(uploadedFile.buffer, uploadedFile.extension) : null;
+    if (uploadedFile && ['.docx', '.pptx'].includes(uploadedFile.extension)) {
+      const renderedPdf = await convertOfficeDocumentToPdf(uploadedFile);
+      renderedStorageKey = await localDiskStorage.save(renderedPdf, '.pdf');
+    }
     coverStorageKey = cover
       ? await localDiskStorage.save(cover.buffer, `.${detectedCover!.ext}`)
       : null;
     const item = await prisma.$transaction(async (tx) => {
       const created = await tx.libraryItem.create({
         data: {
-          ...input,
+          kind: input.kind,
+          category: input.category,
+          subject: input.subject?.trim() || null,
+          title: input.title,
+          description: input.description,
+          contentText: uploadedFile ? null : input.contentText ?? null,
+          externalUrl: input.externalUrl ?? null,
+          freePreview: input.freePreview ?? false,
+          scope,
           organizationId,
           createdById: actor.userId,
           courseId: input.courseId ?? null,
-          contentText: file ? null : input.contentText ?? null,
           storageKey,
+          renderedStorageKey,
           originalName,
-          mimeType: file ? 'application/pdf' : null,
+          mimeType: uploadedFile?.mimeType ?? null,
           coverStorageKey,
           coverOriginalName,
           coverMimeType: detectedCover?.mime ?? null,
@@ -736,7 +938,7 @@ export async function createLibraryItem(actor: Actor, input: {
           action: 'LIBRARY_ITEM_CREATED',
           targetType: 'LibraryItem',
           targetId: created.id,
-          metadata: { kind: input.kind, category: input.category, hasFile: Boolean(file) },
+          metadata: { kind: input.kind, category: input.category, scope, hasFile: Boolean(file) },
         },
       });
       return created;
@@ -750,6 +952,13 @@ export async function createLibraryItem(actor: Actor, input: {
         logger.error({ err: cleanupError, storageKey }, 'Unable to remove an unreferenced Library PDF');
       }
     }
+    if (renderedStorageKey) {
+      try {
+        await localDiskStorage.remove(renderedStorageKey);
+      } catch (cleanupError) {
+        logger.error({ err: cleanupError, renderedStorageKey }, 'Unable to remove an unreferenced rendered Library file');
+      }
+    }
     if (coverStorageKey) {
       try {
         await localDiskStorage.remove(coverStorageKey);
@@ -761,11 +970,31 @@ export async function createLibraryItem(actor: Actor, input: {
   }
 }
 
-export async function updateLibraryItem(actor: Actor, itemId: string, input: { published?: boolean; freePreview?: boolean; title?: string; description?: string }) {
+export async function createLibraryItem(actor: Actor, input: LibraryCreateInput, file?: Express.Multer.File, cover?: Express.Multer.File) {
   requireManager(actor.role);
   const organizationId = tenantId(actor);
+  return createLibraryRecord(actor, LibraryItemScope.ORGANIZATION, organizationId, input, file, cover);
+}
+
+export async function createPlatformLibraryItem(actor: Actor, input: LibraryCreateInput, file?: Express.Multer.File, cover?: Express.Multer.File) {
+  if (actor.role !== Role.SUPER_ADMIN || actor.organizationId !== null) {
+    throw new HttpError(403, 'Platform materials can only be created by a platform Super Admin');
+  }
+  return createLibraryRecord(actor, LibraryItemScope.PLATFORM, null, input, file, cover);
+}
+
+export async function updateLibraryItem(actor: Actor, itemId: string, input: {
+  published?: boolean; freePreview?: boolean; title?: string; description?: string; category?: string;
+  subject?: string | null; courseId?: string | null;
+}) {
+  requireManager(actor.role);
+  const organizationId = tenantId(actor);
+  if (input.courseId) await canManageCourse(actor, input.courseId);
   const item = await prisma.libraryItem.findFirst({
-    where: { id: itemId, organizationId, deletedAt: null, ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}) },
+    where: {
+      id: itemId, organizationId, scope: LibraryItemScope.ORGANIZATION, deletedAt: null,
+      ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),
+    },
     select: { id: true, courseId: true },
   });
   if (!item) throw new HttpError(404, 'Library item not found');
@@ -780,8 +1009,9 @@ export async function updateLibraryItem(actor: Actor, itemId: string, input: { p
     });
     return result;
   });
-  if (input.published && item.courseId) {
-    const courseId = item.courseId;
+  const notificationCourseId = input.courseId === undefined ? item.courseId : input.courseId;
+  if (input.published && notificationCourseId) {
+    const courseId = notificationCourseId;
     await notifyAfterCommit(() => notifyCourseStudents(organizationId, courseId, {
       type: NotificationType.CONTENT_PUBLISHED, courseId, title: 'New library item',
       body: `${updated.title} is available in the Library.`, link: '/student/library',
@@ -795,7 +1025,10 @@ export async function deleteLibraryItem(actor: Actor, itemId: string) {
   requireManager(actor.role);
   const organizationId = tenantId(actor);
   const item = await prisma.libraryItem.findFirst({
-    where: { id: itemId, organizationId, deletedAt: null, ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}) },
+    where: {
+      id: itemId, organizationId, scope: LibraryItemScope.ORGANIZATION, deletedAt: null,
+      ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),
+    },
     select: { id: true },
   });
   if (!item) throw new HttpError(404, 'Library item not found');
@@ -811,34 +1044,99 @@ export async function getLibraryItem(actor: Actor, itemId: string) {
   const item = await canAccessLibraryItem(actor, itemId);
   return {
     ...librarySummary(item),
-    contentText: item.contentText,
-    externalUrl: item.externalUrl,
-    hasDocument: Boolean(item.storageKey),
-    documentName: item.originalName,
+    canManage: item.scope === LibraryItemScope.ORGANIZATION && (
+      actor.role === Role.ORG_ADMIN || actor.role === Role.SUPER_ADMIN ||
+      actor.role === Role.TUTOR && item.createdById === actor.userId
+    ),
+    externalUrl: item.kind === LibraryKind.LINK ? item.externalUrl : null,
   };
 }
 
 export async function viewLibraryContent(actor: Actor, itemId: string) {
-  const item = await canAccessLibraryItem(actor, itemId);
-  if (!item.storageKey || item.mimeType !== 'application/pdf' || !item.originalName) {
-    throw new HttpError(404, 'Library document not found');
-  }
-  if (actor.role === Role.STUDENT) {
-    await prisma.auditLog.create({
-      data: {
-        organizationId: tenantId(actor),
-        actorId: actor.userId,
-        action: 'LIBRARY_ITEM_VIEWED',
-        targetType: 'LibraryItem',
-        targetId: item.id,
-        metadata: { kind: item.kind },
-      },
-    });
-  }
+  await canAccessLibraryItem(actor, itemId);
+  throw new HttpError(410, 'Original document downloads are disabled. Use the secure page viewer.');
+}
+
+async function readStoredLibraryFile(item: {
+  storageKey: string | null;
+  renderedStorageKey: string | null;
+  mimeType: string | null;
+}) {
+  if (!item.storageKey || !item.mimeType) throw new HttpError(404, 'Library document not found');
+  const isOfficeDocument = item.mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    item.mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  const storageKey = isOfficeDocument ? item.renderedStorageKey : item.storageKey;
+  if (!storageKey) throw new HttpError(404, 'Rendered document not found');
+  const opened = await localDiskStorage.open(storageKey);
+  const chunks: Buffer[] = [];
+  for await (const chunk of opened.stream) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   return {
-    item: { id: item.id, originalName: item.originalName, mimeType: item.mimeType },
-    file: await localDiskStorage.open(item.storageKey),
+    buffer: Buffer.concat(chunks),
+    mimeType: isOfficeDocument ? 'application/pdf' : item.mimeType,
   };
+}
+
+async function libraryWatermark(actor: Actor) {
+  const user = await prisma.user.findUnique({
+    where: { id: actor.userId },
+    select: {
+      name: true,
+      studentProfile: { select: { studentId: true } },
+      tutorProfile: { select: { tutorId: true } },
+    },
+  });
+  if (!user) throw new HttpError(404, 'Viewer identity not found');
+  const identifier = actor.role === Role.STUDENT
+    ? user.studentProfile?.studentId
+    : actor.role === Role.TUTOR
+      ? user.tutorProfile?.tutorId
+      : actor.role;
+  return `${user.name} · ${identifier ?? actor.userId}`;
+}
+
+export async function getLibraryViewer(actor: Actor, itemId: string) {
+  const item = await canAccessLibraryItem(actor, itemId);
+  const document = item.storageKey ? await readStoredLibraryFile(item) : undefined;
+  let pageCount: number;
+  try {
+    pageCount = await countDocumentPages({
+      buffer: document?.buffer,
+      mimeType: document?.mimeType,
+      contentText: item.contentText,
+    });
+  } catch (error) {
+    logger.warn({ err: error, itemId: item.id }, 'Unable to inspect a Library document for secure viewing');
+    throw new HttpError(422, 'This document could not be prepared for secure viewing');
+  }
+  await prisma.auditLog.create({
+    data: {
+      organizationId: actor.organizationId,
+      actorId: actor.userId,
+      action: 'LIBRARY_ITEM_VIEWED',
+      targetType: 'LibraryItem',
+      targetId: item.id,
+      metadata: { kind: item.kind, scope: item.scope },
+    },
+  });
+  return { itemId: item.id, pageCount, pageMimeType: 'image/png' };
+}
+
+export async function renderLibraryPage(actor: Actor, itemId: string, pageNumber: number) {
+  const item = await canAccessLibraryItem(actor, itemId);
+  const document = item.storageKey ? await readStoredLibraryFile(item) : undefined;
+  try {
+    return await renderDocumentPage({
+      buffer: document?.buffer,
+      mimeType: document?.mimeType,
+      contentText: item.contentText,
+      pageNumber,
+      watermark: await libraryWatermark(actor),
+    });
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    logger.warn({ err: error, itemId: item.id, pageNumber }, 'Unable to render a Library page');
+    throw new HttpError(422, 'This document page could not be rendered');
+  }
 }
 
 export async function viewLibraryCover(actor: Actor, itemId: string) {
@@ -866,6 +1164,340 @@ export async function saveLibraryItem(actor: Actor, itemId: string, saved: boole
     await prisma.savedLibraryItem.deleteMany({ where: { organizationId, itemId, studentId: actor.userId } });
   }
   return { itemId, saved };
+}
+
+function requirePlatformSuperAdmin(actor: Actor) {
+  if (actor.role !== Role.SUPER_ADMIN || actor.organizationId !== null) {
+    throw new HttpError(403, 'Platform Library management is restricted to Super Admin');
+  }
+}
+
+export async function listPlatformLibrary(actor: Actor, input: { search?: string; category?: string; kind?: LibraryKind }) {
+  requirePlatformSuperAdmin(actor);
+  const items = await prisma.libraryItem.findMany({
+    where: {
+      scope: LibraryItemScope.PLATFORM,
+      deletedAt: null,
+      ...(input.category ? { category: input.category } : {}),
+      ...(input.kind ? { kind: input.kind } : {}),
+      ...(input.search ? {
+        OR: [
+          { title: { contains: input.search, mode: 'insensitive' } },
+          { description: { contains: input.search, mode: 'insensitive' } },
+          { subject: { contains: input.search, mode: 'insensitive' } },
+        ],
+      } : {}),
+    },
+    include: {
+      course: { select: { id: true, code: true, title: true } },
+      savedBy: false,
+      platformCourseAssignments: {
+        include: {
+          organization: { select: { id: true, name: true } },
+          course: { select: { id: true, code: true, title: true } },
+        },
+      },
+      tutorAssignments: {
+        include: {
+          organization: { select: { id: true, name: true } },
+          tutor: { select: { id: true, name: true, tutorProfile: { select: { tutorId: true } } } },
+        },
+      },
+      batchAssignments: {
+        include: {
+          organization: { select: { id: true, name: true } },
+          batch: { select: { id: true, name: true } },
+        },
+      },
+    },
+    orderBy: [{ category: 'asc' }, { title: 'asc' }],
+  });
+  return {
+    items: items.map((item) => {
+      const summary = librarySummary({ ...item, savedBy: [] });
+      const organizations = new Map<string, { id: string; name: string }>();
+      for (const assignment of item.platformCourseAssignments) organizations.set(assignment.organization.id, assignment.organization);
+      for (const assignment of item.tutorAssignments) organizations.set(assignment.organization.id, assignment.organization);
+      for (const assignment of item.batchAssignments) organizations.set(assignment.organization.id, assignment.organization);
+      return {
+        ...summary,
+        canManage: true,
+        assignments: {
+          courses: item.platformCourseAssignments.map(({ organization, course }) => ({ organization, course })),
+          tutors: item.tutorAssignments.map(({ organization, tutor }) => ({
+            organization,
+            tutor: { id: tutor.id, name: tutor.name, tutorId: tutor.tutorProfile?.tutorId ?? null },
+          })),
+          batches: item.batchAssignments.map(({ organization, batch }) => ({ organization, batch })),
+        },
+        assignedOrganizations: [...organizations.values()],
+      };
+    }),
+  };
+}
+
+export async function getLibraryAssignmentTargets(actor: Actor, organizationId: string) {
+  if (actor.role !== Role.SUPER_ADMIN && actor.organizationId !== organizationId) {
+    throw new HttpError(403, 'You can manage assignments only within your organization');
+  }
+  if (actor.role === Role.TUTOR) {
+    const [courses, batches] = await Promise.all([
+      prisma.course.findMany({
+        where: { organizationId, instructors: { some: { instructorId: actor.userId } } },
+        select: { id: true, code: true, title: true },
+        orderBy: { title: 'asc' },
+      }),
+      prisma.batch.findMany({
+        where: { organizationId, instructors: { some: { instructorId: actor.userId } } },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+    ]);
+    return { courses, tutors: [], batches };
+  }
+  const [courses, tutors, batches] = await Promise.all([
+    prisma.course.findMany({
+      where: { organizationId },
+      select: { id: true, code: true, title: true },
+      orderBy: { title: 'asc' },
+    }),
+    prisma.user.findMany({
+      where: { organizationId, role: Role.TUTOR, isActive: true },
+      select: { id: true, name: true, tutorProfile: { select: { tutorId: true } } },
+      orderBy: { name: 'asc' },
+    }),
+    prisma.batch.findMany({
+      where: { organizationId },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    }),
+  ]);
+  return {
+    courses,
+    tutors: tutors.map(({ id, name, tutorProfile }) => ({ id, name, tutorId: tutorProfile?.tutorId ?? null })),
+    batches,
+  };
+}
+
+export async function updatePlatformLibraryItem(actor: Actor, itemId: string, input: {
+  published?: boolean; freePreview?: boolean; title?: string; description?: string; category?: string; subject?: string | null;
+}) {
+  requirePlatformSuperAdmin(actor);
+  const item = await prisma.libraryItem.findFirst({
+    where: { id: itemId, scope: LibraryItemScope.PLATFORM, deletedAt: null },
+    select: { id: true },
+  });
+  if (!item) throw new HttpError(404, 'Platform Library item not found');
+  const updated = await prisma.$transaction(async (tx) => {
+    const result = await tx.libraryItem.update({
+      where: { id: item.id },
+      data: input,
+      include: { course: { select: { id: true, code: true, title: true } }, savedBy: true },
+    });
+    await tx.auditLog.create({
+      data: {
+        organizationId: null,
+        actorId: actor.userId,
+        action: input.published === undefined ? 'LIBRARY_ITEM_UPDATED' : input.published ? 'LIBRARY_ITEM_PUBLISHED' : 'LIBRARY_ITEM_UNPUBLISHED',
+        targetType: 'LibraryItem',
+        targetId: item.id,
+        metadata: { scope: LibraryItemScope.PLATFORM, changedFields: Object.keys(input) },
+      },
+    });
+    return result;
+  });
+  return librarySummary(updated);
+}
+
+export async function deletePlatformLibraryItem(actor: Actor, itemId: string) {
+  requirePlatformSuperAdmin(actor);
+  const item = await prisma.libraryItem.findFirst({
+    where: { id: itemId, scope: LibraryItemScope.PLATFORM, deletedAt: null },
+    select: { id: true },
+  });
+  if (!item) throw new HttpError(404, 'Platform Library item not found');
+  await prisma.$transaction(async (tx) => {
+    await tx.libraryItem.update({ where: { id: item.id }, data: { deletedAt: new Date(), published: false } });
+    await tx.auditLog.create({
+      data: {
+        organizationId: null, actorId: actor.userId, action: 'LIBRARY_ITEM_DELETED',
+        targetType: 'LibraryItem', targetId: item.id, metadata: { scope: LibraryItemScope.PLATFORM, softDelete: true },
+      },
+    });
+  });
+}
+
+export async function setPlatformLibraryAssignments(actor: Actor, itemId: string, input: {
+  organizationId: string; courseIds: string[]; tutorIds: string[]; batchIds: string[];
+}) {
+  requirePlatformSuperAdmin(actor);
+  const [item, organization, courses, tutors, batches] = await Promise.all([
+    prisma.libraryItem.findFirst({
+      where: { id: itemId, scope: LibraryItemScope.PLATFORM, deletedAt: null },
+      select: { id: true },
+    }),
+    prisma.organization.findUnique({ where: { id: input.organizationId }, select: { id: true, status: true } }),
+    prisma.course.findMany({
+      where: { organizationId: input.organizationId, id: { in: input.courseIds } },
+      select: { id: true },
+    }),
+    prisma.user.findMany({
+      where: { organizationId: input.organizationId, id: { in: input.tutorIds }, role: Role.TUTOR },
+      select: { id: true },
+    }),
+    prisma.batch.findMany({
+      where: { organizationId: input.organizationId, id: { in: input.batchIds } },
+      select: { id: true },
+    }),
+  ]);
+  if (!item) throw new HttpError(404, 'Platform Library item not found');
+  if (!organization || !['ACTIVE', 'APPROVED'].includes(organization.status)) {
+    throw new HttpError(404, 'Active organization not found');
+  }
+  if (courses.length !== input.courseIds.length || tutors.length !== input.tutorIds.length || batches.length !== input.batchIds.length) {
+    throw new HttpError(400, 'Every assignment must belong to the selected organization and match the requested role');
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.libraryItemCourseAssignment.deleteMany({ where: { organizationId: input.organizationId, itemId } });
+    await tx.libraryItemTutorAssignment.deleteMany({ where: { organizationId: input.organizationId, itemId } });
+    await tx.libraryItemBatchAssignment.deleteMany({ where: { organizationId: input.organizationId, itemId } });
+    if (input.courseIds.length) {
+      await tx.libraryItemCourseAssignment.createMany({
+        data: input.courseIds.map((courseId) => ({ organizationId: input.organizationId, itemId, courseId })),
+      });
+    }
+    if (input.tutorIds.length) {
+      await tx.libraryItemTutorAssignment.createMany({
+        data: input.tutorIds.map((tutorId) => ({ organizationId: input.organizationId, itemId, tutorId })),
+      });
+    }
+    if (input.batchIds.length) {
+      await tx.libraryItemBatchAssignment.createMany({
+        data: input.batchIds.map((batchId) => ({ organizationId: input.organizationId, itemId, batchId })),
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        organizationId: input.organizationId,
+        actorId: actor.userId,
+        action: 'LIBRARY_ITEM_ASSIGNED',
+        targetType: 'LibraryItem',
+        targetId: itemId,
+        metadata: {
+          scope: LibraryItemScope.PLATFORM,
+          courseCount: input.courseIds.length,
+          tutorCount: input.tutorIds.length,
+          batchCount: input.batchIds.length,
+        },
+      },
+    });
+  });
+  return { itemId, organizationId: input.organizationId };
+}
+
+export async function setOrganizationLibraryAssignments(actor: Actor, itemId: string, input: {
+  courseId?: string | null; tutorIds: string[]; batchIds: string[];
+}) {
+  requireManager(actor.role);
+  const organizationId = tenantId(actor);
+  if (actor.role === Role.TUTOR && input.tutorIds.length) {
+    throw new HttpError(403, 'Tutors cannot assign materials to other Tutors');
+  }
+  if (input.courseId) await canManageCourse(actor, input.courseId);
+  const item = await prisma.libraryItem.findFirst({
+    where: {
+      id: itemId, organizationId, scope: LibraryItemScope.ORGANIZATION, deletedAt: null,
+      ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),
+    },
+    select: { id: true },
+  });
+  if (!item) throw new HttpError(404, 'Organization Library item not found');
+  const [tutors, batches] = await Promise.all([
+    prisma.user.findMany({
+      where: { organizationId, id: { in: input.tutorIds }, role: Role.TUTOR },
+      select: { id: true },
+    }),
+    prisma.batch.findMany({ where: { organizationId, id: { in: input.batchIds } }, select: { id: true } }),
+  ]);
+  if (tutors.length !== input.tutorIds.length || batches.length !== input.batchIds.length) {
+    throw new HttpError(400, 'Every assignment must belong to this organization and match the requested role');
+  }
+  if (actor.role === Role.TUTOR && input.batchIds.length) {
+    const assignedBatches = await prisma.batchInstructor.findMany({
+      where: { organizationId, instructorId: actor.userId, batchId: { in: input.batchIds } },
+      select: { batchId: true },
+    });
+    if (assignedBatches.length !== input.batchIds.length) throw new HttpError(403, 'Tutors may assign materials only to their own groups');
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.libraryItem.update({
+      where: { id: itemId },
+      data: { ...(input.courseId === undefined ? {} : { courseId: input.courseId }) },
+    });
+    await tx.libraryItemTutorAssignment.deleteMany({ where: { organizationId, itemId } });
+    await tx.libraryItemBatchAssignment.deleteMany({ where: { organizationId, itemId } });
+    if (input.tutorIds.length) {
+      await tx.libraryItemTutorAssignment.createMany({
+        data: input.tutorIds.map((tutorId) => ({ organizationId, itemId, tutorId })),
+      });
+    }
+    if (input.batchIds.length) {
+      await tx.libraryItemBatchAssignment.createMany({
+        data: input.batchIds.map((batchId) => ({ organizationId, itemId, batchId })),
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        organizationId, actorId: actor.userId, action: 'LIBRARY_ITEM_ASSIGNED',
+        targetType: 'LibraryItem', targetId: itemId,
+        metadata: { scope: LibraryItemScope.ORGANIZATION, courseId: input.courseId ?? null, tutorCount: input.tutorIds.length, batchCount: input.batchIds.length },
+      },
+    });
+  });
+  return { itemId, courseId: input.courseId ?? null, tutorIds: input.tutorIds, batchIds: input.batchIds };
+}
+
+export async function getLibraryUsage(actor: Actor, itemId: string) {
+  if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.SUPER_ADMIN) {
+    throw new HttpError(403, 'Only organization admins and Super Admin can view Library usage');
+  }
+  const organizationId = actor.organizationId;
+  const item = await prisma.libraryItem.findUnique({
+    where: { id: itemId },
+    select: { id: true, scope: true, organizationId: true, deletedAt: true },
+  });
+  if (!item || item.deletedAt) throw new HttpError(404, 'Library item not found');
+  if (item.scope === LibraryItemScope.ORGANIZATION && item.organizationId !== organizationId) {
+    throw new HttpError(404, 'Library item not found');
+  }
+  if (item.scope === LibraryItemScope.PLATFORM && organizationId) {
+    const assigned = await prisma.libraryItemCourseAssignment.findFirst({
+      where: { itemId, organizationId },
+      select: { itemId: true },
+    }) ?? await prisma.libraryItemTutorAssignment.findFirst({
+      where: { itemId, organizationId },
+      select: { itemId: true },
+    }) ?? await prisma.libraryItemBatchAssignment.findFirst({
+      where: { itemId, organizationId },
+      select: { itemId: true },
+    });
+    if (!assigned) throw new HttpError(404, 'Library item not found for this organization');
+  }
+  const rows = await prisma.auditLog.groupBy({
+    by: ['organizationId'],
+    where: {
+      targetType: 'LibraryItem',
+      targetId: itemId,
+      action: 'LIBRARY_ITEM_VIEWED',
+      ...(organizationId ? { organizationId } : {}),
+    },
+    _count: { _all: true },
+    orderBy: { organizationId: 'asc' },
+  });
+  return {
+    totalViews: rows.reduce((total, row) => total + row._count._all, 0),
+    organizations: rows.map((row) => ({ organizationId: row.organizationId, views: row._count._all })),
+  };
 }
 
 const certificateInclude = {

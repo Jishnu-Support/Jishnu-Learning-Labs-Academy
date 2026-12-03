@@ -13,6 +13,7 @@ type Tutor = {
   expertise: string[];
   joiningDate: string;
   hasPhoto: boolean;
+  assignedCourses?: Array<{ id: string; code: string; title: string }>;
   ratingSummary: { averageRating: number | null; reviewCount: number };
   myReview: { rating: number; review: string | null } | null;
   coursePrices: Array<{ period: 'MONTHLY' | 'QUARTERLY' | 'YEARLY'; price: number }>;
@@ -102,6 +103,10 @@ export function StudentTutorsPage() {
               <h2>{tutor.name}</h2>
               <p>{tutor.expertise.length ? tutor.expertise.join(' · ') : 'Subject expertise not listed'}</p>
               <p className="muted">{tutor.bio || 'No biography provided.'}</p>
+              <p className="muted">Experience since {new Date(tutor.joiningDate).toLocaleDateString()}</p>
+              <p className="muted">Assigned courses: {(tutor.assignedCourses ?? []).length
+                ? (tutor.assignedCourses ?? []).map((course) => `${course.code} · ${course.title}`).join(', ')
+                : 'Not assigned to another published course'}</p>
               <p className="tutor-rating-summary">
                 {tutor.ratingSummary.averageRating === null ? 'No ratings yet' : `${tutor.ratingSummary.averageRating.toFixed(1)} out of 5`}
                 {' · '}{tutor.ratingSummary.reviewCount} review{tutor.ratingSummary.reviewCount === 1 ? '' : 's'}

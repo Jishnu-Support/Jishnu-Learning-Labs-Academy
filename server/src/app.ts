@@ -17,7 +17,9 @@ import { tutorRouter } from './modules/tutors/tutor.routes.js';
 import { studentsRouter } from './modules/students/students.routes.js';
 import { learningRouter, superAdminLearningRouter } from './modules/learning/learning.routes.js';
 import { notificationsRouter } from './modules/notifications/notifications.routes.js';
-import { publicStudentPortalRouter, studentPortalRouter, superAdminStudentPortalRouter } from './modules/student-portal/student-portal.routes.js';
+import {
+  publicStudentPortalRouter, studentPortalRouter, superAdminPlatformLibraryRouter, superAdminStudentPortalRouter,
+} from './modules/student-portal/student-portal.routes.js';
 import { paymentsRouter } from './modules/payments/payments.routes.js';
 import {
   orgAdminOpportunitiesRouter,
@@ -42,6 +44,7 @@ import {
 
 export const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', env.TRUST_PROXY_HOPS);
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -73,6 +76,7 @@ app.use('/api/super-admin/courses', superAdminPlatformCoursesRouter);
 app.use('/api/super-admin/organizations/:organizationId/courses', superAdminCoursesRouter);
 app.use('/api/super-admin/organizations/:organizationId/learning', superAdminLearningRouter);
 app.use('/api/super-admin/organizations/:organizationId/portal', superAdminStudentPortalRouter);
+app.use('/api/super-admin/platform-library', superAdminPlatformLibraryRouter);
 app.use('/api/notes', notesRouter);
 app.use('/api/media', mediaRouter);
 app.use('/api/super-admin/organizations/:organizationId/notes', superAdminNotesRouter);

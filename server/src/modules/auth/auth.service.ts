@@ -165,8 +165,9 @@ export async function getRegistrationOptions(organizationCode: string, category?
   const courses = await prisma.course.findMany({
     where: {
       organizationId: organization.id,
-      status: CourseStatus.PUBLISHED,
-      ...(category ? { eligibleLearnerCategories: { has: category } } : {}),
+      ...(category
+        ? registrationCourseWhere(category, organization.id)
+        : { status: CourseStatus.PUBLISHED }),
     },
     orderBy: { title: 'asc' },
     select: {
@@ -224,8 +225,9 @@ export async function getRegistrationOptions(organizationCode: string, category?
 export async function getPublicRegistrationCourses(category?: LearnerCategory) {
   const courses = await prisma.course.findMany({
     where: {
-      status: CourseStatus.PUBLISHED,
-      ...(category ? { eligibleLearnerCategories: { has: category } } : {}),
+      ...(category
+        ? registrationCourseWhere(category)
+        : { status: CourseStatus.PUBLISHED }),
       organization: {
         is: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
       },
@@ -256,6 +258,28 @@ export async function getPublicRegistrationCourses(category?: LearnerCategory) {
     })),
     identityCollectionEnabled: Boolean(env.PII_ENCRYPTION_KEY),
     aadhaarEnabled: env.ENABLE_AADHAAR_FIELD && Boolean(env.PII_ENCRYPTION_KEY),
+  };
+}
+
+function registrationCourseWhere(category: LearnerCategory, organizationId?: string): Prisma.CourseWhereInput {
+  const visibilityScope = {
+    learnerCategory: category,
+    ...(organizationId ? { organizationId } : {}),
+  };
+  return {
+    status: { not: CourseStatus.ARCHIVED },
+    eligibleLearnerCategories: { has: category },
+    OR: [
+      {
+        status: CourseStatus.PUBLISHED,
+        NOT: { registrationCourseVisibility: { some: visibilityScope } },
+      },
+      {
+        registrationCourseVisibility: {
+          some: { ...visibilityScope, enabled: true },
+        },
+      },
+    ],
   };
 }
 
@@ -355,7 +379,7 @@ async function createStudentRegistration(
   const course = await prisma.course.findFirst({
     where: {
       id: input.interestedCourseId,
-      status: CourseStatus.PUBLISHED,
+      ...registrationCourseWhere(input.learnerCategory, organization?.id),
       ...(organization
         ? { organizationId: organization.id }
         : {
@@ -376,7 +400,7 @@ async function createStudentRegistration(
       organization: { select: { id: true, code: true, name: true, currency: true } },
     },
   });
-  if (!course) throw new HttpError(400, 'Choose a published course available for registration');
+  if (!course) throw new HttpError(400, 'Choose a course available for registration');
   if (!course.eligibleLearnerCategories.includes(input.learnerCategory)) {
     throw new HttpError(400, 'Choose a course that matches your learner category');
   }
@@ -595,7 +619,7 @@ async function registerPendingAccount(
   const selectedCourse = await prisma.course.findFirst({
     where: {
       id: input.interestedCourseId,
-      status: CourseStatus.PUBLISHED,
+      ...registrationCourseWhere(input.learnerCategory, organizationByCode?.id),
       ...(organizationByCode
         ? { organizationId: organizationByCode.id }
         : { organization: { is: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } } } }),
@@ -611,7 +635,7 @@ async function registerPendingAccount(
       organization: { select: { id: true, name: true, code: true, currency: true } },
     },
   });
-  if (!selectedCourse) throw new HttpError(400, 'Choose a published course available for tutor registration');
+  if (!selectedCourse) throw new HttpError(400, 'Choose a course available for tutor registration');
   if (!selectedCourse.eligibleLearnerCategories.includes(input.learnerCategory)) {
     throw new HttpError(400, 'Choose a course that matches your learner category');
   }

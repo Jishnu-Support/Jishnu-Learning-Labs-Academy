@@ -197,6 +197,14 @@ export async function upsertCourseVisibility(actor: Actor, input: VisibilityInpu
   const scope = organizationScope(actor, organizationId);
   if (!scope) throw new HttpError(400, 'Select an organization');
   await assertOrganizationActorCourse(actor, scope, input.courseId);
+  const course = await prisma.course.findFirst({
+    where: { id: input.courseId, organizationId: scope },
+    select: { eligibleLearnerCategories: true },
+  });
+  if (!course) throw new HttpError(404, 'Course not found');
+  if (!course.eligibleLearnerCategories.includes(input.learnerCategory)) {
+    throw new HttpError(400, 'Course is not available for this learner category');
+  }
   return prisma.registrationCourseVisibility.upsert({
     where: {
       organizationId_courseId_learnerCategory: {

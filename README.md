@@ -4,10 +4,11 @@ Jishnu Learning Labs is a multi-organization learning platform. Each organizatio
 
 ## Requirements
 
-- Node.js 24 and npm
+- Node.js 24 and npm for local development
 - Local PostgreSQL listening on port 5432
 - Windows PowerShell
-- No Docker, Redis, or BullMQ
+- Docker is optional for production deployment; it is not required for local development
+- No Redis or BullMQ
 
 ## Local databases
 
@@ -75,6 +76,29 @@ Open `http://localhost:5173`. All portals share that host:
 - Super Admin: `/super-admin/login`
 
 The old `/staff/*` web routes redirect to the corresponding `/tutor/*` route. `/instructor/*` routes are removed. Deprecated Instructor registration and login API endpoints return HTTP 410; existing Instructor accounts are converted to Tutors by the forward-only migration. The client uses the same-origin `/api` path. Vite proxies it to the local API on port 4000 during development, so browser login and API requests stay on the frontend host. For a single-domain deployment, configure the platform's reverse proxy to serve the frontend and forward `/api` to the backend; keep `VITE_API_URL=/api`. The API health endpoint is available at `http://localhost:4000/api/health` during local development.
+
+## Docker and EasyPanel deployment
+
+The root `Dockerfile` provides production `web`, `api`, and one-shot `migrate` targets. `compose.yaml` runs the web app, API, PostgreSQL, and forward-only Prisma migration service together. Docker is only an optional deployment path; the Windows local-development workflow above remains unchanged.
+
+Before the first deployment, take a restorable backup of any existing database. Create a root `.env` from `docker.env.example`, then set strong, unique values for both JWT secrets and the PostgreSQL password. Keep `.env` private; it is ignored by Git. Set `DATABASE_URL` to the same database credentials, with special characters in the password URL-encoded. Generate the PII encryption key with:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
+```
+
+Set `CLIENT_URL` to the exact public HTTPS origin assigned in EasyPanel. Production rejects the `MOCK` payment provider, so configure Razorpay test credentials for staging or live credentials for real payments. Do not run the development seed against production.
+
+Deploy `compose.yaml` through EasyPanel and route the public domain to the `web` service on port 80. The API (port 4000) and PostgreSQL are internal-only. The Compose migration service runs `prisma migrate deploy` before the API starts; it does not reset or seed the database. Keep both named volumes (`postgres_data` and `app_storage`) persistent, and maintain independent database backups. The application stores private uploads on disk, so run one API replica unless storage is moved to a shared object-storage adapter.
+
+The API image includes LibreOffice Writer and Impress for DOC/DOCX/PPTX page conversion. Nginx serves the built Vite SPA, proxies `/api` and its WebSocket/SSE traffic to the API, and allows uploads up to 600 MB to accommodate the configured 500 MB video limit. EasyPanel should terminate HTTPS at its proxy; secure auth cookies are enabled when `NODE_ENV=production`. `TRUST_PROXY_HOPS=2` trusts the EasyPanel ingress and the Nginx proxy in this Compose topology; adjust it only if the number of trusted proxy hops changes.
+
+Build the images locally (optional):
+
+```powershell
+docker build --target api -t jishnu-learning-labs-api .
+docker build --target web -t jishnu-learning-labs-web .
+```
 
 ## Video, audio, and YouTube media
 
@@ -167,6 +191,14 @@ The same `STU-1001` exists in both organizations to demonstrate tenant-scoped ID
 - Note attachments are limited to PDF, PNG, JPG, and WEBP, at most 20 MB, and the extension must match the MIME type. DOC/DOCX/PPT/PPTX files must be converted to PDF before uploading.
 - Local files are stored outside the client web root in `NOTE_STORAGE_DIR`; all views and downloads use authenticated routes. The `StorageService` abstraction is the replacement point for a private S3 or Cloudflare R2 adapter.
 - Students see only published notes. Their viewer streams attachments inline through an authenticated endpoint, renders PDFs with PDF.js and images in-page, overlays the student's name and ID on every page, and omits download/print controls. View events are recorded. Browser controls cannot fully prevent screenshots or saving; the watermark and viewer restrictions are deterrents. DRM would be a stronger future option.
+
+## Teaching Library and Reference Books
+
+Teaching Library materials and Reference Books are stored outside the client web root and delivered through authenticated, role- and organization-scoped routes. Supported uploads are PDF, DOCX, PPTX, JPG/JPEG, and PNG (up to 20 MB); Reference Books continue to accept PDF uploads. DOCX and PPTX files are converted to PDF locally by LibreOffice before page rendering. Configure `LIBREOFFICE_PATH` in `server/.env` to the `soffice` executable when it is not available on `PATH` (for example, `C:\Program Files\LibreOffice\program\soffice.exe` on Windows).
+
+Tutors and students receive only assigned/published materials allowed by their organization, course, tutor, or group access. Existing Reference Books without assignments remain unchanged and visible to administrators in the Unassigned Books section, but are not available to Tutors or students until assigned. Super Admin platform materials are read-only to organization users and require explicit organization/course/tutor/group assignments.
+
+The secure viewer requests one server-rendered, watermarked PNG page at a time; original storage URLs and paths are not returned. It provides page navigation and zoom and applies browser-level deterrents for printing, copying, context menus, and tab/window deactivation. Browsers cannot reliably prevent operating-system screenshots, camera capture, or external recording; watermarks and these controls discourage misuse but are not DRM or a guarantee against capture.
 
 ## Student profile privacy
 

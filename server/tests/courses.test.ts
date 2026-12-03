@@ -237,6 +237,67 @@ describe('course management and student enrollment', () => {
     expect((await request(app).get(`/api/courses/${created.body.data.course.id}`).set('Cookie', studentCookie)).status).toBe(403);
   });
 
+  it('keeps registration courses category-scoped, supports explicit draft visibility, and archives without deleting', async () => {
+    const registrationCourse = await request(app).post('/api/courses').set('Cookie', adminCookie).send({
+      ...courseInput('REG-SCHOOL-1', [instructor.id]),
+      title: 'School Algebra',
+      learnerCategory: LearnerCategory.SCHOOL,
+      eligibleLearnerCategories: [LearnerCategory.SCHOOL],
+      registrationMonthlyFee: 125,
+      registrationVisibilityEnabled: true,
+    });
+    expect(registrationCourse.status).toBe(201);
+    const courseId = registrationCourse.body.data.course.id as string;
+    const duplicateTitle = await request(app).post('/api/courses').set('Cookie', adminCookie).send({
+      ...courseInput('REG-SCHOOL-2', [instructor.id]),
+      title: 'school algebra',
+      learnerCategory: LearnerCategory.SCHOOL,
+      eligibleLearnerCategories: [LearnerCategory.SCHOOL],
+      registrationMonthlyFee: 125,
+      registrationVisibilityEnabled: true,
+    });
+    expect(duplicateTitle.status).toBe(409);
+
+    const schoolOptions = await request(app).get(`/api/auth/registration-options?organizationCode=${organization.code}&category=SCHOOL`);
+    const collegeOptions = await request(app).get(`/api/auth/registration-options?organizationCode=${organization.code}&category=COLLEGE`);
+    expect(schoolOptions.body.data.courses.map((course: { id: string }) => course.id)).toContain(courseId);
+    expect(collegeOptions.body.data.courses.map((course: { id: string }) => course.id)).not.toContain(courseId);
+
+    const visibilityResponse = await request(app).get('/api/org-admin/customization/course-visibility').set('Cookie', adminCookie);
+    const visibility = visibilityResponse.body.data.courses.find((item: { courseId: string }) => item.courseId === courseId);
+    expect(visibility).toMatchObject({ learnerCategory: LearnerCategory.SCHOOL, enabled: true });
+    const wrongCategory = await request(app).post('/api/org-admin/customization/course-visibility').set('Cookie', adminCookie).send({
+      courseId,
+      learnerCategory: LearnerCategory.COLLEGE,
+      enabled: true,
+      displayOrder: 0,
+    });
+    expect(wrongCategory.status).toBe(400);
+    const disabled = await request(app).post('/api/org-admin/customization/course-visibility').set('Cookie', adminCookie).send({
+      courseId,
+      learnerCategory: LearnerCategory.SCHOOL,
+      enabled: false,
+      displayOrder: 0,
+    });
+    expect(disabled.status).toBe(200);
+    const disabledOptions = await request(app).get(`/api/auth/registration-options?organizationCode=${organization.code}&category=SCHOOL`);
+    expect(disabledOptions.body.data.courses.map((course: { id: string }) => course.id)).not.toContain(courseId);
+
+    const archived = await request(app).post(`/api/courses/${courseId}/archive`).set('Cookie', adminCookie);
+    expect(archived.status).toBe(200);
+    expect(await prisma.course.findUnique({ where: { id: courseId }, select: { status: true } })).toEqual({ status: 'ARCHIVED' });
+    expect(await prisma.registrationCourseVisibility.findUnique({
+      where: {
+        organizationId_courseId_learnerCategory: {
+          organizationId: organization.id,
+          courseId,
+          learnerCategory: LearnerCategory.SCHOOL,
+        },
+      },
+      select: { enabled: true },
+    })).toEqual({ enabled: false });
+  });
+
   it('keeps drafts hidden, calculates topic progress, searches enrollment by student ID, and blocks duplicate enrollment', async () => {
     const draft = await request(app).post('/api/courses').set('Cookie', adminCookie).send(courseInput('PROGRESS-1', [instructor.id]));
     const courseId = draft.body.data.course.id as string;

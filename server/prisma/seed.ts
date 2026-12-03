@@ -94,12 +94,17 @@ async function seedUser(input: {
     if (existing.role !== input.role) {
       throw new Error(`Seed account ${input.email} already exists with role ${existing.role}, expected ${input.role}`);
     }
-    if (existing.email === input.email && existing.name === input.name && !input.syncPassword) return existing;
+    if (existing.email === input.email && existing.name === input.name &&
+      existing.status === input.status && existing.isActive && !input.syncPassword) return existing;
     return prisma.user.update({
       where: { id: existing.id },
       data: {
         email: input.email,
         name: input.name,
+        status: input.status,
+        isActive: true,
+        rejectionReason: null,
+        approvedAt: input.status === AccountStatus.APPROVED ? (existing.approvedAt ?? new Date()) : existing.approvedAt,
         ...(input.syncPassword ? { passwordHash: input.passwordHash } : {}),
       },
     });

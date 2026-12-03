@@ -23,7 +23,10 @@ export const courseIdSchema = z.object({ courseId: z.string().cuid() });
 export const topicIdSchema = z.object({ courseId: z.string().cuid(), topicId: z.string().cuid() });
 export const enrollmentIdSchema = z.object({ courseId: z.string().cuid(), enrollmentId: z.string().cuid() });
 
-export const createCourseSchema = z.object(courseFields).refine(
+export const createCourseSchema = z.object({
+  ...courseFields,
+  registrationVisibilityEnabled: z.boolean().optional(),
+}).refine(
   (value) => value.endDate >= value.startDate,
   { message: 'End date must be on or after the start date', path: ['endDate'] },
 );

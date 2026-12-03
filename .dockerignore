@@ -1,0 +1,11 @@
+.git
+.gitignore
+.dockerignore
+**/node_modules
+**/dist
+**/coverage
+**/storage
+**/.env*
+*.log
+.tsupgrader
+docs/dev-credentials.local.md

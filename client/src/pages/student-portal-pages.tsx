@@ -5,7 +5,7 @@ import { BookOpen, Headphones, Video } from 'lucide-react';
 import { useAuth } from '../auth/auth-context';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
-import { ProtectedPdfViewer } from '../components/protected-pdf-viewer';
+import { ProtectedDocumentViewer } from '../components/protected-document-viewer';
 import { StudentMediaEmbed, type StudentPlayableMedia } from '../components/student-media-embed';
 import { LiveClassRoom } from '../components/live-class-room';
 import { LearningGamesPanel } from '../components/learning-games-panel';
@@ -31,9 +31,19 @@ type ExpertSession = {
 };
 type LibraryItem = {
   id: string; kind: 'BOOK' | 'DOCUMENT' | 'NOTE' | 'LINK'; category: string; title: string;
-  description: string; published: boolean; saved: boolean; locked?: boolean; freePreview?: boolean; contentText?: string | null; createdAt: string;
+  description: string; published: boolean; saved: boolean; locked?: boolean; freePreview?: boolean; contentText?: string | null; createdAt: string; canManage?: boolean;
+  subject?: string | null;
   hasCover?: boolean;
   externalUrl?: string | null; course: Course | null; hasDocument?: boolean; documentName?: string | null;
+  scope?: 'ORGANIZATION' | 'PLATFORM'; assignedCourses?: Course[];
+  assignedTutors?: Array<{ id: string; name: string; tutorId: string | null }>;
+  assignedBatches?: Array<{ id: string; name: string }>;
+  assignedOrganizations?: Array<{ id: string; name: string }>;
+  assignments?: {
+    courses: Array<{ organization: { id: string; name: string }; course: Course }>;
+    tutors: Array<{ organization: { id: string; name: string }; tutor: { id: string; name: string; tutorId: string | null } }>;
+    batches: Array<{ organization: { id: string; name: string }; batch: { id: string; name: string } }>;
+  };
 };
 type LibraryMedia = StudentPlayableMedia & {
   course: Course;
@@ -369,13 +379,23 @@ export function StudentSessionPreparePage() {
   </PortalPage>;
 }
 
-export function LibraryPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourseId?: string; apiPrefix?: string } = {}) {
+export function LibraryPage({
+  embeddedCourseId,
+  apiPrefix = '',
+  kind = 'BOOK',
+  platformScope = false,
+}: {
+  embeddedCourseId?: string;
+  apiPrefix?: string;
+  kind?: 'BOOK' | 'DOCUMENT';
+  platformScope?: boolean;
+} = {}) {
   const { user } = useAuth();
   const { itemId } = useParams();
   const [searchParams] = useSearchParams();
   const client = useQueryClient();
   const manager = user?.role === 'ORG_ADMIN' || user?.role === 'TUTOR' || user?.role === 'SUPER_ADMIN';
-  const base = manager ? `${apiPrefix}/portal/manage/library` : '/portal/student/library';
+  const base = platformScope ? apiPrefix : manager ? `${apiPrefix}/portal/manage/library` : '/portal/student/library';
   const courseBase = `${apiPrefix}/courses`;
   const courseFilter = manager ? '' : embeddedCourseId ?? searchParams.get('courseId') ?? '';
   const [search, setSearch] = useState('');
@@ -384,10 +404,15 @@ export function LibraryPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCour
   const [listView, setListView] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [coverFile, setCoverFile] = useState<File | null>(null);
-  const [form, setForm] = useState({ title: '', description: '', category: '', courseId: '', freePreview: false });
+  const [form, setForm] = useState({ title: '', description: '', category: '', subject: '', courseId: '', freePreview: false });
+  const [editingId, setEditingId] = useState('');
+  const [assignmentItem, setAssignmentItem] = useState<LibraryItem | null>(null);
+  const [assignmentOrganizationId, setAssignmentOrganizationId] = useState('');
+  const [assignmentValues, setAssignmentValues] = useState({ courseIds: [] as string[], tutorIds: [] as string[], batchIds: [] as string[] });
+  const [usageItemId, setUsageItemId] = useState('');
   const items = useQuery({
-    queryKey: ['library', user?.role, apiPrefix, search, category, saved, courseFilter],
-    queryFn: () => api<{ items: LibraryItem[] }>(`${base}?${new URLSearchParams({ ...(search ? { search } : {}), ...(category ? { category } : {}), kind: 'BOOK', ...(saved && !manager ? { saved: 'true' } : {}), ...(courseFilter ? { courseId: courseFilter } : {}) })}`),
+    queryKey: ['library', user?.role, apiPrefix, kind, platformScope, search, category, saved, courseFilter],
+    queryFn: () => api<{ items: LibraryItem[] }>(`${base}?${new URLSearchParams({ ...(search ? { search } : {}), ...(category ? { category } : {}), kind, ...(saved && !manager ? { saved: 'true' } : {}), ...(courseFilter ? { courseId: courseFilter } : {}) })}`),
     enabled: !itemId,
   });
   const media = useQuery({
@@ -400,9 +425,9 @@ export function LibraryPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCour
     queryFn: () => api<{ item: LibraryItem }>(`${base}/${itemId}`),
     enabled: Boolean(itemId),
   });
-  const document = useQuery({
-    queryKey: ['library-document', itemId, user?.role, apiPrefix],
-    queryFn: () => apiBlob(`${base}/${itemId}/content`),
+  const viewer = useQuery({
+    queryKey: ['library-viewer', itemId, user?.role, apiPrefix],
+    queryFn: () => api<{ itemId: string; pageCount: number; pageMimeType: string }>(`${base}/${itemId}/viewer`),
     enabled: Boolean(itemId && detail.data?.item.hasDocument),
   });
   const courses = useQuery({
@@ -411,7 +436,33 @@ export function LibraryPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCour
       if (user?.role === 'STUDENT') return (await api<{ enrollments: Array<{ course: Course }> }>('/student/courses/enrolled')).enrollments.map(({ course }) => course);
       return (await api<{ courses: Course[] }>(courseBase)).courses;
     },
-    enabled: manager,
+    enabled: manager && !platformScope,
+  });
+  const organizations = useQuery({
+    queryKey: ['platform-library-organizations'],
+    queryFn: () => api<{ organizations: Array<{ id: string; name: string; status: string }> }>('/super-admin/organizations'),
+    enabled: platformScope,
+  });
+  const assignmentTargets = useQuery({
+    queryKey: ['library-assignment-targets', base, assignmentOrganizationId],
+    queryFn: () => api<{
+      courses: Course[];
+      tutors: Array<{ id: string; name: string; tutorId?: string | null }>;
+      batches: Array<{ id: string; name: string }>;
+    }>(platformScope
+      ? `${base}/organizations/${encodeURIComponent(assignmentOrganizationId)}/targets`
+      : `${base}/targets`),
+    enabled: Boolean(assignmentItem && (!platformScope || assignmentOrganizationId)),
+  });
+  useEffect(() => {
+    if (!platformScope || assignmentOrganizationId || !organizations.data?.organizations.length) return;
+    const activeOrganization = organizations.data.organizations.find(({ status }) => status === 'ACTIVE' || status === 'APPROVED');
+    if (activeOrganization) setAssignmentOrganizationId(activeOrganization.id);
+  }, [assignmentOrganizationId, organizations.data?.organizations, platformScope]);
+  const usage = useQuery({
+    queryKey: ['library-usage', base, usageItemId],
+    queryFn: () => api<{ totalViews: number; organizations: Array<{ organizationId: string | null; views: number }> }>(`${base}/${usageItemId}/usage`),
+    enabled: Boolean(usageItemId),
   });
   const create = useMutation({
     mutationFn: () => {
@@ -419,7 +470,8 @@ export function LibraryPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCour
       body.append('title', form.title);
       body.append('description', form.description);
       body.append('category', form.category);
-      body.append('kind', 'BOOK');
+      body.append('subject', form.subject);
+      body.append('kind', kind);
       body.append('freePreview', String(form.freePreview));
       if (form.courseId) body.append('courseId', form.courseId);
       if (file) body.append('file', file);
@@ -427,10 +479,29 @@ export function LibraryPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCour
       return api(`${base}`, { method: 'POST', body });
     },
     onSuccess: async () => {
-      setForm({ title: '', description: '', category: '', courseId: '', freePreview: false });
+      setForm({ title: '', description: '', category: '', subject: '', courseId: '', freePreview: false });
       setFile(null);
       setCoverFile(null);
       await client.invalidateQueries({ queryKey: ['library'] });
+    },
+  });
+  const update = useMutation({
+    mutationFn: () => api(`${base}/${editingId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        title: form.title,
+        description: form.description,
+        category: form.category,
+        subject: form.subject || null,
+        freePreview: form.freePreview,
+        ...(platformScope ? {} : { courseId: form.courseId || null }),
+      }),
+    }),
+    onSuccess: async () => {
+      setEditingId('');
+      setForm({ title: '', description: '', category: '', subject: '', courseId: '', freePreview: false });
+      await client.invalidateQueries({ queryKey: ['library'] });
+      await client.invalidateQueries({ queryKey: ['library-item'] });
     },
   });
   const save = useMutation({
@@ -441,65 +512,201 @@ export function LibraryPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCour
     mutationFn: ({ id, changes }: { id: string; changes: { published?: boolean; freePreview?: boolean } }) => api(`${base}/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
     onSuccess: async () => { await client.invalidateQueries({ queryKey: ['library'] }); await client.invalidateQueries({ queryKey: ['library-item'] }); },
   });
-  if (itemId) return <PortalPage><PageHeader title={detail.data?.item.title ?? 'Reference Book'} backTo={manager ? (user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/library` : user?.role === 'TUTOR' ? '/tutor/library' : '/org-admin/library') : `/student/library${courseFilter ? `?courseId=${encodeURIComponent(courseFilter)}` : ''}`} breadcrumbs={['Reference Books', 'Reader']} />
+  const remove = useMutation({
+    mutationFn: (id: string) => api(`${base}/${id}`, { method: 'DELETE' }),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ['library'] });
+      await client.invalidateQueries({ queryKey: ['library-item'] });
+    },
+  });
+  const saveAssignments = useMutation({
+    mutationFn: () => api(`${base}/${assignmentItem?.id}/assignments`, {
+      method: 'PUT',
+      body: JSON.stringify(platformScope
+        ? { organizationId: assignmentOrganizationId, ...assignmentValues }
+        : {
+          courseId: assignmentValues.courseIds[0] ?? null,
+          tutorIds: assignmentValues.tutorIds,
+          batchIds: assignmentValues.batchIds,
+        }),
+    }),
+    onSuccess: async () => {
+      setAssignmentItem(null);
+      await client.invalidateQueries({ queryKey: ['library'] });
+      await client.invalidateQueries({ queryKey: ['library-item'] });
+    },
+  });
+  const beginEdit = (item: LibraryItem) => {
+    setEditingId(item.id);
+    setForm({
+      title: item.title,
+      description: item.description,
+      category: item.category,
+      subject: item.subject ?? '',
+      courseId: item.course?.id ?? '',
+      freePreview: Boolean(item.freePreview),
+    });
+  };
+  const beginAssignment = (item: LibraryItem) => {
+    const assignedOrganization = item.assignedOrganizations?.[0]?.id ??
+      organizations.data?.organizations.find(({ status }) => status === 'ACTIVE' || status === 'APPROVED')?.id ??
+      assignmentOrganizationId;
+    if (platformScope && assignedOrganization) setAssignmentOrganizationId(assignedOrganization);
+    setAssignmentItem(item);
+    setAssignmentValues({
+      courseIds: platformScope
+        ? item.assignments?.courses.filter(({ organization }) => organization.id === assignedOrganization).map(({ course }) => course.id) ?? []
+        : item.course ? [item.course.id] : [],
+      tutorIds: platformScope
+        ? item.assignments?.tutors.filter(({ organization }) => organization.id === assignedOrganization).map(({ tutor }) => tutor.id) ?? []
+        : item.assignedTutors?.map(({ id }) => id) ?? [],
+      batchIds: platformScope
+        ? item.assignments?.batches.filter(({ organization }) => organization.id === assignedOrganization).map(({ batch }) => batch.id) ?? []
+        : item.assignedBatches?.map(({ id }) => id) ?? [],
+    });
+  };
+  const changeAssignmentOrganization = (organizationId: string) => {
+    setAssignmentOrganizationId(organizationId);
+    const currentItem = assignmentItem;
+    setAssignmentValues({
+      courseIds: currentItem?.assignments?.courses.filter(({ organization }) => organization.id === organizationId).map(({ course }) => course.id) ?? [],
+      tutorIds: currentItem?.assignments?.tutors.filter(({ organization }) => organization.id === organizationId).map(({ tutor }) => tutor.id) ?? [],
+      batchIds: currentItem?.assignments?.batches.filter(({ organization }) => organization.id === organizationId).map(({ batch }) => batch.id) ?? [],
+    });
+  };
+  const libraryTitle = kind === 'BOOK' ? 'Reference Books' : 'Teaching Library';
+  const libraryPath = kind === 'BOOK' ? 'library' : 'teaching-library';
+  if (itemId) return <PortalPage><PageHeader title={detail.data?.item.title ?? (kind === 'BOOK' ? 'Reference Book' : 'Teaching Material')} backTo={manager ? (platformScope ? '/super-admin/platform-library' : user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/${libraryPath}` : user?.role === 'TUTOR' ? `/tutor/${libraryPath}` : `/org-admin/${libraryPath}`) : `/${user?.role === 'STUDENT' ? 'student' : 'tutor'}/${libraryPath}${courseFilter ? `?courseId=${encodeURIComponent(courseFilter)}` : ''}`} breadcrumbs={[libraryTitle, 'Viewer']} />
     {!embeddedCourseId && <DailyWisdomCards />}
     {detail.isError && <p role="alert" className="notice notice-error">{errorText(detail.error)}</p>}
     {detail.data && <article className="card library-reader"><div className="button-row"><span className="eyebrow">{detail.data.item.category} · {detail.data.item.kind}</span>{!manager && <Button variant="secondary" onClick={() => save.mutate(!detail.data?.item.saved)}>{detail.data.item.saved ? 'Remove from My List' : 'Save to My List'}</Button>}</div>
       <ReferenceBookCover item={detail.data.item} base={base} />
       <h2>{detail.data.item.title}</h2><p>{detail.data.item.description}</p>{detail.data.item.course && <p className="muted">{detail.data.item.course.code} — {detail.data.item.course.title}</p>}
       {detail.data.item.externalUrl ? <a href={detail.data.item.externalUrl} target="_blank" rel="noopener noreferrer">Open secure resource</a> : <div className="library-reader-pages"><div className="library-watermark" aria-hidden="true">{user?.name} · {user?.studentId ?? user?.email}</div>{detail.data.item.contentText?.split(/\n{2,}/).map((page, index) => <section key={index}><p className="eyebrow">Page {index + 1}</p><p>{page}</p></section>)}</div>}
-      {document.isLoading && <p className="loading">Preparing document viewer…</p>}
-      {document.isError && <p role="alert" className="notice notice-error">{errorText(document.error)}</p>}
-      {document.data && <ProtectedPdfViewer blob={document.data} watermark={`${user?.name ?? 'Student'} · ${user?.studentId ?? user?.email ?? ''}`} />}
+      {viewer.isLoading && <p className="loading">Preparing secure document viewer…</p>}
+      {viewer.isError && <p role="alert" className="notice notice-error">{errorText(viewer.error)}</p>}
+      {viewer.data && <ProtectedDocumentViewer pageCount={viewer.data.pageCount} pageUrlBase={`${base}/${itemId}/pages`} />}
     </article>}
   </PortalPage>;
 
-  const listedItems = items.data?.items.filter((item) => item.kind === 'BOOK');
-  const categories = [...new Set(listedItems?.map((item) => item.category) ?? [])];
+  const listedItems = items.data?.items.filter((item) => item.kind === kind) ?? [];
+  const categories = [...new Set(listedItems.map((item) => item.category))];
+  const isUnassigned = (item: LibraryItem) => platformScope
+    ? !item.assignedOrganizations?.length
+    : !item.course && !item.assignedCourses?.length && !item.assignedTutors?.length && !item.assignedBatches?.length;
+  const unassignedItems = manager ? listedItems.filter(isUnassigned) : [];
+  const assignedItems = manager ? listedItems.filter((item) => !isUnassigned(item)) : listedItems;
+  const itemListPath = platformScope
+    ? '/super-admin/platform-library'
+    : manager
+      ? user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/${libraryPath}` : `/${user?.role === 'TUTOR' ? 'tutor' : 'org-admin'}/${libraryPath}`
+      : `/student/${libraryPath}`;
   const renderLibraryItem = (item: LibraryItem) => <article className="card library-content-card" key={item.id}>
     <ReferenceBookCover item={item} base={base} />
-    <p className="eyebrow">{item.category} · REFERENCE BOOK {item.course && `· ${item.course.code}`} {item.freePreview && '· FREE PREVIEW'}</p>
+    <p className="eyebrow">
+      {item.category} · {kind === 'BOOK' ? 'REFERENCE BOOK' : 'TEACHING MATERIAL'}
+      {item.course && ` · ${item.course.code}`}
+      {item.freePreview && ' · FREE PREVIEW'}
+      {item.scope === 'PLATFORM' && ' · PLATFORM'}
+    </p>
     <h2>{item.title}</h2><p>{item.description}</p>
+    <div className="button-row">
+      <span className={`status-pill ${item.published ? 'status-published' : 'status-pending'}`}>{item.published ? 'Published' : 'Draft'}</span>
+      {isUnassigned(item) && <span className="status-pill status-pending">Unassigned</span>}
+    </div>
     <time className="library-content-date" dateTime={item.createdAt}>Added {new Date(item.createdAt).toLocaleDateString()}</time>
     <div className="button-row">
       {!manager && item.locked
         ? <Link className="button" to="/student/payments">Pay My Fee</Link>
-        : <Link className="button button-secondary" to={`${manager ? (user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/library` : user?.role === 'TUTOR' ? '/tutor/library' : '/org-admin/library') : '/student/library'}/${item.id}${embeddedCourseId ? `?courseId=${encodeURIComponent(embeddedCourseId)}` : ''}`}>View</Link>}
-      {manager && <Button variant="secondary" onClick={() => publish.mutate({ id: item.id, changes: { published: !item.published } })}>{item.published ? 'Unpublish' : 'Publish'}</Button>}
-      {manager && <Button variant="secondary" onClick={() => publish.mutate({ id: item.id, changes: { freePreview: !item.freePreview } })}>{item.freePreview ? 'Require subscription' : 'Mark free preview'}</Button>}
+        : <Link className="button button-secondary" to={`${itemListPath}/${item.id}${embeddedCourseId ? `?courseId=${encodeURIComponent(embeddedCourseId)}` : ''}`}>View</Link>}
+      {item.canManage && <Button variant="secondary" onClick={() => beginEdit(item)}>Edit</Button>}
+      {item.canManage && <Button variant="secondary" onClick={() => publish.mutate({ id: item.id, changes: { published: !item.published } })}>{item.published ? 'Unpublish' : 'Publish'}</Button>}
+      {item.canManage && <Button variant="secondary" onClick={() => beginAssignment(item)}>Assignments</Button>}
+      {item.canManage && (user?.role === 'ORG_ADMIN' || user?.role === 'SUPER_ADMIN') && <Button variant="secondary" onClick={() => setUsageItemId(usageItemId === item.id ? '' : item.id)}>Usage</Button>}
+      {item.canManage && <Button variant="danger" onClick={() => {
+        if (window.confirm(`Delete "${item.title}"? It will be archived, not permanently removed.`)) remove.mutate(item.id);
+      }}>Delete</Button>}
       {!manager && item.saved && <span className="muted">Saved to My List</span>}
     </div>
+    {item.scope === 'PLATFORM' && !item.canManage && <p className="muted">Platform material · view only</p>}
+    {assignmentItem?.id === item.id && <form className="card library-assignment-form" onSubmit={(event) => { event.preventDefault(); saveAssignments.mutate(); }}>
+      <h3>Assign {item.title}</h3>
+      {platformScope && <label className="field"><span>Organization</span><select className="input" value={assignmentOrganizationId} onChange={(event) => changeAssignmentOrganization(event.target.value)} required>
+        <option value="">Select an organization</option>
+        {organizations.data?.organizations.filter(({ status }) => status === 'ACTIVE' || status === 'APPROVED').map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}
+      </select></label>}
+      {organizations.isError && platformScope && <p className="notice notice-error" role="alert">{errorText(organizations.error)}</p>}
+      {assignmentTargets.isError && <p className="notice notice-error" role="alert">{errorText(assignmentTargets.error)}</p>}
+      {assignmentTargets.isLoading && <p className="loading">Loading assignment targets…</p>}
+      {assignmentTargets.data && <>
+        <label className="field"><span>{platformScope ? 'Courses (select one or more)' : 'Course'}</span><select className="input" multiple={platformScope} size={platformScope ? 4 : undefined} value={platformScope ? assignmentValues.courseIds : assignmentValues.courseIds[0] ?? ''} onChange={(event) => setAssignmentValues((current) => ({
+          ...current,
+          courseIds: platformScope
+            ? Array.from(event.currentTarget.selectedOptions, (option) => option.value)
+            : event.currentTarget.value ? [event.currentTarget.value] : [],
+        }))}>
+          {!platformScope && <option value="">No specific course</option>}
+          {assignmentTargets.data.courses.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}
+        </select></label>
+        <label className="field"><span>Tutors</span><select className="input" multiple size={4} value={assignmentValues.tutorIds} onChange={(event) => setAssignmentValues((current) => ({ ...current, tutorIds: Array.from(event.currentTarget.selectedOptions, (option) => option.value) }))}>
+          {assignmentTargets.data.tutors.map((tutor) => <option key={tutor.id} value={tutor.id}>{tutor.name}{tutor.tutorId ? ` · ${tutor.tutorId}` : ''}</option>)}
+        </select></label>
+        <label className="field"><span>Student groups</span><select className="input" multiple size={4} value={assignmentValues.batchIds} onChange={(event) => setAssignmentValues((current) => ({ ...current, batchIds: Array.from(event.currentTarget.selectedOptions, (option) => option.value) }))}>
+          {assignmentTargets.data.batches.map((batch) => <option key={batch.id} value={batch.id}>{batch.name}</option>)}
+        </select></label>
+      </>}
+      <div className="button-row"><Button disabled={saveAssignments.isPending || assignmentTargets.isLoading}>{saveAssignments.isPending ? 'Saving…' : 'Save assignments'}</Button><Button type="button" variant="secondary" onClick={() => setAssignmentItem(null)}>Cancel</Button></div>
+      {saveAssignments.isError && <p className="notice notice-error" role="alert">{errorText(saveAssignments.error)}</p>}
+      {saveAssignments.isSuccess && <p className="notice notice-success">Assignments saved.</p>}
+    </form>}
+    {usageItemId === item.id && <div className="library-usage-summary" aria-live="polite">
+      {usage.isLoading && <p className="loading">Loading usage…</p>}
+      {usage.isError && <p className="notice notice-error" role="alert">{errorText(usage.error)}</p>}
+      {usage.data && <p>{usage.data.totalViews} secure viewer access{usage.data.totalViews === 1 ? '' : 'es'} recorded.</p>}
+    </div>}
     {publish.isError && <p role="alert" className="notice notice-error">{errorText(publish.error)}</p>}
+    {remove.isError && <p role="alert" className="notice notice-error">{errorText(remove.error)}</p>}
   </article>;
   return <PortalPage embedded={Boolean(embeddedCourseId)}>{!embeddedCourseId && <>
-    <PageHeader title={courseFilter ? 'Course Reference Books' : 'Reference Books'} backTo={manager ? (user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor' : '/org-admin') : courseFilter ? `/student/courses/${encodeURIComponent(courseFilter)}` : '/student'} breadcrumbs={['Learn', courseFilter ? 'Course Reference Books' : 'Reference Books']} />
-    <DailyWisdomCards />
+    <PageHeader title={courseFilter ? `Course ${libraryTitle}` : libraryTitle} backTo={manager ? (platformScope ? '/super-admin' : user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor' : '/org-admin') : courseFilter ? `/student/courses/${encodeURIComponent(courseFilter)}` : '/student'} breadcrumbs={['Learn', courseFilter ? `Course ${libraryTitle}` : libraryTitle]} />
+    {kind === 'BOOK' && <DailyWisdomCards />}
   </>}
-    {manager && <form className="card form-grid library-create-form" onSubmit={(event) => { event.preventDefault(); create.mutate(); }}>
-      <h2 className="form-grid-span">Publish Reference Book</h2>
+    {manager && <form className="card form-grid library-create-form" onSubmit={(event) => { event.preventDefault(); editingId ? update.mutate() : create.mutate(); }}>
+      <h2 className="form-grid-span">{editingId ? `Edit ${kind === 'BOOK' ? 'Reference Book' : 'Teaching Material'}` : `Add ${kind === 'BOOK' ? 'Reference Book' : 'Teaching Material'}`}</h2>
       <label className="field"><span>Title</span><input required className="input" value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} /></label>
       <label className="field"><span>Category</span><input required className="input" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} /></label>
-      <label className="field"><span>Course (optional)</span><select className="input" value={form.courseId} onChange={(event) => setForm({ ...form, courseId: event.target.value })}><option value="">Organization-wide</option>{courses.data?.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></label>
+      <label className="field"><span>Subject (optional)</span><input className="input" value={form.subject} onChange={(event) => setForm({ ...form, subject: event.target.value })} /></label>
+      {!platformScope && <label className="field"><span>Course (optional)</span><select className="input" value={form.courseId} onChange={(event) => setForm({ ...form, courseId: event.target.value })}><option value="">Unassigned</option>{courses.data?.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></label>}
       <label className="field form-grid-span"><span>Description</span><textarea className="input" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
-      <label className="field form-grid-span"><span>PDF document (up to 20 MB)</span><input className="input file-input" type="file" accept=".pdf,application/pdf" required onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
-      <label className="field form-grid-span"><span>Cover image (JPG, PNG, or WEBP; up to 5 MB)</span><input className="input file-input" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={(event) => setCoverFile(event.target.files?.[0] ?? null)} /></label>
+      {!editingId && <label className="field form-grid-span"><span>{kind === 'BOOK' ? 'PDF document' : 'PDF, DOCX, PPTX, JPG, JPEG, or PNG material'} (up to 20 MB)</span><input className="input file-input" type="file" accept={kind === 'BOOK' ? '.pdf,application/pdf' : '.pdf,.docx,.pptx,.jpg,.jpeg,.png,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,image/jpeg,image/png'} required onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>}
+      {kind === 'BOOK' && !editingId && <label className="field form-grid-span"><span>Cover image (JPG, PNG, or WEBP; up to 5 MB)</span><input className="input file-input" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={(event) => setCoverFile(event.target.files?.[0] ?? null)} /></label>}
       <label className="field checkbox-field form-grid-span"><input type="checkbox" checked={form.freePreview} onChange={(event) => setForm({ ...form, freePreview: event.target.checked })} /><span>Free preview (accessible without a subscription)</span></label>
-      <div className="form-grid-span button-row"><Button disabled={create.isPending}>{create.isPending ? 'Saving…' : 'Save Reference Book as Draft'}</Button></div>
+      <div className="form-grid-span button-row"><Button disabled={create.isPending || update.isPending}>{create.isPending || update.isPending ? 'Saving…' : editingId ? 'Save changes' : `Save ${libraryTitle} as draft`}</Button>
+        {editingId && <Button type="button" variant="secondary" onClick={() => { setEditingId(''); setForm({ title: '', description: '', category: '', subject: '', courseId: '', freePreview: false }); }}>Cancel edit</Button>}</div>
       {create.isError && <p role="alert" className="notice notice-error form-grid-span">{errorText(create.error)}</p>}
-      {create.isSuccess && <p className="notice notice-success form-grid-span">Reference book saved as draft.</p>}
+      {update.isError && <p role="alert" className="notice notice-error form-grid-span">{errorText(update.error)}</p>}
+      {create.isSuccess && <p className="notice notice-success form-grid-span">{libraryTitle} item saved as draft.</p>}
+      {update.isSuccess && <p className="notice notice-success form-grid-span">Changes saved.</p>}
     </form>}
-    <div className="card library-toolbar"><input className="input" aria-label="Search Reference Books" placeholder="Search title and description" value={search} onChange={(event) => setSearch(event.target.value)} />
+    <div className="card library-toolbar"><input className="input" aria-label={`Search ${libraryTitle}`} placeholder="Search title and description" value={search} onChange={(event) => setSearch(event.target.value)} />
       <select className="input" aria-label="Filter by category" value={category} onChange={(event) => setCategory(event.target.value)}><option value="">All categories</option>{categories.map((value) => <option key={value}>{value}</option>)}</select>
       {!manager && <button type="button" className={`tab-button${saved ? ' active' : ''}`} aria-pressed={saved} onClick={() => setSaved((value) => !value)}>My List</button>}
       <button type="button" className="button button-secondary" onClick={() => setListView((value) => !value)}>{listView ? 'Card view' : 'List view'}</button>
     </div>
     {items.isError && <p role="alert" className="notice notice-error">{errorText(items.error)}</p>}
-    {items.isLoading && <div className="card">Loading reference books…</div>}
+    {items.isLoading && <div className="card">Loading {libraryTitle.toLowerCase()}…</div>}
     {!items.isLoading && !listedItems?.length && <div className="card empty-state">
-      <h2>{embeddedCourseId ? 'No reference books in this course' : 'No reference books yet'}</h2>
-      <p>{embeddedCourseId ? 'Published reference books linked to this course will appear here.' : 'Published reference books will appear here.'}</p>
+      <h2>{embeddedCourseId ? `No ${libraryTitle.toLowerCase()} in this course` : `No ${libraryTitle.toLowerCase()} yet`}</h2>
+      <p>{embeddedCourseId ? `Published ${libraryTitle.toLowerCase()} linked to this course will appear here.` : `Published ${libraryTitle.toLowerCase()} will appear here.`}</p>
     </div>}
-    <div className={listView ? 'library-item-list list-view' : 'library-item-list'}>{listedItems?.map(renderLibraryItem)}</div>
+    {unassignedItems.length > 0 && <section className="library-content-section">
+      <div className="list-heading"><h2>Unassigned {kind === 'BOOK' ? 'Books' : 'Materials'}</h2><span>{unassignedItems.length} item{unassignedItems.length === 1 ? '' : 's'}</span></div>
+      <div className={listView ? 'library-item-list list-view' : 'library-item-list'}>{unassignedItems.map(renderLibraryItem)}</div>
+    </section>}
+    {assignedItems.length > 0 && <section className="library-content-section">
+      {manager && <div className="list-heading"><h2>Assigned & Published</h2><span>{assignedItems.length} item{assignedItems.length === 1 ? '' : 's'}</span></div>}
+      <div className={listView ? 'library-item-list list-view' : 'library-item-list'}>{assignedItems.map(renderLibraryItem)}</div>
+    </section>}
     {user?.role === 'STUDENT' && !embeddedCourseId && <>
       {media.isError && <p role="alert" className="notice notice-error">{errorText(media.error)}</p>}
       {(['VIDEO', 'AUDIO'] as const).map((type) => {

@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/auth-context';
 import { CourseCoverImage } from '../components/course-cover-image';
 import { withCourseCover } from '../components/course-cover';
+import { ConfirmDialog } from '../components/feedback';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
 import { Button } from '../components/ui/button';
@@ -56,6 +57,7 @@ function StudentCourseListPage({ catalogOnly }: { catalogOnly: boolean }) {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const [courseCategoryFilter, setCourseCategoryFilter] = useState('');
+  const [pendingEnrollment, setPendingEnrollment] = useState<CourseCard | null>(null);
   const [enrollmentNotice, setEnrollmentNotice] = useState<{ status: 'success' | 'pending'; courseTitle: string } | null>(null);
   const tab = catalogOnly ? 'browse' : 'enrolled';
   const search = searchParams.get('search') ?? '';
@@ -87,6 +89,7 @@ function StudentCourseListPage({ catalogOnly }: { catalogOnly: boolean }) {
   const enrollMutation = useMutation({
     mutationFn: (courseId: string) => api<{ enrollment: { status: string } }>(`/student/courses/${courseId}/enroll`, { method: 'POST' }),
     onSuccess: async (result, courseId) => {
+      setPendingEnrollment(null);
       const courseTitle = courses.find((course) => course.id === courseId)?.title ?? 'this course';
       setEnrollmentNotice({ status: result.enrollment.status === 'ACTIVE' ? 'success' : 'pending', courseTitle });
       await Promise.all([
@@ -126,7 +129,7 @@ function StudentCourseListPage({ catalogOnly }: { catalogOnly: boolean }) {
         <p className="muted">{catalogOnly ? 'Courses are filtered using the learner category on your registration profile.' : 'Continue with courses you are actively enrolled in.'}</p>
         {catalogOnly && <p><Link className="text-link" to="/student/courses">View My Courses</Link></p>}
         {tab === 'browse' && <>
-          {catalogOnly && promotions.data?.advertisements.length ? (
+          {catalogOnly && promotions.data?.advertisements?.length ? (
             <section className="student-course-promotions" aria-label="Active course advertisements">
               <div className="student-course-promotions-heading"><div><p className="eyebrow">Course offers</p><h2>Promotions for you</h2></div></div>
               <div className="student-course-promotion-grid">{promotions.data.advertisements.slice(0, 3).map((ad) => (
@@ -184,7 +187,7 @@ function StudentCourseListPage({ catalogOnly }: { catalogOnly: boolean }) {
                 <Link className="button button-secondary" to={`/student/courses/${course.id}?returnTo=${encodeURIComponent(returnTo)}`}>View Details</Link>
                 {enrollment
                   ? <span className={`status-pill status-${enrollment.status.toLowerCase()}`}>{enrollment.status === 'ACTIVE' ? 'Already Enrolled' : enrollment.status.replaceAll('_', ' ')}</span>
-                  : <Button disabled={enrollMutation.isPending} onClick={() => { setEnrollmentNotice(null); enrollMutation.mutate(course.id); }}>{enrollMutation.isPending && enrollMutation.variables === course.id ? 'Enrolling…' : 'Enroll Now'}</Button>}
+                  : <Button disabled={enrollMutation.isPending} onClick={() => { setEnrollmentNotice(null); setPendingEnrollment(course); }}>Enroll Now</Button>}
               </div>
             </article>;
           })}</div>
@@ -235,6 +238,14 @@ function StudentCourseListPage({ catalogOnly }: { catalogOnly: boolean }) {
           </section>}
         </>}
         <p className="muted course-greeting">Welcome{user?.name ? `, ${user.name.split(' ')[0]}` : ''}.</p>
+        {pendingEnrollment && <ConfirmDialog
+          title={`Enroll in ${pendingEnrollment.title}?`}
+          message={`${pendingEnrollment.description || 'Confirm enrollment for this course.'} This will add the course to My Courses immediately after enrollment.`}
+          confirmLabel="Enroll Now"
+          busy={enrollMutation.isPending}
+          onCancel={() => setPendingEnrollment(null)}
+          onConfirm={() => enrollMutation.mutate(pendingEnrollment.id)}
+        />}
       </section>
     </div>
   );

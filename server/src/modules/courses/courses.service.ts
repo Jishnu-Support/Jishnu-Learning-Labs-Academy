@@ -27,6 +27,7 @@ type CourseInput = {
   minimumAttendancePercent: number;
   requiresAssessmentPass: boolean;
   instructorIds: string[];
+  registrationVisibilityEnabled?: boolean;
 };
 type CourseUpdate = Partial<CourseInput>;
 type ListInput = { search?: string; status?: CourseStatus; category?: LearnerCategory };
@@ -92,6 +93,27 @@ async function validateInstructors(organizationId: string, instructorIds: string
   if (instructors.length !== distinctIds.length) {
     throw new HttpError(400, 'Select only active, approved Tutors from your organization');
   }
+}
+
+async function assertUniqueCourseTitle(
+  organizationId: string,
+  title: string,
+  learnerCategories: LearnerCategory[],
+  excludeCourseId?: string,
+) {
+  const duplicate = await prisma.course.findFirst({
+    where: {
+      organizationId,
+      ...(excludeCourseId ? { id: { not: excludeCourseId } } : {}),
+      title: { equals: title, mode: 'insensitive' },
+      OR: [
+        { learnerCategory: { in: learnerCategories } },
+        { eligibleLearnerCategories: { hasSome: learnerCategories } },
+      ],
+    },
+    select: { id: true },
+  });
+  if (duplicate) throw new HttpError(409, 'A course with this name already exists in this learner category');
 }
 
 async function managedCourse(organizationId: string, userId: string, role: Role, courseId: string) {
@@ -187,6 +209,15 @@ export async function createCourse(organizationId: string, actorId: string, role
   if (role === Role.TUTOR && input.instructorIds.some((id) => id !== actorId)) {
     throw new HttpError(403, 'Only an organization administrator can assign other Tutors');
   }
+  const learnerCategory = input.learnerCategory ?? input.eligibleLearnerCategories?.[0] ?? LearnerCategory.PROFESSIONAL;
+  const eligibleLearnerCategories = input.eligibleLearnerCategories ?? [learnerCategory];
+  if (input.registrationVisibilityEnabled && !eligibleLearnerCategories.includes(learnerCategory)) {
+    throw new HttpError(400, 'The course must be eligible for its registration category');
+  }
+  if (input.registrationVisibilityEnabled && (input.registrationMonthlyFee == null || input.registrationMonthlyFee <= 0)) {
+    throw new HttpError(400, 'A positive registration fee is required for a registration course');
+  }
+  await assertUniqueCourseTitle(organizationId, input.title, eligibleLearnerCategories);
   await validateInstructors(organizationId, input.instructorIds);
   try {
     return await prisma.$transaction(async (tx) => {
@@ -195,13 +226,14 @@ export async function createCourse(organizationId: string, actorId: string, role
           organizationId,
           createdById: role === Role.SUPER_ADMIN ? null : actorId,
           createdBySuperAdminId: role === Role.SUPER_ADMIN ? actorId : null,
+          status: input.registrationVisibilityEnabled ? CourseStatus.PUBLISHED : CourseStatus.DRAFT,
           code: input.code,
           title: input.title,
           description: input.description ?? null,
           thumbnailUrl: input.thumbnailUrl ?? null,
           category: input.category,
-          learnerCategory: input.learnerCategory ?? input.eligibleLearnerCategories?.[0] ?? LearnerCategory.PROFESSIONAL,
-          eligibleLearnerCategories: input.eligibleLearnerCategories ?? [input.learnerCategory ?? LearnerCategory.PROFESSIONAL],
+          learnerCategory,
+          eligibleLearnerCategories,
           plannedHours: input.plannedHours,
           registrationMonthlyFee: input.registrationMonthlyFee ?? null,
           startDate: isoDate(input.startDate),
@@ -213,6 +245,11 @@ export async function createCourse(organizationId: string, actorId: string, role
       await tx.courseInstructor.createMany({
         data: input.instructorIds.map((instructorId) => ({ organizationId, courseId: created.id, instructorId })),
       });
+      if (input.registrationVisibilityEnabled) {
+        await tx.registrationCourseVisibility.create({
+          data: { organizationId, courseId: created.id, learnerCategory, enabled: true, displayOrder: 0 },
+        });
+      }
       const course = await tx.course.findUniqueOrThrow({ where: { id: created.id }, include: courseInclude(organizationId, role, actorId) });
       await audit(tx, organizationId, actorId, 'COURSE_CREATED', 'Course', course.id, { code: course.code });
       return course;
@@ -234,6 +271,15 @@ export async function updateCourse(
 ) {
   const existing = await managedCourse(organizationId, actorId, role, courseId);
   if (existing.status === CourseStatus.ARCHIVED) throw new HttpError(409, 'Archived courses cannot be edited');
+  if (input.title !== undefined || input.learnerCategory !== undefined || input.eligibleLearnerCategories !== undefined) {
+    await assertUniqueCourseTitle(
+      organizationId,
+      input.title ?? existing.title,
+      input.eligibleLearnerCategories
+        ?? (input.learnerCategory !== undefined ? [input.learnerCategory] : existing.eligibleLearnerCategories),
+      courseId,
+    );
+  }
   if (role !== Role.ORG_ADMIN && role !== Role.SUPER_ADMIN && input.instructorIds !== undefined) {
     throw new HttpError(403, 'Only an organization administrator can reassign course Tutors');
   }
@@ -299,6 +345,10 @@ export async function archiveCourse(organizationId: string, actorId: string, rol
   if (existing.status === CourseStatus.ARCHIVED) throw new HttpError(409, 'Course is already archived');
   return prisma.$transaction(async (tx) => {
     const course = await tx.course.update({ where: { id: courseId }, data: { status: CourseStatus.ARCHIVED }, include: courseInclude(organizationId, role, actorId) });
+    await tx.registrationCourseVisibility.updateMany({
+      where: { organizationId, courseId },
+      data: { enabled: false },
+    });
     await audit(tx, organizationId, actorId, 'COURSE_ARCHIVED', 'Course', course.id);
     return course;
   });
@@ -472,6 +522,15 @@ export async function browseStudentCourses(
       organizationId,
       status: CourseStatus.PUBLISHED,
       eligibleLearnerCategories: { has: learnerCategory },
+      NOT: {
+        registrationCourseVisibility: {
+          some: {
+            organizationId,
+            learnerCategory,
+            enabled: false,
+          },
+        },
+      },
       ...(input.search ? {
         OR: [
           { code: { contains: input.search, mode: 'insensitive' } },
@@ -605,6 +664,11 @@ export async function getStudentCourse(organizationId: string, studentId: string
       id: courseId,
       organizationId,
       ...courseAccess,
+      NOT: learnerCategory ? {
+        registrationCourseVisibility: {
+          some: { organizationId, learnerCategory, enabled: false },
+        },
+      } : {},
     },
     include: {
       instructors: { select: { instructor: { select: { name: true } } }, orderBy: { assignedAt: 'asc' } },
@@ -656,7 +720,16 @@ export async function getStudentCourse(organizationId: string, studentId: string
 export async function enrollStudent(organizationId: string, studentId: string, actorId: string, courseId: string) {
   const learnerCategory = requireStudentLearnerCategory(await getStudentLearnerCategory(organizationId, studentId));
   const course = await prisma.course.findFirst({
-    where: { id: courseId, organizationId, status: CourseStatus.PUBLISHED },
+    where: {
+      id: courseId,
+      organizationId,
+      status: CourseStatus.PUBLISHED,
+      NOT: {
+        registrationCourseVisibility: {
+          some: { organizationId, learnerCategory, enabled: false },
+        },
+      },
+    },
     select: { id: true, code: true, eligibleLearnerCategories: true },
   });
   if (!course) throw new HttpError(404, 'Course not found');

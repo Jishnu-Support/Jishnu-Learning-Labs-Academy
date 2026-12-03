@@ -164,9 +164,47 @@ describe('Super Admin organization access and audit', () => {
       instructorIds,
     });
     const firstCourse = await request(app).post(`${scopedBase}/courses`).set('Cookie', superAdminCookie).send(
-      courseInput('SA-MULTI-TUTOR-1', [tutor.id, secondTutor.id]),
+      {
+        ...courseInput('SA-MULTI-TUTOR-1', [tutor.id, secondTutor.id]),
+        registrationMonthlyFee: 125,
+        registrationVisibilityEnabled: true,
+      },
     );
     expect(firstCourse.status).toBe(201);
+    const registrationVisibility = await request(app)
+      .get(`/api/super-admin/customization/course-visibility?organizationId=${organizationId}`)
+      .set('Cookie', superAdminCookie);
+    expect(registrationVisibility.status).toBe(200);
+    expect(registrationVisibility.body.data.courses).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        courseId: firstCourse.body.data.course.id,
+        organizationId,
+        learnerCategory: 'COLLEGE',
+        enabled: true,
+      }),
+    ]));
+    const registrationOptions = await request(app)
+      .get(`/api/auth/registration-options?organizationCode=${organization.code}&category=COLLEGE`);
+    expect(registrationOptions.body.data.courses.map((course: { id: string }) => course.id))
+      .toContain(firstCourse.body.data.course.id);
+    const hiddenFromOtherCategory = await request(app)
+      .get(`/api/auth/registration-options?organizationCode=${organization.code}&category=PROFESSIONAL`);
+    expect(hiddenFromOtherCategory.body.data.courses.map((course: { id: string }) => course.id))
+      .not.toContain(firstCourse.body.data.course.id);
+    const disableRegistrationCourse = await request(app)
+      .post(`/api/super-admin/customization/course-visibility?organizationId=${organizationId}`)
+      .set('Cookie', superAdminCookie)
+      .send({
+        courseId: firstCourse.body.data.course.id,
+        learnerCategory: 'COLLEGE',
+        enabled: false,
+        displayOrder: 0,
+      });
+    expect(disableRegistrationCourse.status).toBe(200);
+    const disabledRegistrationOptions = await request(app)
+      .get(`/api/auth/registration-options?organizationCode=${organization.code}&category=COLLEGE`);
+    expect(disabledRegistrationOptions.body.data.courses.map((course: { id: string }) => course.id))
+      .not.toContain(firstCourse.body.data.course.id);
     const secondCourse = await request(app).post(`${scopedBase}/courses`).set('Cookie', superAdminCookie).send(
       courseInput('SA-MULTI-TUTOR-2', [tutor.id]),
     );

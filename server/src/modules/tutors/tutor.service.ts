@@ -1,5 +1,5 @@
 import bcrypt from 'bcrypt';
-import { AccountStatus, EnrollmentStatus, NotificationType, Prisma, Role, StudentStatus, SubscriptionStatus, TutorGameStatus } from '@prisma/client';
+import { AccountStatus, CourseStatus, EnrollmentStatus, NotificationType, Prisma, Role, StudentStatus, SubscriptionStatus, TutorGameStatus } from '@prisma/client';
 import { fileTypeFromBuffer } from 'file-type';
 import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
@@ -154,6 +154,17 @@ export async function listAvailableTutors(organizationId: string | null, student
     where: { organizationId: tenantId, courseId, isActive: true, tutorId: { in: tutorIds } },
     select: { tutorId: true, period: true, price: true },
   }) : [];
+  const assignedCourses = await prisma.courseInstructor.findMany({
+    where: {
+      organizationId: tenantId,
+      instructorId: { in: tutorIds },
+      course: { status: CourseStatus.PUBLISHED },
+    },
+    select: {
+      instructorId: true,
+      course: { select: { id: true, code: true, title: true } },
+    },
+  });
   return {
     tutors: profiles.map(({ photoStorageKey, userId, user, ...profile }) => ({
       id: userId,
@@ -162,6 +173,9 @@ export async function listAvailableTutors(organizationId: string | null, student
       hasPhoto: Boolean(photoStorageKey),
       ratingSummary: summaries.get(userId) ?? emptyRatingSummary(),
       myReview: ownReviewsByTutor.get(`${userId}:${courseId ?? ''}`) ?? null,
+      assignedCourses: assignedCourses
+        .filter(({ instructorId }) => instructorId === userId)
+        .map(({ course }) => course),
       coursePrices: plans.filter((plan) => plan.tutorId === userId).map((plan) => ({
         period: plan.period,
         price: plan.price.toNumber(),

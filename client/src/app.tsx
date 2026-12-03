@@ -82,6 +82,15 @@ function SuperAdminOrganizationLibraryPage() {
   return <LibraryPage apiPrefix={`/super-admin/organizations/${encodeURIComponent(organizationId ?? '')}`} />;
 }
 
+function SuperAdminOrganizationTeachingLibraryPage() {
+  const { organizationId } = useParams();
+  return <LibraryPage apiPrefix={`/super-admin/organizations/${encodeURIComponent(organizationId ?? '')}`} kind="DOCUMENT" />;
+}
+
+function SuperAdminPlatformTeachingLibraryPage() {
+  return <LibraryPage apiPrefix="/super-admin/platform-library" kind="DOCUMENT" platformScope />;
+}
+
 function SuperAdminOrganizationSessionAttendeesPage() {
   const { organizationId } = useParams();
   return <SessionAttendeesPage apiPrefix={`/super-admin/organizations/${encodeURIComponent(organizationId ?? '')}`} />;
@@ -140,6 +149,8 @@ export function App() {
           <Route path="/student/sessions/:sessionId/prepare" element={<StudentSessionPreparePage />} />
           <Route path="/student/library" element={<LibraryPage />} />
           <Route path="/student/library/:itemId" element={<LibraryPage />} />
+          <Route path="/student/teaching-library" element={<LibraryPage kind="DOCUMENT" />} />
+          <Route path="/student/teaching-library/:itemId" element={<LibraryPage kind="DOCUMENT" />} />
           <Route path="/student/attendance" element={<MyAttendancePage />} />
           <Route path="/student/knowledge" element={<TrackKnowledgePage />} />
           <Route path="/student/tutor-games/:gameId" element={<StudentTutorGamePage />} />
@@ -166,6 +177,8 @@ export function App() {
           <Route path="/tutor/media" element={<MediaPage />} />
           <Route path="/tutor/library" element={<LibraryPage />} />
           <Route path="/tutor/library/:itemId" element={<LibraryPage />} />
+          <Route path="/tutor/teaching-library" element={<LibraryPage kind="DOCUMENT" />} />
+          <Route path="/tutor/teaching-library/:itemId" element={<LibraryPage kind="DOCUMENT" />} />
           <Route path="/tutor/sessions" element={<ExpertSessionsPage />} />
           <Route path="/tutor/opportunities" element={<OpportunitiesPage />} />
           <Route path="/tutor/sessions/:sessionId/attendees" element={<SessionAttendeesPage />} />
@@ -198,6 +211,8 @@ export function App() {
           <Route path="/org-admin/media" element={<MediaPage />} />
           <Route path="/org-admin/library" element={<LibraryPage />} />
           <Route path="/org-admin/library/:itemId" element={<LibraryPage />} />
+          <Route path="/org-admin/teaching-library" element={<LibraryPage kind="DOCUMENT" />} />
+          <Route path="/org-admin/teaching-library/:itemId" element={<LibraryPage kind="DOCUMENT" />} />
           <Route path="/org-admin/sessions" element={<ExpertSessionsPage />} />
           <Route path="/org-admin/sessions/:sessionId/attendees" element={<SessionAttendeesPage />} />
           <Route path="/org-admin/sessions/:sessionId/host" element={<SessionHostPage />} />
@@ -229,6 +244,8 @@ export function App() {
           <Route path="/super-admin/edit-customize" element={<EditCustomizePage />} />
           <Route path="/super-admin/audit" element={<SuperAdminAuditPage />} />
           <Route path="/super-admin/learning/games" element={<LearningGamesManagementPage />} />
+          <Route path="/super-admin/platform-library" element={<SuperAdminPlatformTeachingLibraryPage />} />
+          <Route path="/super-admin/platform-library/:itemId" element={<SuperAdminPlatformTeachingLibraryPage />} />
           <Route path="/super-admin/organizations/:organizationId/directories" element={<SuperAdminDirectoriesPage />} />
           <Route path="/super-admin/organizations/:organizationId/courses" element={<CoursesPage />} />
           <Route path="/super-admin/organizations/:organizationId/courses/new" element={<CourseFormPage />} />
@@ -237,6 +254,7 @@ export function App() {
           <Route path="/super-admin/organizations/:organizationId/materials" element={<SuperAdminOrganizationNotesPage />} />
           <Route path="/super-admin/organizations/:organizationId/media" element={<SuperAdminOrganizationMediaPage />} />
           <Route path="/super-admin/organizations/:organizationId/library" element={<SuperAdminOrganizationLibraryPage />} />
+          <Route path="/super-admin/organizations/:organizationId/teaching-library" element={<SuperAdminOrganizationTeachingLibraryPage />} />
           <Route path="/super-admin/organizations/:organizationId/sessions/:sessionId/attendees" element={<SuperAdminOrganizationSessionAttendeesPage />} />
         </Route>
         <Route path="*" element={<NotFoundPage />} />
