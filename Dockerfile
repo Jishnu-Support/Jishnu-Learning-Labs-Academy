@@ -14,11 +14,7 @@ RUN npx prisma generate --schema server/prisma/schema.prisma \
     && npm run build --workspace client \
     && npm run build --workspace server
 
-FROM build AS migrate
-USER node
-CMD ["npm", "run", "db:migrate:deploy", "--workspace", "server"]
-
-FROM node:24-bookworm-slim AS api
+FROM node:24-bookworm-slim AS app
 
 ENV NODE_ENV=production
 ENV PORT=4000
@@ -36,6 +32,8 @@ RUN npm ci --omit=dev
 
 COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=build /app/server/dist ./server/dist
+COPY --from=build /app/server/prisma ./server/prisma
+COPY --from=build /app/client/dist ./client/dist
 
 RUN mkdir -p /app/server/storage/notes /app/server/storage/tutors \
     /app/server/storage/students /app/server/storage/media \
@@ -45,11 +43,4 @@ WORKDIR /app/server
 USER node
 
 EXPOSE 4000
-CMD ["node", "dist/src/server.js"]
-
-FROM nginx:stable-alpine AS web
-
-COPY client/nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /app/client/dist /usr/share/nginx/html
-
-EXPOSE 80
+CMD ["sh", "-c", "npx prisma migrate deploy && node dist/src/server.js"]
