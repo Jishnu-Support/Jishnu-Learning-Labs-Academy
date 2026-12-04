@@ -14,7 +14,7 @@ type Note = {
   id: string;
   title: string;
   subject: string;
-  description: string;
+  description: string | null;
   originalName: string | null;
   published: boolean;
   freePreview?: boolean;
@@ -27,6 +27,15 @@ type Note = {
 };
 type NoteViewerResponse = { data: { note: Pick<Note, 'id' | 'title' | 'subject' | 'description' | 'originalName'> } };
 type ViewerState = { blob?: Blob; note?: NoteViewerResponse['data']['note']; error?: string; loading: boolean };
+
+function validationFieldErrors(error: unknown) {
+  if (!(error instanceof ApiError)) return {};
+  return error.details.reduce<Record<string, string>>((errors, detail) => {
+    const field = detail.path[0];
+    if (typeof field === 'string') errors[field] = detail.message;
+    return errors;
+  }, {});
+}
 
 function locationPathForRole(role: string): string {
   if (role === 'SUPER_ADMIN') return '/super-admin/organizations';
@@ -71,6 +80,7 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
   const [pendingDelete, setPendingDelete] = useState<Note | null>(null);
   const [toast, setToast] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState(() => ({ title: '', subject: '', description: '', courseId: embeddedCourseId ?? '', freePreview: false }));
   const [attachment, setAttachment] = useState<File | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -113,7 +123,7 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
       body.append('subject', draft.subject);
       body.append('description', draft.description);
       const courseId = embeddedCourseId ?? draft.courseId;
-      if (courseId) body.append('courseId', courseId);
+      body.append('courseId', courseId);
       body.append('freePreview', String(draft.freePreview));
       body.append('published', String(published));
       if (attachment) body.append('file', attachment);
@@ -124,9 +134,13 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
       setAttachment(null);
       setToast(published ? 'Study material published.' : 'Study material saved as a draft.');
       setErrorMessage('');
+      setFieldErrors({});
       await invalidateNotes();
     },
-    onError: (error) => setErrorMessage(error instanceof ApiError ? error.message : 'Study material could not be saved.'),
+    onError: (error) => {
+      setErrorMessage(error instanceof ApiError ? error.message : 'Study material could not be saved.');
+      setFieldErrors(validationFieldErrors(error));
+    },
   });
   const updateMutation = useMutation({
     mutationFn: () => api<{ note: Note }>(`${notesBase}/${editing!.id}`, {
@@ -137,6 +151,7 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
       setEditing(null);
       setDraft({ title: '', subject: '', description: '', courseId: embeddedCourseId ?? '', freePreview: false });
       setEditBaseline(null);
+      setFieldErrors({});
       setSearchParams((current) => {
         const next = new URLSearchParams(current);
         next.delete('edit');
@@ -146,7 +161,10 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
       setErrorMessage('');
       await invalidateNotes();
     },
-    onError: (error) => setErrorMessage(error instanceof ApiError ? error.message : 'Study material could not be updated.'),
+    onError: (error) => {
+      setErrorMessage(error instanceof ApiError ? error.message : 'Study material could not be updated.');
+      setFieldErrors(validationFieldErrors(error));
+    },
   });
   const publishMutation = useMutation({
     mutationFn: ({ note, publish }: { note: Note; publish: boolean }) =>
@@ -309,8 +327,8 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
             <Field label="Title" value={draft.title} onChange={(event) => setDraft((value) => ({ ...value, title: event.target.value }))} required maxLength={160} />
             <Field label="Subject / category" value={draft.subject} onChange={(event) => setDraft((value) => ({ ...value, subject: event.target.value }))} required maxLength={100} />
           </div>
-          <label className="field"><span>Description</span><textarea className="input textarea" value={draft.description} onChange={(event) => setDraft((value) => ({ ...value, description: event.target.value }))} required maxLength={10000} /></label>
-          {!embeddedCourseId && (role === 'ORG_ADMIN' || role === 'TUTOR' || role === 'SUPER_ADMIN') && <label className="field"><span>Optional course</span><select className="input" value={draft.courseId} onChange={(event) => setDraft((value) => ({ ...value, courseId: event.target.value }))}><option value="">Not linked to a course</option>{(courseOptions.data?.courses ?? []).map((course) => <option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}</select></label>}
+          <label className="field"><span>Description (optional)</span><textarea className="input textarea" value={draft.description} onChange={(event) => setDraft((value) => ({ ...value, description: event.target.value }))} maxLength={10000} />{fieldErrors.description && <span className="field-error" role="alert">{fieldErrors.description}</span>}</label>
+          {!embeddedCourseId && (role === 'ORG_ADMIN' || role === 'TUTOR' || role === 'SUPER_ADMIN') && <label className="field"><span>Optional course</span><select className="input" aria-invalid={Boolean(fieldErrors.courseId)} value={draft.courseId} onChange={(event) => setDraft((value) => ({ ...value, courseId: event.target.value }))}><option value="">Not linked to a course</option>{(courseOptions.data?.courses ?? []).map((course) => <option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}</select>{fieldErrors.courseId && <span className="field-error" role="alert">{fieldErrors.courseId}</span>}</label>}
           {(role === 'ORG_ADMIN' || role === 'TUTOR' || role === 'SUPER_ADMIN') && <label className="field checkbox-field"><input type="checkbox" checked={draft.freePreview} onChange={(event) => setDraft((value) => ({ ...value, freePreview: event.target.checked }))} /><span>Free preview (accessible without a subscription)</span></label>}
           {!editing && <label className="field"><span>Optional attachment (PDF, PNG, JPG, WEBP · maximum 20 MB)</span><input className="input file-input" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setAttachment(event.target.files?.[0] ?? null)} /></label>}
           {editing && <p className="muted">To replace an attachment, create a new note with the updated file.</p>}
@@ -348,7 +366,7 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
               {!isStudent && note.originalName && <Button variant="secondary" disabled={downloadMutation.isPending} onClick={() => downloadMutation.mutate(note)}>Download</Button>}
               {!isStudent && canManage(note) && <>
                 <Button variant="secondary" onClick={() => {
-                  const values = { title: note.title, subject: note.subject, description: note.description, courseId: note.course?.id ?? '', freePreview: Boolean(note.freePreview) };
+                  const values = { title: note.title, subject: note.subject, description: note.description ?? '', courseId: note.course?.id ?? '', freePreview: Boolean(note.freePreview) };
                   setEditing(note);
                   setDraft(values);
                   setEditBaseline(values);

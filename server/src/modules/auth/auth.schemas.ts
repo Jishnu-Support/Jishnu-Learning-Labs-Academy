@@ -162,7 +162,7 @@ export const tutorRegistrationSchema = z.object({
 
 export const studentLoginSchema = z.object({
   organizationCode: organizationCodeSchema,
-  studentId: z.string().trim().min(1).max(40),
+  studentId: z.string().trim().min(1).max(254),
   password: z.string().min(1).max(128),
 });
 

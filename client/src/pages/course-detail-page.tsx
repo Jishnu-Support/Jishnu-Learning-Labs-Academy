@@ -56,6 +56,8 @@ const tutorCourseTabs = [
   { key: 'sessions', label: 'Expert Session' },
   { key: 'practice', label: 'Practice Q/A' },
   { key: 'assessment', label: 'Assessment' },
+  { key: 'evaluation', label: 'Evaluation report' },
+  { key: 'certificates', label: 'My certificates' },
 ] as const;
 
 function CourseSyllabusEditor({ apiBase, courseId }: { apiBase: string; courseId: string }) {
@@ -173,6 +175,9 @@ export function CourseDetailPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const requestedTab = searchParams.get('tab') ?? 'overview';
+  const tabs = role === 'TUTOR' ? tutorCourseTabs : tutorCourseTabs.filter(({ key }) => key !== 'syllabus');
+  const activeTab = tabs.some(({ key }) => key === requestedTab) ? requestedTab : 'overview';
   const returnTo = safeReturnTo(searchParams.get('returnTo'), base);
   const studentSearch = searchParams.get('studentSearch') ?? '';
   const [topicTitle, setTopicTitle] = useState('');
@@ -187,19 +192,27 @@ export function CourseDetailPage() {
   const enrollmentQuery = useQuery({
     queryKey: ['course-enrollments', organizationApiPrefix, courseId, studentSearch],
     queryFn: () => api<{ enrollments: Enrollment[] }>(`${apiBase}/${courseId}/enrollments?${new URLSearchParams(studentSearch ? { search: studentSearch } : {})}`),
-    enabled: Boolean(courseId),
+    enabled: role === 'ORG_ADMIN' && Boolean(courseId),
   });
   const assessmentReports = useQuery({
     queryKey: ['learning', 'course-assessment-reports', organizationApiPrefix, courseId],
     queryFn: () => api<CourseAssessmentReport>(`/learning/reports?${new URLSearchParams({ courseId, page: '1', pageSize: '100' })}`),
-    enabled: role === 'TUTOR' && Boolean(courseId),
+    enabled: role === 'TUTOR' && activeTab === 'evaluation' && Boolean(courseId),
+  });
+  const courseCertificates = useQuery({
+    queryKey: ['course-certificates', organizationApiPrefix, courseId],
+    queryFn: () => api<{ certificates: Array<{
+      id: string; certificateNo: string; issuedStudentName: string | null; issuedAt: string;
+      student: { name: string; studentProfile: { studentId: string } | null };
+    }> }>(`${apiBase}/${encodeURIComponent(courseId)}/certificates`),
+    enabled: role === 'TUTOR' && activeTab === 'certificates' && Boolean(courseId),
   });
   const expertSessions = useQuery({
     queryKey: ['expert-sessions', 'course-overview', organizationApiPrefix, courseId],
     queryFn: () => api<{ sessions: Array<{ id: string; title: string; startsAt: string; durationMinutes: number; status: string }> }>(
       `${managerBase}/sessions?${new URLSearchParams({ courseId })}`,
     ),
-    enabled: (role === 'TUTOR' || role === 'SUPER_ADMIN') && Boolean(courseId),
+    enabled: (role === 'TUTOR' || role === 'SUPER_ADMIN') && activeTab === 'overview' && Boolean(courseId),
   });
   const invalidate = async () => {
     await Promise.all([
@@ -263,26 +276,30 @@ export function CourseDetailPage() {
   };
 
   if (role === 'TUTOR' || role === 'SUPER_ADMIN') {
-    const requestedTab = searchParams.get('tab') ?? 'overview';
-    const tabs = role === 'TUTOR' ? tutorCourseTabs : tutorCourseTabs.filter(({ key }) => key !== 'syllabus');
-    const activeTab = tabs.some(({ key }) => key === requestedTab) ? requestedTab : 'overview';
     const selectTab = (tab: string) => setSearchParams((current) => {
       const next = new URLSearchParams(current);
       next.set('tab', tab);
       return next;
-    }, { replace: true });
+    });
 
     return (
       <div className="portal-layout">
         <PortalSidebar role={role} />
         <section className="portal-content">
-          <PageHeader title={course?.title ?? (role === 'TUTOR' ? 'My Course' : 'Manage Course')} backTo={returnTo} breadcrumbs={[role === 'TUTOR' ? 'My Courses' : 'Courses', course?.code ?? 'Course']} />
+          <PageHeader title={course?.title ?? (role === 'TUTOR' ? 'My Course' : 'Manage Course')} backTo={returnTo} breadcrumbs={role === 'TUTOR'
+            ? ['Dashboard', 'Courses', course?.title ?? 'Course']
+            : ['Courses', course?.code ?? 'Course']} />
           {courseQuery.isLoading && <p className="loading">Loading course…</p>}
           {courseQuery.error && <p className="notice notice-error" role="alert">{courseQuery.error instanceof ApiError ? courseQuery.error.message : 'Course could not be loaded.'}</p>}
           {course && <>
             <div className="card course-detail-summary">
               <div className="course-meta"><span className={`status-pill status-${course.status.toLowerCase()}`}>{course.status}</span><span>{course.code}</span></div>
               <p>{course.description || 'No description provided.'}</p>
+              <div className="course-facts">
+                <span><strong>Category / audience</strong>{course.category}</span>
+                <span><strong>Duration</strong>{course.plannedHours} planned hours</span>
+                <span><strong>Status</strong>{course.status}</span>
+              </div>
             </div>
             <nav className="media-tabs tutor-course-tabs" role="tablist" aria-label="Course management sections">
               {tabs.map(({ key, label }) => <button
@@ -342,6 +359,31 @@ export function CourseDetailPage() {
             {activeTab === 'sessions' && <ExpertSessionsPage embeddedCourseId={course.id} apiPrefix={organizationApiPrefix} />}
             {activeTab === 'practice' && <PracticeQuestionBankPage embeddedCourseId={course.id} apiPrefix={role === 'SUPER_ADMIN' ? organizationApiPrefix : ''} />}
             {activeTab === 'assessment' && <TeacherAssessmentsPage embeddedCourseId={course.id} apiPrefix={role === 'SUPER_ADMIN' ? organizationApiPrefix : ''} />}
+            {activeTab === 'evaluation' && role === 'TUTOR' && <section className="card course-section">
+              <h2>Evaluation report</h2>
+              {assessmentReports.isLoading && <p className="loading" role="status">Loading course evaluations…</p>}
+              {assessmentReports.isError && <p className="notice notice-error" role="alert">{assessmentReports.error instanceof ApiError ? assessmentReports.error.message : 'Evaluation report could not be loaded.'}</p>}
+              {assessmentReports.data?.rows.length === 0 && <p className="muted">No assessment results are available for this course yet.</p>}
+              {assessmentReports.data && assessmentReports.data.rows.length > 0 && <div className="table-scroll">
+                <table className="data-table"><thead><tr><th>Assessment</th><th>Student</th><th>Attempts</th><th>Best score</th><th>Result</th></tr></thead>
+                  <tbody>{assessmentReports.data.rows.map((row) => <tr key={`${row.assessmentId}:${row.studentId}`}>
+                    <td>{row.assessment}</td><td>{row.studentName} · {row.studentId || 'No Student ID'}</td>
+                    <td>{row.attempts}</td><td>{row.bestScore === null ? '—' : `${row.bestScore} / ${row.totalMarks}`}</td>
+                    <td>{row.status === 'COMPLETED' ? `${row.percentage?.toFixed(1) ?? '0.0'}% · ${row.passed ? 'Pass' : 'Fail'}` : row.status === 'IN_PROGRESS' ? 'In progress' : 'Not attempted'}</td>
+                  </tr>)}</tbody>
+                </table>
+              </div>}
+            </section>}
+            {activeTab === 'certificates' && role === 'TUTOR' && <section className="card course-section">
+              <h2>My certificates</h2>
+              {courseCertificates.isLoading && <p className="loading" role="status">Loading course certificates…</p>}
+              {courseCertificates.isError && <p className="notice notice-error" role="alert">{courseCertificates.error instanceof ApiError ? courseCertificates.error.message : 'Course certificates could not be loaded.'}</p>}
+              {courseCertificates.data?.certificates.length === 0 && <p className="muted">No certificates have been issued to your students for this course.</p>}
+              {courseCertificates.data?.certificates.map((certificate) => <article className="enrollment-row" key={certificate.id}>
+                <div><strong>{certificate.issuedStudentName ?? certificate.student.name}</strong><span>{certificate.student.studentProfile?.studentId ?? 'No Student ID'}</span></div>
+                <span>{certificate.certificateNo}</span><time dateTime={certificate.issuedAt}>{new Date(certificate.issuedAt).toLocaleDateString()}</time>
+              </article>)}
+            </section>}
             {error && <p className="notice notice-error" role="alert">{error}</p>}
           </>}
         </section>

@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import bcrypt from 'bcrypt';
-import { AccountStatus, AssessmentKind, AssessmentStatus, AssessmentUnlockMode, EnrollmentStatus, FinalReviewUnlockMode, LearnerCategory, LibraryKind, OrganizationStatus, PaymentProviderKind, PaymentStatus, PracticeSessionStatus, Prisma, PrismaClient, QuestionDifficulty, QuestionType, Role, StudentStatus, SubscriptionPeriod, SubscriptionStatus, type User } from '@prisma/client';
+import { AccountStatus, AssessmentKind, AssessmentStatus, AssessmentUnlockMode, CourseStatus, EnrollmentStatus, FinalReviewUnlockMode, LearnerCategory, LibraryKind, OrganizationStatus, PaymentProviderKind, PaymentStatus, PracticeSessionStatus, Prisma, PrismaClient, QuestionDifficulty, QuestionType, Role, StudentStatus, SubscriptionPeriod, SubscriptionStatus, type User } from '@prisma/client';
 import { localDiskStorage } from '../src/modules/notes/storage.service.js';
 import { encryptStudentIdentifier } from '../src/modules/students/student-identifiers.crypto.js';
 import { createSamplePdf } from './library-sample.js';
@@ -68,6 +68,38 @@ async function seedOrganization(input: {
   });
   await ensureSeedAudit(prisma, organization.id, 'ORGANIZATION_REGISTERED', 'Organization', organization.id, { status: input.status });
   return organization;
+}
+
+async function seedSystemOrganization() {
+  const existing = await prisma.organization.findUnique({ where: { code: 'SELF' } });
+  if (existing && !existing.isSystem) {
+    throw new Error('Organization code SELF is already assigned to a non-system organization');
+  }
+  if (existing) {
+    return prisma.organization.update({
+      where: { id: existing.id },
+      data: { name: 'Independent', isSystem: true, isPlatformOwner: false, status: OrganizationStatus.ACTIVE },
+    });
+  }
+  return prisma.organization.create({
+    data: {
+      id: 'self-system-organization',
+      name: 'Independent',
+      code: 'SELF',
+      description: 'System tenant for independent learners and Tutors.',
+      profileCompleted: true,
+      headName: 'Independent',
+      contactNumber: 'Not provided',
+      email: 'self@jishnu.invalid',
+      address: 'Not provided',
+      city: 'Not provided',
+      state: 'Not provided',
+      country: 'Not provided',
+      status: OrganizationStatus.ACTIVE,
+      isSystem: true,
+      isPlatformOwner: false,
+    },
+  });
 }
 
 async function seedUser(input: {
@@ -1146,6 +1178,90 @@ export async function seedCourses(
   console.log(`${organization.code ?? organization.id}: seeded course codes ${seededCourseCodes.join(', ')}`);
 }
 
+async function seedSelfCourseCatalog(
+  organization: { id: string },
+  superAdmin: User,
+  passwordHash: string,
+) {
+  const today = new Date();
+  const startDate = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - 14));
+  const endDate = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 365));
+  const fixtures = [
+    ...courseFixtures.map((fixture) => ({
+      code: fixture.code,
+      title: fixture.title,
+      description: fixture.description,
+      category: fixture.category,
+      learnerCategory: courseFixtureCategories[fixture.code],
+      plannedHours: fixture.plannedHours,
+    })),
+    ...schoolSubjectFixtures.map((fixture) => ({
+      ...fixture,
+      learnerCategory: LearnerCategory.SCHOOL,
+    })),
+  ];
+
+  for (const fixture of fixtures) {
+    const user = await seedUser({
+      organizationId: organization.id,
+      email: `demo-${fixture.code.toLowerCase()}@self.jishnu.invalid`,
+      name: `${fixture.title} Demo Tutor`,
+      role: Role.TUTOR,
+      status: AccountStatus.APPROVED,
+      passwordHash,
+    });
+    const tutorId = `TUT-SELF-${fixture.code}`;
+    await prisma.tutorProfile.upsert({
+      where: { userId: user.id },
+      update: {
+        tutorId,
+        expertise: [fixture.title],
+        educationQualification: 'Demonstration qualification',
+      },
+      create: {
+        organizationId: organization.id,
+        userId: user.id,
+        tutorId,
+        expertise: [fixture.title],
+        educationQualification: 'Demonstration qualification',
+      },
+    });
+    const course = await prisma.course.upsert({
+      where: { organizationId_code: { organizationId: organization.id, code: fixture.code } },
+      update: {
+        title: fixture.title,
+        description: fixture.description,
+        category: fixture.category,
+        learnerCategory: fixture.learnerCategory,
+        eligibleLearnerCategories: eligibleCategoriesFor(fixture.learnerCategory),
+        plannedHours: fixture.plannedHours,
+        status: 'PUBLISHED',
+        createdById: null,
+        createdBySuperAdminId: superAdmin.id,
+      },
+      create: {
+        organizationId: organization.id,
+        code: fixture.code,
+        title: fixture.title,
+        description: fixture.description,
+        category: fixture.category,
+        learnerCategory: fixture.learnerCategory,
+        eligibleLearnerCategories: eligibleCategoriesFor(fixture.learnerCategory),
+        plannedHours: fixture.plannedHours,
+        startDate,
+        endDate,
+        status: 'PUBLISHED',
+        createdById: null,
+        createdBySuperAdminId: superAdmin.id,
+      },
+    });
+    await prisma.courseInstructor.createMany({
+      data: [{ organizationId: organization.id, courseId: course.id, instructorId: user.id }],
+      skipDuplicates: true,
+    });
+  }
+}
+
 async function seedCompletedCourseSamples(
   database: PrismaClient,
   organization: { id: string; code?: string | null },
@@ -1663,11 +1779,47 @@ async function seedLearningGames(database: PrismaClient) {
   }
 }
 
+async function seedLegacyOrganizationCourses(database: PrismaClient, superAdmin: User) {
+  const legacy = await database.organization.findUnique({
+    where: { code: 'jll-legacy' },
+    select: { id: true },
+  });
+  if (!legacy || await database.course.count({ where: { organizationId: legacy.id } }) > 0) return;
+  const sampleCourses = await database.course.findMany({
+    where: {
+      organization: { code: 'jll-demo' },
+      status: CourseStatus.PUBLISHED,
+    },
+    orderBy: [{ learnerCategory: 'asc' }, { title: 'asc' }],
+  });
+  for (const source of sampleCourses) {
+    await database.course.create({
+      data: {
+        organizationId: legacy.id,
+        code: `LEG-${source.code}`.slice(0, 24),
+        title: source.title,
+        description: source.description,
+        category: source.category,
+        learnerCategory: source.learnerCategory,
+        eligibleLearnerCategories: source.eligibleLearnerCategories,
+        plannedHours: source.plannedHours,
+        startDate: source.startDate,
+        endDate: source.endDate,
+        status: CourseStatus.PUBLISHED,
+        minimumAttendancePercent: source.minimumAttendancePercent,
+        requiresAssessmentPass: source.requiresAssessmentPass,
+        createdBySuperAdminId: superAdmin.id,
+        catalogSourceId: source.id,
+      },
+    });
+  }
+}
+
 async function main() {
   if (process.env.NODE_ENV === 'production') throw new Error('Refusing to seed development credentials in production');
   const passwordHash = await bcrypt.hash(developmentPassword, 12);
   const superAdminPasswordHash = await bcrypt.hash(superAdminPassword, 12);
-  await seedUser({
+  const superAdmin = await seedUser({
     organizationId: null,
     username: superAdminUsername,
     email: superAdminEmail.toLowerCase(),
@@ -1692,6 +1844,7 @@ async function main() {
     email: 'orgadmin@northstar.local',
     status: OrganizationStatus.ACTIVE,
   });
+  const selfOrganization = await seedSystemOrganization();
   if (!primaryOrganization.code || !secondOrganization.code) {
     throw new Error('Approved seed organizations must have organization codes');
   }
@@ -1756,10 +1909,20 @@ async function main() {
   await seedLearningGames(prisma);
   await seedCourses(prisma, primaryOrganization, primarySeed.admin, primarySeed.tutors, primarySeed.students);
   await seedCourses(prisma, secondOrganization, secondSeed.admin, secondSeed.tutors, secondSeed.students);
+  await seedLegacyOrganizationCourses(prisma, superAdmin);
+  await seedSelfCourseCatalog(selfOrganization, superAdmin, passwordHash);
   await seedDemoPayments(prisma, { id: primaryOrganization.id, code: primaryOrganization.code }, primarySeed.students);
   await seedDemoPayments(prisma, { id: secondOrganization.id, code: secondOrganization.code }, secondSeed.students);
   await seedLibrarySamples(prisma, primaryOrganization, primarySeed.tutors);
   await seedLibrarySamples(prisma, secondOrganization, secondSeed.tutors);
+  const [selfOwner, brandingOwner, ownerCount] = await Promise.all([
+    prisma.organization.findUniqueOrThrow({ where: { code: 'SELF' }, select: { isSystem: true, isPlatformOwner: true } }),
+    prisma.organization.findUniqueOrThrow({ where: { code: 'jll-demo' }, select: { isPlatformOwner: true } }),
+    prisma.organization.count({ where: { isPlatformOwner: true } }),
+  ]);
+  if (!selfOwner.isSystem || selfOwner.isPlatformOwner || !brandingOwner.isPlatformOwner || ownerCount !== 1) {
+    throw new Error('Seed invariant failed: SELF must remain system-only and jll-demo must remain the sole platform owner');
+  }
   if (process.env.NODE_ENV !== 'production') {
     await seedCompletedCourseSamples(prisma, primaryOrganization, primarySeed.admin, primarySeed.tutors, primarySeed.students);
     await seedCompletedCourseSamples(prisma, secondOrganization, secondSeed.admin, secondSeed.tutors, secondSeed.students);

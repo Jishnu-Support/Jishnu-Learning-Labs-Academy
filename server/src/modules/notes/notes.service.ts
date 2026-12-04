@@ -17,7 +17,7 @@ const allowedTypes = new Map([
   ['.webp', 'image/webp'],
 ]);
 
-type NoteInput = { title: string; subject: string; description: string; courseId?: string | null; freePreview?: boolean; published?: boolean };
+type NoteInput = { title: string; subject: string; description?: string | null; courseId?: string | null; freePreview?: boolean; published?: boolean };
 type NoteListInput = { search?: string; subject?: string; courseId?: string; saved?: 'true' | 'false' | 'all' };
 
 function requireOrganizationId(organizationId: string | null): string {
@@ -249,7 +249,7 @@ export async function createNote(
           authorId,
           title: input.title,
           subject: input.subject,
-          description: input.description,
+          description: input.description ?? null,
           courseId: input.courseId ?? null,
           freePreview: input.freePreview ?? false,
           published: input.published ?? false,

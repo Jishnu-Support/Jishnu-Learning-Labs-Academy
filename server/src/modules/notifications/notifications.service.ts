@@ -38,14 +38,62 @@ const categoryByType: Record<NotificationType, string> = {
   SYSTEM: 'SYSTEM',
 };
 
+export function notificationCategoryForType(type: NotificationType) {
+  return categoryByType[type];
+}
+
 export function notificationEventName(organizationId: string | null, userId: string) {
   return `${organizationId ?? 'platform'}:${userId}`;
+}
+
+export function emitNotificationEvent(organizationId: string | null, userId: string, item: unknown) {
+  events.emit(notificationEventName(organizationId, userId), item);
 }
 
 export function subscribeToNotifications(organizationId: string | null, userId: string, listener: (item: unknown) => void) {
   const eventName = notificationEventName(organizationId, userId);
   events.on(eventName, listener);
   return () => events.off(eventName, listener);
+}
+
+export async function createNotificationRows(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  userIds: string[],
+  payload: NotificationPayload,
+) {
+  const uniqueIds = [...new Set(userIds)];
+  if (!uniqueIds.length) return { count: 0, userIds: [] as string[] };
+  const category = notificationCategoryForType(payload.type);
+  const [users, disabledPreferences] = await Promise.all([
+    tx.user.findMany({
+      where: { organizationId, id: { in: uniqueIds }, isActive: true, status: 'APPROVED' },
+      select: { id: true },
+    }),
+    tx.notificationPreference.findMany({
+      where: { organizationId, userId: { in: uniqueIds }, category, enabled: false },
+      select: { userId: true },
+    }),
+  ]);
+  const disabledIds = new Set(disabledPreferences.map(({ userId }) => userId));
+  const recipients = users.filter(({ id }) => !disabledIds.has(id));
+  if (!recipients.length) return { count: 0, userIds: [] as string[] };
+
+  const created = await tx.notification.createMany({
+    data: recipients.map(({ id }) => ({
+      organizationId,
+      userId: id,
+      type: payload.type,
+      courseId: payload.courseId,
+      title: payload.title,
+      body: payload.body,
+      link: payload.link,
+      groupKey: payload.groupKey,
+      dedupeKey: payload.dedupeKey,
+    })),
+    skipDuplicates: true,
+  });
+  return { count: created.count, userIds: recipients.map(({ id }) => id) };
 }
 
 export async function notifyUsers(organizationId: string, userIds: string[], payload: NotificationPayload) {
@@ -105,7 +153,7 @@ export async function notifyUsers(organizationId: string, userIds: string[], pay
             dedupeKey: payload.dedupeKey,
           },
         });
-        events.emit(notificationEventName(organizationId, recipient.id), updated);
+        emitNotificationEvent(organizationId, recipient.id, updated);
       } else {
         const created = await prisma.notification.create({
           data: {
@@ -120,7 +168,7 @@ export async function notifyUsers(organizationId: string, userIds: string[], pay
             dedupeKey: payload.dedupeKey,
           },
         });
-        events.emit(notificationEventName(organizationId, recipient.id), created);
+        emitNotificationEvent(organizationId, recipient.id, created);
       }
       updatedCount += 1;
     }
@@ -157,7 +205,7 @@ export async function notifyUsers(organizationId: string, userIds: string[], pay
     take: recipients.length,
   });
   for (const notification of fresh) {
-    events.emit(notificationEventName(organizationId, notification.userId), notification);
+    emitNotificationEvent(organizationId, notification.userId, notification);
   }
   return created.count;
 }
@@ -210,7 +258,7 @@ export async function listNotifications(
   const [notifications, total, unreadCount] = await prisma.$transaction([
     prisma.notification.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (input.page - 1) * input.pageSize, take: input.pageSize }),
     prisma.notification.count({ where }),
-    prisma.notification.count({ where: { organizationId: tenantId, userId, readAt: null } }),
+    prisma.notification.count({ where: { organizationId: tenantId, userId, readAt: null, ...(input.type ? { type: input.type } : {}) } }),
   ]);
   return { notifications, pagination: { page: input.page, pageSize: input.pageSize, total, totalPages: Math.ceil(total / input.pageSize) }, unreadCount };
 }

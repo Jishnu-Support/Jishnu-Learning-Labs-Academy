@@ -57,6 +57,7 @@ export function NotificationsPage() {
   const [campaignForm, setCampaignForm] = useState<CampaignForm>({
     title: '', body: '', type: 'SYSTEM', audience: 'ALL', organizationId: '', scheduledAt: '',
   });
+  const [adminTab, setAdminTab] = useState<'INBOX' | 'SENT'>('INBOX');
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [type, setType] = useState<NotificationType | ''>('');
   const [page, setPage] = useState(1);
@@ -64,11 +65,12 @@ export function NotificationsPage() {
     queryKey: ['notifications', filter, type, page],
     queryFn: () => api<NotificationResponse>(`/notifications?page=${page}&pageSize=25&unreadOnly=${filter === 'unread'}${type ? `&type=${type}` : ''}`),
     refetchInterval: 30_000,
+    enabled: !isSuperAdmin || adminTab === 'INBOX',
   });
   const campaignsQuery = useQuery({
     queryKey: ['notification-campaigns'],
     queryFn: () => api<{ campaigns: Campaign[] }>('/notifications/campaigns'),
-    enabled: canManageCampaigns,
+    enabled: canManageCampaigns && (!isSuperAdmin || adminTab === 'SENT'),
   });
   const organizationsQuery = useQuery({
     queryKey: ['notification-campaign-organizations'],
@@ -133,15 +135,20 @@ export function NotificationsPage() {
   return (
     <section className="portal-content notification-page">
       <PageHeader title="Notifications" backTo={backTo} breadcrumbs={['Workspace', 'Notifications']} />
-      {canManageCampaigns && <section className="card">
+      {isSuperAdmin && <div className="media-tabs" role="tablist" aria-label="Super Admin notifications">
+        <button className={`tab-button${adminTab === 'INBOX' ? ' active' : ''}`} role="tab" aria-selected={adminTab === 'INBOX'} onClick={() => setAdminTab('INBOX')}>Inbox</button>
+        <button className={`tab-button${adminTab === 'SENT' ? ' active' : ''}`} role="tab" aria-selected={adminTab === 'SENT'} onClick={() => setAdminTab('SENT')}>Sent / Managed</button>
+      </div>}
+      {canManageCampaigns && (!isSuperAdmin || adminTab === 'SENT') && <section className="card">
         <h2>{campaignId ? 'Edit notification' : 'Create notification'}</h2>
-        <p className="muted">Save a draft, publish now, or schedule delivery to approved students and tutors.</p>
+        <p className="muted">Save a draft, publish now, or schedule delivery to approved students, tutors, and organization admins.</p>
+        {isSuperAdmin && <p className="notice notice-info">Publishing to organizations sends notifications to their eligible users. It does not add a copy to your own inbox.</p>}
         {campaignsQuery.error && <p className="notice notice-error" role="alert">{campaignsQuery.error instanceof ApiError ? campaignsQuery.error.message : 'Could not load notification campaigns.'}</p>}
         {saveCampaign.error && <p className="notice notice-error" role="alert">{saveCampaign.error instanceof ApiError ? saveCampaign.error.message : 'Could not save this notification.'}</p>}
         <div className="form-grid">
           <label className="field"><span>Title</span><input className="input" required minLength={3} maxLength={160} value={campaignForm.title} onChange={(event) => setCampaignForm((form) => ({ ...form, title: event.target.value }))} /></label>
           <label className="field"><span>Type</span><select className="input" value={campaignForm.type} onChange={(event) => setCampaignForm((form) => ({ ...form, type: event.target.value as NotificationType }))}>{notificationTypes.map((item) => <option key={item} value={item}>{labelForType(item)}</option>)}</select></label>
-          <label className="field"><span>Audience</span><select className="input" value={campaignForm.audience} onChange={(event) => setCampaignForm((form) => ({ ...form, audience: event.target.value as Campaign['audience'] }))}><option value="STUDENTS">Students</option><option value="TUTORS">Tutors</option><option value="ALL">Students and tutors</option></select></label>
+          <label className="field"><span>Audience</span><select className="input" value={campaignForm.audience} onChange={(event) => setCampaignForm((form) => ({ ...form, audience: event.target.value as Campaign['audience'] }))}><option value="STUDENTS">Students</option><option value="TUTORS">Tutors</option><option value="ALL">Students, tutors, and organization admins</option></select></label>
           {isSuperAdmin && <label className="field"><span>Organization scope</span><select className="input" value={campaignForm.organizationId} onChange={(event) => setCampaignForm((form) => ({ ...form, organizationId: event.target.value }))}><option value="">All active organizations</option>{organizationsQuery.data?.organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}</select></label>}
           <label className="field form-grid-span"><span>Message</span><textarea className="input textarea" required minLength={3} maxLength={4000} value={campaignForm.body} onChange={(event) => setCampaignForm((form) => ({ ...form, body: event.target.value }))} /></label>
           {!campaignId || campaignsQuery.data?.campaigns.find((item) => item.id === campaignId)?.status !== 'PUBLISHED'
@@ -166,6 +173,8 @@ export function NotificationsPage() {
           {deleteCampaign.error && <p className="notice notice-error" role="alert">{deleteCampaign.error instanceof ApiError ? deleteCampaign.error.message : 'Could not delete the notification campaign.'}</p>}
         </div>}
       </section>}
+      {(!isSuperAdmin || adminTab === 'INBOX') && <>
+      {isSuperAdmin && <p className="muted">This inbox contains notifications received by your Super Admin account. Organization campaigns are listed in Sent / Managed.</p>}
       <div className="notification-toolbar">
         <div className="row-actions" role="tablist" aria-label="Notification status">
           <Button variant={filter === 'all' ? 'primary' : 'secondary'} role="tab" aria-selected={filter === 'all'} onClick={() => { setFilter('all'); setPage(1); }}>All</Button>
@@ -197,6 +206,7 @@ export function NotificationsPage() {
         <span>Page {notifications.data.pagination.page} of {notifications.data.pagination.totalPages}</span>
         <Button variant="secondary" disabled={page >= notifications.data.pagination.totalPages} onClick={() => setPage((value) => value + 1)}>Next</Button>
       </div>}
+      </>}
     </section>
   );
 }

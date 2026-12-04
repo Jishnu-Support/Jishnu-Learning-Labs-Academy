@@ -3,8 +3,14 @@ import { z } from 'zod';
 const noteFields = {
   title: z.string().trim().min(1).max(160),
   subject: z.string().trim().min(1).max(100),
-  description: z.string().trim().min(1).max(10000),
-  courseId: z.string().cuid().nullable().optional(),
+  description: z.preprocess(
+    (value) => value === '' || value === null ? null : value,
+    z.string().trim().max(10000).nullable().optional(),
+  ),
+  courseId: z.preprocess(
+    (value) => value === '' ? null : value,
+    z.string().cuid().nullable().optional(),
+  ),
   freePreview: z.preprocess((value) => value === 'true' ? true : value === 'false' ? false : value, z.boolean()).optional(),
 };
 

@@ -99,13 +99,25 @@ function statusMessage(user: User): string {
   return `Your ${user.role.toLowerCase().replace('_', ' ')} account is suspended`;
 }
 
-async function findTenantAccount(role: Role, organizationId: string, identifier: string): Promise<User | null> {
+async function findTenantAccount(
+  role: Role,
+  organizationId: string,
+  identifier: string,
+  allowStudentEmail = false,
+): Promise<User | null> {
   if (role === Role.STUDENT) {
     return prisma.user.findFirst({
       where: {
         organizationId,
         role,
-        studentProfile: { is: { organizationId, studentId: identifier } },
+        ...(allowStudentEmail
+          ? {
+            OR: [
+              { email: { equals: identifier, mode: 'insensitive' } },
+              { studentProfile: { is: { organizationId, studentId: identifier } } },
+            ],
+          }
+          : { studentProfile: { is: { organizationId, studentId: identifier } } }),
       },
     });
   }
@@ -121,8 +133,8 @@ async function findTenantAccount(role: Role, organizationId: string, identifier:
 
 async function loginTenant(role: Role, input: TenantLogin, meta: RequestMeta): Promise<Credentials> {
   const organization = await prisma.organization.findFirst({
-    where: { code: input.organizationCode },
-    select: { id: true, status: true },
+    where: { code: { equals: input.organizationCode, mode: 'insensitive' } },
+    select: { id: true, status: true, isSystem: true },
   });
   if (!organization) {
     await recordLogin(null, null, meta, false);
@@ -139,7 +151,7 @@ async function loginTenant(role: Role, input: TenantLogin, meta: RequestMeta): P
     throw new HttpError(403, 'This organization registration was rejected.');
   }
 
-  const user = await findTenantAccount(role, organization.id, input.identifier);
+  const user = await findTenantAccount(role, organization.id, input.identifier, role === Role.STUDENT && organization.isSystem);
   if (!user || !(await bcrypt.compare(input.password, user.passwordHash))) {
     await recordLogin(user?.id ?? null, organization.id, meta, false);
     throw new HttpError(401, 'ID/email or password is incorrect');
@@ -156,7 +168,8 @@ async function loginTenant(role: Role, input: TenantLogin, meta: RequestMeta): P
 export async function getRegistrationOptions(organizationCode: string, category?: LearnerCategory) {
   const organization = await prisma.organization.findFirst({
     where: {
-      code: organizationCode,
+      code: { equals: organizationCode, mode: 'insensitive' },
+      isSystem: false,
       status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] },
     },
     select: { id: true, currency: true },
@@ -229,7 +242,7 @@ export async function getPublicRegistrationCourses(category?: LearnerCategory) {
         ? registrationCourseWhere(category)
         : { status: CourseStatus.PUBLISHED }),
       organization: {
-        is: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
+        is: { isSystem: false, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
       },
     },
     orderBy: [{ title: 'asc' }, { code: 'asc' }],
@@ -362,6 +375,7 @@ async function createStudentRegistration(
     ? await prisma.organization.findFirst({
       where: {
         id: context.organizationId,
+        isSystem: false,
         status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] },
       },
       select: { id: true, code: true, name: true, currency: true },
@@ -369,7 +383,8 @@ async function createStudentRegistration(
     : input.organizationCode
     ? await prisma.organization.findFirst({
       where: {
-        code: input.organizationCode,
+        code: { equals: input.organizationCode, mode: 'insensitive' },
+        isSystem: false,
         status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] },
       },
       select: { id: true, code: true, name: true, currency: true },
@@ -384,7 +399,7 @@ async function createStudentRegistration(
         ? { organizationId: organization.id }
         : {
           organization: {
-            is: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
+            is: { isSystem: false, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
           },
         }),
     },
@@ -612,7 +627,11 @@ async function registerPendingAccount(
 ) {
   const organizationByCode = input.organizationCode
     ? await prisma.organization.findFirst({
-      where: { code: input.organizationCode, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
+      where: {
+        code: { equals: input.organizationCode, mode: 'insensitive' },
+        isSystem: false,
+        status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] },
+      },
     })
     : null;
   if (input.organizationCode && !organizationByCode) throw new HttpError(404, 'Active organization not found');
@@ -622,7 +641,7 @@ async function registerPendingAccount(
       ...registrationCourseWhere(input.learnerCategory, organizationByCode?.id),
       ...(organizationByCode
         ? { organizationId: organizationByCode.id }
-        : { organization: { is: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } } } }),
+        : { organization: { is: { isSystem: false, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } } } }),
     },
     select: {
       id: true,
@@ -780,7 +799,7 @@ export function loginOrgAdmin(input: { organizationCode: string; email: string; 
 
 export async function loginTutor(input: { organizationCode: string; identifier: string; password: string }, meta: RequestMeta): Promise<Credentials> {
   const organization = await prisma.organization.findFirst({
-    where: { code: input.organizationCode },
+    where: { code: { equals: input.organizationCode, mode: 'insensitive' } },
     select: { id: true, status: true },
   });
   if (!organization) {

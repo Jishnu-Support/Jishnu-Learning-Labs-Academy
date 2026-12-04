@@ -47,6 +47,28 @@ export const listPlatform: RequestHandler = async (req, res) => {
   });
 };
 
+export const listCatalog: RequestHandler = async (_req, res) => {
+  res.json({ data: { courses: await service.listSharedCourseCatalog() } });
+};
+
+export const copyCatalog: RequestHandler = async (req, res) => {
+  const course = await service.copySharedCatalogCourse(
+    getOrganizationId(req),
+    req.auth!.userId,
+    req.body.catalogCourseId,
+  );
+  res.status(201).json({ data: { course } });
+};
+
+export const createOrganizationCourse: RequestHandler = async (req, res) => {
+  const course = await service.createSimpleOrganizationCourse(
+    getOrganizationId(req),
+    req.auth!.userId,
+    req.body,
+  );
+  res.status(201).json({ data: { course } });
+};
+
 export const instructors: RequestHandler = async (req, res) => {
   res.json({
     data: {
@@ -59,6 +81,19 @@ export const get: RequestHandler = async (req, res) => {
   res.json({
     data: {
       course: await service.getManagedCourse(getOrganizationId(req), req.auth!.userId, req.auth!.role, courseId(req)),
+    },
+  });
+};
+
+export const courseCertificates: RequestHandler = async (req, res) => {
+  res.json({
+    data: {
+      certificates: await service.listCourseCertificates(
+        getOrganizationId(req),
+        req.auth!.userId,
+        req.auth!.role,
+        courseId(req),
+      ),
     },
   });
 };

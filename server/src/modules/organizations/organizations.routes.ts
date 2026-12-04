@@ -12,6 +12,7 @@ import {
   platformOwnerActionSchema,
   publicBrandQuerySchema,
   rejectionSchema,
+  superAdminCreateOrganizationSchema,
 } from './organizations.schemas.js';
 
 export const organizationsRouter = Router();
@@ -44,6 +45,7 @@ publicBrandRouter.get('/brand', createPublicBrandLimiter(), validateQuery(public
 
 export const superAdminOrganizationsRouter = Router();
 superAdminOrganizationsRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN));
+superAdminOrganizationsRouter.post('/', validateBody(superAdminCreateOrganizationSchema), controller.createOrganization);
 superAdminOrganizationsRouter.get('/', controller.listOrganizations);
 superAdminOrganizationsRouter.get('/pending', controller.listPending);
 superAdminOrganizationsRouter.post('/:organizationId/approve', validateParams(organizationParamSchema), controller.approve);

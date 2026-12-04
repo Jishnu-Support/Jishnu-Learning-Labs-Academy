@@ -21,6 +21,11 @@ enum LearnerCategory {
   PROFESSIONAL
 }
 
+enum TutorProofType {
+  DEGREE_CERTIFICATE
+  AADHAAR_CARD
+}
+
 enum RegistrationFieldType {
   SHORT_TEXT
   LONG_TEXT
@@ -294,10 +299,19 @@ enum MediaJobStatus {
 }
 
 enum ExpertSessionStatus {
+  DRAFT
   SCHEDULED
   LIVE
   CANCELLED
   COMPLETED
+}
+
+enum SessionMeetingPlatform {
+  GOOGLE_MEET
+  ZOOM
+  MICROSOFT_TEAMS
+  OTHER
+  PLATFORM_ROOM
 }
 
 enum AttendanceMark {
@@ -316,6 +330,12 @@ enum LibraryKind {
 enum LibraryItemScope {
   ORGANIZATION
   PLATFORM
+}
+
+enum DocumentConversionStatus {
+  PENDING
+  READY
+  FAILED
 }
 
 enum SubscriptionPeriod {
@@ -347,6 +367,8 @@ model Organization {
   id                           String                          @id @default(cuid())
   name                         String
   code                         String?                         @unique
+  description                  String                          @default("") @db.Text
+  profileCompleted             Boolean                         @default(true)
   headName                     String
   contactNumber                String
   email                        String                          @unique
@@ -358,6 +380,7 @@ model Organization {
   website                      String?
   status                       OrganizationStatus              @default(PENDING)
   isPlatformOwner              Boolean                         @default(false)
+  isSystem                     Boolean                         @default(false)
   rejectionReason              String?
   pendingAdminPasswordHash     String?
   paymentsEnabled              Boolean                         @default(false)
@@ -381,6 +404,7 @@ model Organization {
   studentProfiles              StudentProfile[]
   studentRegistrationDocuments StudentRegistrationDocument[]
   tutorProfiles                TutorProfile[]
+  tutorProofDocuments          TutorProofDocument[]
   accountApprovals             AccountApproval[]
   sessions                     Session[]
   loginLogs                    LoginLog[]
@@ -452,6 +476,9 @@ model User {
   name                            String
   phone                           String?
   address                         String?
+  aadhaarEncrypted                String?
+  qualification                   String?
+  qualificationOther              String?
   role                            Role
   status                          AccountStatus                 @default(PENDING)
   rejectionReason                 String?
@@ -503,7 +530,7 @@ model User {
   attendanceRecords               AttendanceRecord[]            @relation("AttendanceStudent")
   markedAttendance                AttendanceRecord[]            @relation("AttendanceMarker")
   libraryItems                    LibraryItem[]                 @relation("LibraryCreator")
-  assignedLibraryItems            LibraryItemTutorAssignment[] @relation("LibraryTutorAssignmentUser")
+  assignedLibraryItems            LibraryItemTutorAssignment[]  @relation("LibraryTutorAssignmentUser")
   savedLibraryItems               SavedLibraryItem[]
   savedNotes                      SavedNote[]
   certificates                    Certificate[]                 @relation("CertificateStudent")
@@ -552,6 +579,7 @@ model StudentProfile {
   passedOutYear           Int?
   professionalRole        StudentProfessionalRole?
   organizationName        String?
+  professionalDesignation String?
   profilePhotoStorageKey  String?
   aadhaarEncrypted        String?
   aadhaarLast4            String?
@@ -650,33 +678,52 @@ model TutorReview {
 }
 
 model TutorProfile {
-  id                 String           @id @default(cuid())
-  organizationId     String
-  userId             String           @unique
-  tutorId            String
-  learnerCategory    LearnerCategory?
-  acceptsNewFees     Boolean          @default(true)
-  joiningDate        DateTime         @default(now())
-  bio                String?
-  expertise          String[]         @default([])
-  photoStorageKey    String?
-  resumeStorageKey   String?
-  resumeOriginalName String?
-  fatherName         String?
-  motherName         String?
-  interestedCourse   String?
-  aadhaarEncrypted   String?
-  aadhaarLast4       String?
-  apaarIdEncrypted   String?
-  apaarIdLast4       String?
-  piiConsentAt       DateTime?
-  termsAcceptedAt    DateTime?
-  createdAt          DateTime         @default(now())
-  organization       Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  user               User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id                     String               @id @default(cuid())
+  organizationId         String
+  userId                 String               @unique
+  tutorId                String
+  learnerCategory        LearnerCategory?
+  acceptsNewFees         Boolean              @default(true)
+  joiningDate            DateTime             @default(now())
+  bio                    String?
+  expertise              String[]             @default([])
+  educationQualification String?
+  photoStorageKey        String?
+  resumeStorageKey       String?
+  resumeOriginalName     String?
+  fatherName             String?
+  motherName             String?
+  interestedCourse       String?
+  aadhaarEncrypted       String?
+  aadhaarLast4           String?
+  apaarIdEncrypted       String?
+  apaarIdLast4           String?
+  piiConsentAt           DateTime?
+  termsAcceptedAt        DateTime?
+  createdAt              DateTime             @default(now())
+  organization           Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user                   User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  proofDocuments         TutorProofDocument[]
 
   @@unique([organizationId, tutorId])
+  @@unique([organizationId, userId])
   @@index([organizationId, joiningDate])
+}
+
+model TutorProofDocument {
+  id             String         @id @default(cuid())
+  organizationId String
+  tutorId        String
+  type           TutorProofType
+  storageKey     String         @unique
+  mimeType       String
+  size           Int
+  createdAt      DateTime       @default(now())
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  tutor          TutorProfile   @relation(fields: [organizationId, tutorId], references: [organizationId, userId], onDelete: Cascade)
+
+  @@unique([organizationId, tutorId, type])
+  @@index([organizationId, tutorId])
 }
 
 model Notification {
@@ -759,14 +806,14 @@ model AccountApproval {
 }
 
 model Batch {
-  id             String            @id @default(cuid())
-  organizationId String
-  name           String
-  createdAt      DateTime          @default(now())
-  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  students       BatchStudent[]
-  instructors    BatchInstructor[]
-  expertSessions ExpertSession[]
+  id                 String                       @id @default(cuid())
+  organizationId     String
+  name               String
+  createdAt          DateTime                     @default(now())
+  organization       Organization                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  students           BatchStudent[]
+  instructors        BatchInstructor[]
+  expertSessions     ExpertSession[]
   libraryAssignments LibraryItemBatchAssignment[]
 
   @@unique([organizationId, name])
@@ -879,11 +926,14 @@ model Course {
   requiresAssessmentPass       Boolean                        @default(true)
   createdById                  String?
   createdBySuperAdminId        String?
+  catalogSourceId              String?
   createdAt                    DateTime                       @default(now())
   updatedAt                    DateTime                       @updatedAt
   organization                 Organization                   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   createdBy                    User?                          @relation("CourseCreator", fields: [organizationId, createdById], references: [organizationId, id], onDelete: Restrict)
   createdBySuperAdmin          User?                          @relation("PlatformCourseCreator", fields: [createdBySuperAdminId], references: [id], onDelete: SetNull)
+  catalogSource                Course?                        @relation("CourseCatalogCopies", fields: [catalogSourceId], references: [id], onDelete: SetNull)
+  catalogCopies                Course[]                       @relation("CourseCatalogCopies")
   instructors                  CourseInstructor[]
   topics                       CourseTopic[]
   syllabus                     CourseSyllabus?
@@ -916,6 +966,7 @@ model Course {
   @@index([organizationId, status, updatedAt])
   @@index([organizationId, createdById, status, updatedAt])
   @@index([organizationId, learnerCategory, status])
+  @@index([catalogSourceId])
 }
 
 model CourseSyllabus {
@@ -1026,7 +1077,7 @@ model Assessment {
   course              Course                       @relation(fields: [courseId], references: [id], onDelete: Cascade)
   createdBy           User                         @relation("AssessmentCreator", fields: [createdById], references: [id], onDelete: Restrict)
   questions           AssessmentQuestion[]
-  questionDocument    PracticeQuestionImport?       @relation("AssessmentQuestionDocument")
+  questionDocument    PracticeQuestionImport?      @relation("AssessmentQuestionDocument")
   attempts            AssessmentAttempt[]
   progress            AssessmentProgress[]
   overrides           AssessmentProgressOverride[]
@@ -1153,25 +1204,25 @@ model PracticeSet {
 }
 
 model PracticeQuestionImport {
-  id                   String                       @id @default(cuid())
-  organizationId       String
-  courseId             String
-  createdById          String
-  originalName         String
-  mimeType             String?
-  storageKey           String
-  renderedStorageKey   String?
-  questions            Json
-  publishedQuestionIds Json?
-  status               PracticeQuestionImportStatus @default(DRAFT)
+  id                    String                       @id @default(cuid())
+  organizationId        String
+  courseId              String
+  createdById           String
+  originalName          String
+  mimeType              String?
+  storageKey            String
+  renderedStorageKey    String?
+  questions             Json
+  publishedQuestionIds  Json?
+  status                PracticeQuestionImportStatus @default(DRAFT)
   questionOnlyConfirmed Boolean                      @default(false)
-  assessmentId         String?
-  createdAt            DateTime                     @default(now())
-  updatedAt            DateTime                     @updatedAt
-  organization         Organization                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  course               Course                       @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Cascade)
-  createdBy            User                         @relation("PracticeQuestionImportCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  assessment           Assessment?                  @relation("AssessmentQuestionDocument", fields: [organizationId, assessmentId], references: [organizationId, id], onDelete: Cascade)
+  assessmentId          String?
+  createdAt             DateTime                     @default(now())
+  updatedAt             DateTime                     @updatedAt
+  organization          Organization                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course                Course                       @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Cascade)
+  createdBy             User                         @relation("PracticeQuestionImportCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  assessment            Assessment?                  @relation("AssessmentQuestionDocument", fields: [organizationId, assessmentId], references: [organizationId, id], onDelete: Cascade)
 
   @@unique([organizationId, id])
   @@unique([organizationId, assessmentId])
@@ -1285,7 +1336,7 @@ model Note {
   authorId       String
   title          String
   subject        String
-  description    String
+  description    String?
   storageKey     String?
   originalName   String?
   mimeType       String?
@@ -1414,7 +1465,7 @@ model WatchProgress {
 }
 
 model ExpertSession {
-  id              String              @id @default(cuid())
+  id              String                 @id @default(cuid())
   organizationId  String
   hostId          String
   batchId         String?
@@ -1423,17 +1474,23 @@ model ExpertSession {
   description     String
   startsAt        DateTime
   durationMinutes Int
-  roomName        String              @unique
+  roomName        String                 @unique
+  hostJoinedAt    DateTime?
   meetingUrl      String?
-  audienceType    String              @default("ALL")
-  status          ExpertSessionStatus @default(SCHEDULED)
-  freePreview     Boolean             @default(false)
-  createdAt       DateTime            @default(now())
-  updatedAt       DateTime            @updatedAt
-  organization    Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  host            User                @relation("ExpertSessionHost", fields: [hostId], references: [id], onDelete: Restrict)
-  batch           Batch?              @relation(fields: [batchId], references: [id], onDelete: SetNull)
-  course          Course?             @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Restrict)
+  meetingPlatform SessionMeetingPlatform @default(PLATFORM_ROOM)
+  meetingLink     String?
+  meetingId       String?
+  passcode        String?
+  recordingUrl    String?
+  audienceType    String                 @default("ALL")
+  status          ExpertSessionStatus    @default(SCHEDULED)
+  freePreview     Boolean                @default(false)
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  organization    Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  host            User                   @relation("ExpertSessionHost", fields: [hostId], references: [id], onDelete: Restrict)
+  batch           Batch?                 @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  course          Course?                @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Restrict)
   attendances     AttendanceRecord[]
 
   @@index([organizationId, startsAt])
@@ -1461,37 +1518,38 @@ model AttendanceRecord {
 }
 
 model LibraryItem {
-  id             String             @id @default(cuid())
-  organizationId String?
-  scope          LibraryItemScope   @default(ORGANIZATION)
-  courseId       String?
-  createdById    String
-  kind           LibraryKind
-  category       String
-  subject        String?
-  title          String
-  description    String             @db.Text
-  contentText    String?            @db.Text
-  externalUrl    String?
-  storageKey     String?
-  renderedStorageKey String?
-  originalName   String?
-  mimeType       String?
-  coverStorageKey String?
-  coverOriginalName String?
-  coverMimeType String?
-  published      Boolean            @default(false)
-  freePreview    Boolean            @default(false)
-  deletedAt      DateTime?
-  createdAt      DateTime           @default(now())
-  updatedAt      DateTime           @updatedAt
-  organization   Organization?      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  course         Course?            @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Restrict)
-  createdBy      User               @relation("LibraryCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  savedBy        SavedLibraryItem[]
+  id                        String                        @id @default(cuid())
+  organizationId            String?
+  scope                     LibraryItemScope              @default(ORGANIZATION)
+  courseId                  String?
+  createdById               String
+  kind                      LibraryKind
+  category                  String
+  subject                   String?
+  title                     String
+  description               String                        @db.Text
+  contentText               String?                       @db.Text
+  externalUrl               String?
+  storageKey                String?
+  renderedStorageKey        String?
+  conversionStatus          DocumentConversionStatus      @default(READY)
+  originalName              String?
+  mimeType                  String?
+  coverStorageKey           String?
+  coverOriginalName         String?
+  coverMimeType             String?
+  published                 Boolean                       @default(false)
+  freePreview               Boolean                       @default(false)
+  deletedAt                 DateTime?
+  createdAt                 DateTime                      @default(now())
+  updatedAt                 DateTime                      @updatedAt
+  organization              Organization?                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course                    Course?                       @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Restrict)
+  createdBy                 User                          @relation("LibraryCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  savedBy                   SavedLibraryItem[]
   platformCourseAssignments LibraryItemCourseAssignment[]
-  tutorAssignments LibraryItemTutorAssignment[]
-  batchAssignments LibraryItemBatchAssignment[]
+  tutorAssignments          LibraryItemTutorAssignment[]
+  batchAssignments          LibraryItemBatchAssignment[]
 
   @@unique([organizationId, id])
   @@index([organizationId, published, category, kind, updatedAt])

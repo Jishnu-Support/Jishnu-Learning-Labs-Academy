@@ -82,6 +82,7 @@ describe('administrator profiles', () => {
       phone: '+15555550222',
       email: `${prefix}-updated-org@example.test`,
       address: '20 Updated Street',
+      currentPassword: password,
     });
     expect(orgUpdate.status).toBe(200);
     expect(orgUpdate.body.data.profile.organization).toMatchObject({
@@ -99,17 +100,83 @@ describe('administrator profiles', () => {
 
     const superUpdate = await request(app).put('/api/profiles/me').set('Cookie', superCookie).send({
       name: 'Updated Platform Admin',
-      phone: '+15555550333',
+      phone: '',
       email: `${prefix}-updated-super@example.test`,
-      address: '30 Platform Street',
+      address: '',
+      currentPassword: password,
+      aadhaarNumber: '123456789012',
+      qualification: 'Other',
+      qualificationOther: 'M.Sc. Data Science',
     });
     expect(superUpdate.status).toBe(200);
     expect(superUpdate.body.data.profile).toMatchObject({
       name: 'Updated Platform Admin',
-      phone: '+15555550333',
+      phone: null,
       email: `${prefix}-updated-super@example.test`,
-      address: '30 Platform Street',
+      address: null,
+      maskedAadhaar: 'XXXX-XXXX-9012',
+      qualification: 'Other',
+      qualificationOther: 'M.Sc. Data Science',
       organization: null,
     });
+    expect(superUpdate.body.data.profile).not.toHaveProperty('aadhaarEncrypted');
+    const storedProfile = await prisma.user.findUniqueOrThrow({ where: { id: superAdmin.id } });
+    expect(storedProfile.aadhaarEncrypted).toBeTruthy();
+    expect(storedProfile.aadhaarEncrypted).not.toContain('123456789012');
+    expect((await request(app).get('/api/profiles/me').set('Cookie', superCookie)).body.data.profile)
+      .toMatchObject({ maskedAadhaar: 'XXXX-XXXX-9012', qualification: 'Other' });
+    const invalidAadhaar = await request(app).put('/api/profiles/me').set('Cookie', superCookie).send({
+      name: 'Updated Platform Admin',
+      email: `${prefix}-updated-super@example.test`,
+      aadhaarNumber: '1234',
+      qualification: 'Other',
+      qualificationOther: 'M.Sc. Data Science',
+    });
+    expect(invalidAadhaar.status).toBe(400);
+    expect(invalidAadhaar.body.error.details).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: ['aadhaarNumber'] }),
+    ]));
+  });
+
+  it('changes the Super Admin password only after verifying the current password and revokes other sessions', async () => {
+    const superAdmin = await makeUser(null, Role.SUPER_ADMIN, 'password-change');
+    const firstLogin = await request(app).post('/api/auth/super-admin/login').send({ email: superAdmin.email, password });
+    const secondLogin = await request(app).post('/api/auth/super-admin/login').send({ email: superAdmin.email, password });
+    expect(firstLogin.status).toBe(200);
+    expect(secondLogin.status).toBe(200);
+    const currentCookie = cookieHeader(firstLogin);
+    const otherCookie = cookieHeader(secondLogin);
+
+    const wrongPassword = await request(app).post('/api/profiles/me/password').set('Cookie', currentCookie).send({
+      currentPassword: 'wrong-password',
+      newPassword: 'UpdatedPassword!123',
+      confirmPassword: 'UpdatedPassword!123',
+    });
+    expect(wrongPassword.status).toBe(400);
+    expect(wrongPassword.body.error.message).toBe('Current password is incorrect');
+
+    const weakPassword = await request(app).post('/api/profiles/me/password').set('Cookie', currentCookie).send({
+      currentPassword: password,
+      newPassword: 'short',
+      confirmPassword: 'short',
+    });
+    expect(weakPassword.status).toBe(400);
+    expect(weakPassword.body.error.details).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: ['newPassword'] }),
+    ]));
+
+    const changedPassword = await request(app).post('/api/profiles/me/password').set('Cookie', currentCookie).send({
+      currentPassword: password,
+      newPassword: 'UpdatedPassword!123',
+      confirmPassword: 'UpdatedPassword!123',
+    });
+    expect(changedPassword.status).toBe(200);
+    expect((await request(app).get('/api/profiles/me').set('Cookie', currentCookie)).status).toBe(200);
+    expect((await request(app).get('/api/profiles/me').set('Cookie', otherCookie)).status).toBe(401);
+    const newLogin = await request(app).post('/api/auth/super-admin/login').send({
+      email: superAdmin.email,
+      password: 'UpdatedPassword!123',
+    });
+    expect(newLogin.status).toBe(200);
   });
 });

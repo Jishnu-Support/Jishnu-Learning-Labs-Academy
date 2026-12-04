@@ -9,11 +9,13 @@ import * as learningController from '../learning/learning.controller.js';
 import { studentAssessmentListSchema } from '../learning/learning.schemas.js';
 import {
   courseIdSchema,
+  catalogCourseCopySchema,
   courseSyllabusSchema,
   createCourseSchema,
   createTopicSchema,
   enrollmentIdSchema,
   reorderTopicsSchema,
+  simpleOrganizationCourseSchema,
   topicIdSchema,
   updateCourseSchema,
   updateTopicSchema,
@@ -26,6 +28,9 @@ const syllabusUpload = multer({ storage: multer.memoryStorage(), limits: { fileS
 export const coursesRouter = Router();
 coursesRouter.use(authenticate, requireOrganization, requireRoles(...courseEditors));
 coursesRouter.get('/', controller.list);
+coursesRouter.get('/catalog', requireRoles(Role.ORG_ADMIN), controller.listCatalog);
+coursesRouter.post('/catalog', requireRoles(Role.ORG_ADMIN), validateBody(catalogCourseCopySchema), controller.copyCatalog);
+coursesRouter.post('/mine', requireRoles(Role.ORG_ADMIN), validateBody(simpleOrganizationCourseSchema), controller.createOrganizationCourse);
 coursesRouter.get('/faculty', controller.instructors);
 coursesRouter.post('/', requireRoles(Role.ORG_ADMIN), validateBody(createCourseSchema), controller.create);
 coursesRouter.get('/:courseId/enrollments', validateParams(courseIdSchema), controller.enrollments);
@@ -38,6 +43,7 @@ coursesRouter.post('/:courseId/syllabus/document', validateParams(courseIdSchema
 coursesRouter.delete('/:courseId/syllabus/document', validateParams(courseIdSchema), controller.removeSyllabusDocument);
 coursesRouter.get('/:courseId/syllabus/document', validateParams(courseIdSchema), controller.viewSyllabusDocument);
 coursesRouter.put('/:courseId/syllabus', validateParams(courseIdSchema), validateBody(courseSyllabusSchema), controller.saveSyllabus);
+coursesRouter.get('/:courseId/certificates', validateParams(courseIdSchema), controller.courseCertificates);
 coursesRouter.get('/:courseId', validateParams(courseIdSchema), controller.get);
 coursesRouter.patch('/:courseId', validateParams(courseIdSchema), validateBody(updateCourseSchema), controller.update);
 coursesRouter.post('/:courseId/publish', validateParams(courseIdSchema), controller.publish);

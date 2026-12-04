@@ -1,17 +1,20 @@
 import { randomBytes } from 'node:crypto';
 import bcrypt from 'bcrypt';
-import { AccountStatus, OrganizationStatus, Role, type Prisma } from '@prisma/client';
+import { AccountStatus, CourseStatus, OrganizationStatus, Prisma, Role, type Prisma as PrismaTypes } from '@prisma/client';
 import type { z } from 'zod';
 import { env } from '../../config/env.js';
 import { prisma } from '../../config/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
-import { organizationRegistrationSchema } from './organizations.schemas.js';
+import { organizationRegistrationSchema, superAdminCreateOrganizationSchema } from './organizations.schemas.js';
 
 type RegistrationInput = z.infer<typeof organizationRegistrationSchema>;
+type SuperAdminCreateOrganizationInput = z.infer<typeof superAdminCreateOrganizationSchema>;
 
 const organizationFields = {
   id: true,
   name: true,
+  description: true,
+  profileCompleted: true,
   headName: true,
   contactNumber: true,
   email: true,
@@ -33,12 +36,175 @@ function makeCode(name: string): string {
   return `${slug || 'organization'}-${randomBytes(6).toString('hex')}`;
 }
 
-async function uniqueCode(tx: Prisma.TransactionClient, name: string): Promise<string> {
+async function uniqueCode(tx: PrismaTypes.TransactionClient, name: string): Promise<string> {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const code = makeCode(name);
     if (!(await tx.organization.findUnique({ where: { code }, select: { id: true } }))) return code;
   }
   throw new HttpError(503, 'Unable to generate an organization code. Please try again.');
+}
+
+async function createOrganizationCourses(
+  tx: PrismaTypes.TransactionClient,
+  organizationId: string,
+  actorId: string,
+  input: SuperAdminCreateOrganizationInput['offeredCourses'],
+) {
+  const sourceIds = input.catalogCourseIds;
+  if (new Set(sourceIds).size !== sourceIds.length) throw new HttpError(400, 'Selected catalog courses must be unique');
+  const sources = sourceIds.length
+    ? await tx.course.findMany({
+      where: { id: { in: sourceIds }, status: CourseStatus.PUBLISHED },
+      select: {
+        id: true,
+        code: true,
+        title: true,
+        description: true,
+        category: true,
+        learnerCategory: true,
+        eligibleLearnerCategories: true,
+        plannedHours: true,
+      },
+    })
+    : [];
+  if (sources.length !== sourceIds.length) throw new HttpError(400, 'One or more selected catalog courses are unavailable');
+
+  const names = new Set<string>();
+  const assertUniqueName = (title: string, category: string) => {
+    const key = `${category}:${title.trim().toLocaleLowerCase()}`;
+    if (names.has(key)) throw new HttpError(400, 'Offered courses must not contain duplicate names in the same category');
+    names.add(key);
+  };
+  for (const source of sources) {
+    for (const category of source.eligibleLearnerCategories) assertUniqueName(source.title, category);
+  }
+  for (const course of input.customCourses) assertUniqueName(course.name, course.category);
+
+  const startDate = new Date();
+  startDate.setUTCHours(0, 0, 0, 0);
+  const endDate = new Date(startDate);
+  endDate.setUTCFullYear(endDate.getUTCFullYear() + 1);
+  const makeCode = async () => {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const code = `ORG-${randomBytes(8).toString('hex').toUpperCase()}`;
+      if (!(await tx.course.findUnique({ where: { organizationId_code: { organizationId, code } }, select: { id: true } }))) {
+        return code;
+      }
+    }
+    throw new HttpError(503, 'Unable to generate a course code. Please try again.');
+  };
+  const courseData = [
+    ...sources.map((source) => ({
+      sourceId: source.id,
+      title: source.title,
+      description: source.description,
+      category: source.category,
+      learnerCategory: source.learnerCategory,
+      eligibleLearnerCategories: source.eligibleLearnerCategories,
+      plannedHours: source.plannedHours,
+    })),
+    ...input.customCourses.map((course) => ({
+      sourceId: null,
+      title: course.name,
+      description: course.description || null,
+      category: course.category,
+      learnerCategory: course.category,
+      eligibleLearnerCategories: [course.category],
+      plannedHours: course.durationHours ?? 30,
+    })),
+  ];
+  for (const course of courseData) {
+    await tx.course.create({
+      data: {
+        organizationId,
+        createdBySuperAdminId: actorId,
+        catalogSourceId: course.sourceId,
+        code: await makeCode(),
+        title: course.title,
+        description: course.description,
+        category: course.category,
+        learnerCategory: course.learnerCategory,
+        eligibleLearnerCategories: course.eligibleLearnerCategories,
+        plannedHours: course.plannedHours,
+        startDate,
+        endDate,
+        status: CourseStatus.PUBLISHED,
+      },
+    });
+  }
+  return courseData.length;
+}
+
+export async function createOrganizationBySuperAdmin(input: SuperAdminCreateOrganizationInput, actorId: string) {
+  const passwordHash = await bcrypt.hash(input.password, 12);
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const duplicateCode = await tx.organization.findFirst({
+        where: { code: { equals: input.organizationId, mode: 'insensitive' } },
+        select: { id: true },
+      });
+      if (duplicateCode) throw new HttpError(409, 'Organization ID is already in use');
+      const organization = await tx.organization.create({
+        data: {
+          name: input.organizationName,
+          code: input.organizationId,
+          description: input.description,
+          profileCompleted: false,
+          headName: input.organizationName,
+          contactNumber: 'Not provided',
+          email: input.email,
+          address: 'Not provided',
+          city: 'Not provided',
+          state: 'Not provided',
+          country: 'Not provided',
+          status: OrganizationStatus.ACTIVE,
+        },
+        select: organizationFields,
+      });
+      const admin = await tx.user.create({
+        data: {
+          organizationId: organization.id,
+          email: input.email,
+          passwordHash,
+          name: input.organizationName,
+          role: Role.ORG_ADMIN,
+          status: AccountStatus.APPROVED,
+        },
+        select: { id: true, email: true, name: true, status: true },
+      });
+      const courseCount = await createOrganizationCourses(tx, organization.id, actorId, input.offeredCourses);
+      await tx.auditLog.createMany({
+        data: [
+          {
+            organizationId: organization.id,
+            actorId,
+            action: 'ORGANIZATION_CREATED_BY_SUPER_ADMIN',
+            targetType: 'Organization',
+            targetId: organization.id,
+            metadata: { code: organization.code, adminUserId: admin.id, courseCount },
+          },
+          {
+            organizationId: organization.id,
+            actorId,
+            action: 'ORG_ADMIN_ACCOUNT_CREATED',
+            targetType: 'User',
+            targetId: admin.id,
+            metadata: { role: Role.ORG_ADMIN, source: 'SUPER_ADMIN_ORGANIZATION_CREATE' },
+          },
+        ],
+      });
+      return { organization, admin, courseCount };
+    });
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      const target = Array.isArray(error.meta?.target) ? error.meta.target.join(',') : String(error.meta?.target ?? '');
+      if (target.toLowerCase().includes('code')) throw new HttpError(409, 'Organization ID is already in use');
+      if (target.toLowerCase().includes('email')) throw new HttpError(409, 'Email is already in use');
+      throw new HttpError(409, 'Organization ID or email is already in use');
+    }
+    throw error;
+  }
 }
 
 export async function register(input: RegistrationInput, requireApproval = env.REQUIRE_ORG_APPROVAL) {
@@ -111,27 +277,32 @@ export async function register(input: RegistrationInput, requireApproval = env.R
 export async function listOrganizations(search?: string) {
   const term = search?.trim();
   const organizations = await prisma.organization.findMany({
-    where: term ? {
-      OR: [
-        { name: { contains: term, mode: 'insensitive' } },
-        { headName: { contains: term, mode: 'insensitive' } },
-        { email: { contains: term, mode: 'insensitive' } },
-        { city: { contains: term, mode: 'insensitive' } },
-        { country: { contains: term, mode: 'insensitive' } },
-      ],
-    } : undefined,
+    where: {
+      isSystem: false,
+      ...(term ? {
+        OR: [
+          { name: { contains: term, mode: 'insensitive' } },
+          { headName: { contains: term, mode: 'insensitive' } },
+          { email: { contains: term, mode: 'insensitive' } },
+          { city: { contains: term, mode: 'insensitive' } },
+          { country: { contains: term, mode: 'insensitive' } },
+        ],
+      } : {}),
+    },
     orderBy: { createdAt: 'desc' },
     select: {
       id: true,
       name: true,
       headName: true,
       email: true,
+      description: true,
       contactNumber: true,
       city: true,
       country: true,
       status: true,
       isPlatformOwner: true,
       createdAt: true,
+      _count: { select: { courses: true } },
       users: { select: { role: true } },
     },
   });
@@ -147,11 +318,12 @@ export async function listOrganizations(search?: string) {
     averageRating: rating._avg.rating === null ? null : Math.round(rating._avg.rating * 10) / 10,
     reviewCount: rating._count._all,
   }]));
-  return organizations.map(({ users, ...organization }) => ({
+  return organizations.map(({ users, _count, ...organization }) => ({
     ...organization,
     counts: {
       students: users.filter(({ role }) => role === Role.STUDENT).length,
       tutors: users.filter(({ role }) => role === Role.TUTOR).length,
+      courses: _count.courses,
     },
     tutorRating: ratingByOrganization.get(organization.id) ?? { averageRating: null, reviewCount: 0 },
   }));
@@ -159,14 +331,14 @@ export async function listOrganizations(search?: string) {
 
 export async function getPublicBrand(orgCode?: string) {
   const organization = orgCode
-    ? await prisma.organization.findUnique({
-      where: { code: orgCode },
-      select: { name: true, isPlatformOwner: true },
+    ? await prisma.organization.findFirst({
+      where: { code: { equals: orgCode, mode: 'insensitive' } },
+      select: { name: true, isPlatformOwner: true, isSystem: true },
     })
     : null;
-  const isPartner = organization !== null && !organization.isPlatformOwner;
+  const isPartner = organization !== null && (organization.isSystem || !organization.isPlatformOwner);
   const variant = isPartner ? 'PARTNER' : 'OWNER';
-  if (!env.SHOW_PARTNER_ORG_NAME) return { variant };
+  if (!env.SHOW_PARTNER_ORG_NAME || organization?.isSystem) return { variant };
   return {
     variant,
     organizationName: isPartner ? organization.name : null,
@@ -178,9 +350,10 @@ export async function setPlatformOwner(organizationId: string, actorId: string) 
     return await prisma.$transaction(async (tx) => {
       const organization = await tx.organization.findUnique({
         where: { id: organizationId },
-        select: { id: true, name: true, isPlatformOwner: true },
+        select: { id: true, name: true, isPlatformOwner: true, isSystem: true },
       });
       if (!organization) throw new HttpError(404, 'Organization not found');
+      if (organization.isSystem) throw new HttpError(403, 'System organizations cannot be made platform owners');
       if (organization.isPlatformOwner) return organization;
 
       const previousOwner = await tx.organization.findFirst({
@@ -232,14 +405,20 @@ export async function setPlatformOwner(organizationId: string, actorId: string) 
 export async function getRatingSettings(organizationId: string) {
   const organization = await prisma.organization.findUnique({
     where: { id: organizationId },
-    select: { ratingRequiresActivity: true },
+    select: { ratingRequiresActivity: true, isSystem: true },
   });
   if (!organization) throw new HttpError(404, 'Organization not found');
+  if (organization.isSystem) throw new HttpError(404, 'Organization not found');
   return organization;
 }
 
 export async function updateRatingSettings(organizationId: string, actorId: string, ratingRequiresActivity: boolean) {
   return prisma.$transaction(async (tx) => {
+    const existing = await tx.organization.findUnique({
+      where: { id: organizationId },
+      select: { isSystem: true },
+    });
+    if (!existing || existing.isSystem) throw new HttpError(404, 'Organization not found');
     const organization = await tx.organization.update({
       where: { id: organizationId },
       data: { ratingRequiresActivity },
@@ -263,6 +442,7 @@ export async function approve(organizationId: string, actorId: string) {
   return prisma.$transaction(async (tx) => {
     const organization = await tx.organization.findUnique({ where: { id: organizationId } });
     if (!organization) throw new HttpError(404, 'Organization registration not found');
+    if (organization.isSystem) throw new HttpError(404, 'Organization registration not found');
     if (organization.status !== OrganizationStatus.PENDING) throw new HttpError(409, 'This organization is no longer pending');
     if (!organization.pendingAdminPasswordHash) throw new HttpError(409, 'Organization registration is missing its administrator credentials');
 
@@ -327,9 +507,10 @@ export async function reject(organizationId: string, actorId: string, reason: st
   return prisma.$transaction(async (tx) => {
     const organization = await tx.organization.findUnique({
       where: { id: organizationId },
-      select: { id: true, status: true },
+      select: { id: true, status: true, isSystem: true },
     });
     if (!organization) throw new HttpError(404, 'Organization registration not found');
+    if (organization.isSystem) throw new HttpError(404, 'Organization registration not found');
     if (organization.status !== OrganizationStatus.PENDING) throw new HttpError(409, 'This organization is no longer pending');
     const updated = await tx.organization.updateMany({
       where: { id: organizationId, status: OrganizationStatus.PENDING },
@@ -358,9 +539,10 @@ export async function suspend(organizationId: string, actorId: string) {
   return prisma.$transaction(async (tx) => {
     const organization = await tx.organization.findUnique({
       where: { id: organizationId },
-      select: { id: true, status: true },
+      select: { id: true, status: true, isSystem: true },
     });
     if (!organization) throw new HttpError(404, 'Organization not found');
+    if (organization.isSystem) throw new HttpError(404, 'Organization not found');
     if (organization.status !== OrganizationStatus.ACTIVE && organization.status !== OrganizationStatus.APPROVED) {
       throw new HttpError(409, 'Only an active organization can be suspended');
     }
@@ -390,9 +572,10 @@ export async function reactivate(organizationId: string, actorId: string) {
   return prisma.$transaction(async (tx) => {
     const organization = await tx.organization.findUnique({
       where: { id: organizationId },
-      select: { id: true, status: true },
+      select: { id: true, status: true, isSystem: true },
     });
     if (!organization) throw new HttpError(404, 'Organization not found');
+    if (organization.isSystem) throw new HttpError(404, 'Organization not found');
     if (organization.status !== OrganizationStatus.SUSPENDED) {
       throw new HttpError(409, 'Only a suspended organization can be reactivated');
     }

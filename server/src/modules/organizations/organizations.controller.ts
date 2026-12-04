@@ -1,7 +1,9 @@
 import type { RequestHandler } from 'express';
 import { getOrganizationId } from '../../middleware/authenticate.js';
 import * as service from './organizations.service.js';
-import { organizationSearchSchema, publicBrandQuerySchema, ratingSettingsSchema } from './organizations.schemas.js';
+import {
+  organizationSearchSchema, publicBrandQuerySchema, ratingSettingsSchema, superAdminCreateOrganizationSchema,
+} from './organizations.schemas.js';
 
 export const register: RequestHandler = async (req, res) => {
   const organization = await service.register(req.body);
@@ -20,6 +22,17 @@ export const listOrganizations: RequestHandler = async (req, res) => {
   if (!parsed.success) throw parsed.error;
   const organizations = await service.listOrganizations(parsed.data.search);
   res.json({ data: { organizations } });
+};
+
+export const createOrganization: RequestHandler = async (req, res) => {
+  const input = superAdminCreateOrganizationSchema.parse(req.body);
+  const result = await service.createOrganizationBySuperAdmin(input, req.auth!.userId);
+  res.status(201).json({
+    data: {
+      organization: result.organization,
+      message: 'Organization created successfully',
+    },
+  });
 };
 
 export const listPending: RequestHandler = async (_req, res) => {

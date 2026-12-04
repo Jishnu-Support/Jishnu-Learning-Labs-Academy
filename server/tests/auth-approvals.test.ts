@@ -299,6 +299,8 @@ describe('multi-organization authentication and approvals', () => {
       name: registrationInput.organizationName,
       code: organizationCode,
       isPlatformOwner: false,
+      isSystem: false,
+      profileCompleted: true,
     });
 
     const monitored = await request(app).get('/api/super-admin/organizations').set('Cookie', adminCookie);

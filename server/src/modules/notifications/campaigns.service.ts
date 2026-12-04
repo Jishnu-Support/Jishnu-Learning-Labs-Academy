@@ -4,7 +4,7 @@ import {
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
-import { notifyUsers } from './notifications.service.js';
+import { createNotificationRows, emitNotificationEvent } from './notifications.service.js';
 
 export type Actor = { userId: string; role: Role; organizationId: string | null };
 type CampaignInput = {
@@ -36,7 +36,7 @@ function audienceRoles(audience: NotificationAudience) {
     ? [Role.STUDENT]
     : audience === NotificationAudience.TUTORS
       ? [Role.TUTOR]
-      : [Role.STUDENT, Role.TUTOR];
+      : [Role.ORG_ADMIN, Role.STUDENT, Role.TUTOR];
 }
 
 async function campaignById(actor: Actor, id: string) {
@@ -61,38 +61,54 @@ async function validateTarget(actor: Actor, organizationId: string | null) {
 }
 
 async function deliverCampaign(campaignId: string) {
-  const campaign = await prisma.notificationCampaign.findUnique({ where: { id: campaignId } });
-  if (!campaign) throw new HttpError(404, 'Notification campaign not found');
-  const roles = audienceRoles(campaign.audience);
-  const users = await prisma.user.findMany({
-    where: {
-      role: { in: roles },
-      status: 'APPROVED',
-      isActive: true,
-      ...(campaign.organizationId ? { organizationId: campaign.organizationId } : { organizationId: { not: null } }),
-      organization: { is: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } } },
-    },
-    select: { id: true, organizationId: true },
-  });
-  const recipients = new Map<string, string[]>();
-  for (const user of users) {
-    if (!user.organizationId) continue;
-    const group = recipients.get(user.organizationId) ?? [];
-    group.push(user.id);
-    recipients.set(user.organizationId, group);
-  }
-  for (const [organizationId, userIds] of recipients) {
-    await notifyUsers(organizationId, userIds, {
-      type: campaign.type,
-      title: campaign.title,
-      body: campaign.body,
-      dedupeKey: `campaign:${campaign.id}`,
+  const result = await prisma.$transaction(async (tx) => {
+    const campaign = await tx.notificationCampaign.findUnique({ where: { id: campaignId } });
+    if (!campaign) throw new HttpError(404, 'Notification campaign not found');
+    const users = await tx.user.findMany({
+      where: {
+        role: { in: audienceRoles(campaign.audience) },
+        status: 'APPROVED',
+        isActive: true,
+        ...(campaign.organizationId ? { organizationId: campaign.organizationId } : { organizationId: { not: null } }),
+        organization: { is: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } } },
+      },
+      select: { id: true, organizationId: true },
     });
-  }
-  return prisma.notificationCampaign.update({
-    where: { id: campaign.id },
-    data: { status: NotificationCampaignStatus.PUBLISHED, publishedAt: campaign.publishedAt ?? new Date(), scheduledAt: null },
+    const recipients = new Map<string, string[]>();
+    for (const user of users) {
+      if (!user.organizationId) continue;
+      recipients.set(user.organizationId, [...(recipients.get(user.organizationId) ?? []), user.id]);
+    }
+
+    const delivered: Array<{ organizationId: string; userIds: string[] }> = [];
+    for (const [organizationId, userIds] of recipients) {
+      const rows = await createNotificationRows(tx, organizationId, userIds, {
+        type: campaign.type,
+        title: campaign.title,
+        body: campaign.body,
+        dedupeKey: `campaign:${campaign.id}`,
+      });
+      if (rows.userIds.length) delivered.push({ organizationId, userIds: rows.userIds });
+    }
+    const published = await tx.notificationCampaign.update({
+      where: { id: campaign.id },
+      data: {
+        status: NotificationCampaignStatus.PUBLISHED,
+        publishedAt: campaign.publishedAt ?? new Date(),
+        scheduledAt: null,
+      },
+    });
+    return { campaign: published, delivered };
   });
+  for (const group of result.delivered) {
+    for (const userId of group.userIds) {
+      emitNotificationEvent(group.organizationId, userId, {
+        campaignId: result.campaign.id,
+        type: result.campaign.type,
+      });
+    }
+  }
+  return result.campaign;
 }
 
 export async function listCampaigns(actor: Actor) {
@@ -107,7 +123,7 @@ export async function listCampaigns(actor: Actor) {
 export async function listOrganizations(actor: Actor) {
   if (actor.role !== Role.SUPER_ADMIN) throw new HttpError(403, 'Only Super Admin can target an organization');
   return prisma.organization.findMany({
-    where: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
+    where: { isSystem: false, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
     select: { id: true, name: true },
     orderBy: { name: 'asc' },
   });
@@ -235,4 +251,14 @@ export async function publishScheduledCampaigns(now = new Date()) {
     orderBy: { scheduledAt: 'asc' },
   });
   for (const campaign of campaigns) await deliverCampaign(campaign.id);
+}
+
+export async function backfillPublishedCampaignDeliveries() {
+  const campaigns = await prisma.notificationCampaign.findMany({
+    where: { status: NotificationCampaignStatus.PUBLISHED },
+    select: { id: true },
+    orderBy: { publishedAt: 'asc' },
+  });
+  for (const campaign of campaigns) await deliverCampaign(campaign.id);
+  return campaigns.length;
 }

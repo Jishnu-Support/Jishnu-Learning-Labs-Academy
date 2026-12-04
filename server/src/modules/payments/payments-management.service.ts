@@ -297,7 +297,7 @@ export async function paymentManagementData(actor: PaymentActor, filters: Paymen
   const [organizations, courses, tutorProfiles, plans, priceHistory, payments, subscriptions, organization] = await Promise.all([
     actor.role === Role.SUPER_ADMIN
       ? prisma.organization.findMany({
-        where: filters.organizationId ? { id: filters.organizationId } : {},
+        where: { isSystem: false, ...(filters.organizationId ? { id: filters.organizationId } : {}) },
         select: { id: true, name: true, code: true, paymentsEnabled: true, currency: true },
         orderBy: { name: 'asc' },
       })

@@ -15,7 +15,9 @@ const envSchema = z.object({
   REQUIRE_ENROLLMENT_APPROVAL: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   SHOW_PARTNER_ORG_NAME: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   NOTE_STORAGE_DIR: z.string().default('storage/notes'),
-  LIBREOFFICE_PATH: z.string().default('soffice'),
+  LIBREOFFICE_PATH: z.string().default(''),
+  JITSI_DOMAIN: z.string().default('meet.jit.si').transform((value) => value.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, ''))
+    .refine((value) => /^[a-z0-9.-]+$/i.test(value), 'JITSI_DOMAIN must be a hostname'),
   TUTOR_STORAGE_DIR: z.string().default('storage/tutors'),
   STUDENT_STORAGE_DIR: z.string().default('storage/students'),
   PII_ENCRYPTION_KEY: z.string().optional().default(process.env.STUDENT_ID_ENCRYPTION_KEY ?? ''),

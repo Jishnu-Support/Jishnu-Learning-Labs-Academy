@@ -15,7 +15,8 @@
     "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
     "super-admin:bootstrap": "node prisma/bootstrap-super-admin.mjs",
-    "media:sample": "tsx prisma/media-sample.ts"
+    "media:sample": "tsx prisma/media-sample.ts",
+    "notifications:backfill": "tsx scripts/backfill-notification-campaign-deliveries.ts"
   },
   "dependencies": {
     "@napi-rs/canvas": "^1.2.1",

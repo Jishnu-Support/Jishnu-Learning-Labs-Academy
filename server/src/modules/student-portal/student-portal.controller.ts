@@ -27,7 +27,7 @@ function param(req: Request, key: string) {
 
 export const listSessions: RequestHandler = async (req, res) => {
   const query = sessionListQuerySchema.parse(req.query);
-  res.json({ data: { sessions: await service.listSessions(actor(req), query.tab, query.courseId) } });
+  res.json({ data: { sessions: await service.listSessions(actor(req), query.tab, query.courseId, query) } });
 };
 
 export const createSession: RequestHandler = async (req, res) => {
@@ -48,12 +48,20 @@ export const startSession: RequestHandler = async (req, res) => {
   res.json({ data: { session: await service.changeSessionStatus(actor(req), param(req, 'sessionId'), ExpertSessionStatus.LIVE) } });
 };
 
+export const completeSession: RequestHandler = async (req, res) => {
+  res.json({ data: { session: await service.changeSessionStatus(actor(req), param(req, 'sessionId'), ExpertSessionStatus.COMPLETED) } });
+};
+
 export const joinSession: RequestHandler = async (req, res) => {
   res.json({ data: { room: await service.joinSession(actor(req), param(req, 'sessionId')) } });
 };
 
 export const hostSession: RequestHandler = async (req, res) => {
   res.json({ data: { room: await service.hostSession(actor(req), param(req, 'sessionId')) } });
+};
+
+export const markSessionHostJoined: RequestHandler = async (req, res) => {
+  res.json({ data: { room: await service.markSessionHostJoined(actor(req), param(req, 'sessionId')) } });
 };
 
 export const attendees: RequestHandler = async (req, res) => {
@@ -91,7 +99,14 @@ export const getLibraryItem: RequestHandler = async (req, res) => {
 
 export const viewLibraryContent: RequestHandler = async (req, res, next) => {
   try {
-    await service.viewLibraryContent(actor(req), param(req, 'itemId'));
+    const result = await service.viewLibraryContent(actor(req), param(req, 'itemId'));
+    res.setHeader('Content-Type', result.item.mimeType);
+    res.setHeader('Content-Length', result.file.size);
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(result.item.originalName)}`);
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    result.file.stream.on('error', next);
+    result.file.stream.pipe(res);
   } catch (error) {
     next(error);
   }

@@ -97,14 +97,14 @@ function renderGate({
   );
 }
 
-function makeUser(role: CurrentUser['role'], isPlatformOwner: boolean, name = 'Example Academy'): CurrentUser {
+function makeUser(role: CurrentUser['role'], isPlatformOwner: boolean, name = 'Example Academy', isSystem = false): CurrentUser {
   return {
     id: 'user-1',
     organizationId: role === 'SUPER_ADMIN' ? null : 'org-1',
     email: 'user@example.test',
     name: 'Test User',
     role,
-    organization: role === 'SUPER_ADMIN' ? null : { name, code: 'example-academy', isPlatformOwner },
+    organization: role === 'SUPER_ADMIN' ? null : { name, code: 'example-academy', isPlatformOwner, isSystem },
   };
 }
 
@@ -147,6 +147,11 @@ describe('BrandIntro', () => {
 
   it('shows the partner variant for a non-owner organization user', () => {
     renderGate({ user: makeUser('STUDENT', false) });
+    expect(screen.getByRole('status', { name: 'Powered by Jishnu Learning Labs' })).toBeInTheDocument();
+  });
+
+  it('uses the Jishnu Learning Labs partner intro for independent system-tenant users', () => {
+    renderGate({ user: makeUser('STUDENT', false, 'Independent', true) });
     expect(screen.getByRole('status', { name: 'Powered by Jishnu Learning Labs' })).toBeInTheDocument();
   });
 

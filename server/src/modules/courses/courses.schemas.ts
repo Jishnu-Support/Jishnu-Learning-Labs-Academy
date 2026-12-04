@@ -35,6 +35,17 @@ export const createCourseSchema = z.object({
   { message: 'End date must be on or after the start date', path: ['endDate'] },
 );
 
+export const simpleOrganizationCourseSchema = z.object({
+  title: z.string().trim().min(2).max(160),
+  category: z.nativeEnum(LearnerCategory),
+  description: z.string().trim().max(5000).optional(),
+  durationHours: z.number().int().min(1).max(10000).optional(),
+}).strict();
+
+export const catalogCourseCopySchema = z.object({
+  catalogCourseId: z.string().cuid(),
+}).strict();
+
 export const updateCourseSchema = z.object({
   ...courseFields,
   instructorIds: z.array(z.string().cuid()).min(1).max(20).optional(),

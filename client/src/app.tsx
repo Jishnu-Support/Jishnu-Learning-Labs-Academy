@@ -25,6 +25,7 @@ import { MediaPage } from './pages/media-page';
 import { AssessmentReportsPage } from './pages/assessment-reports-page';
 import { NotesPage } from './pages/notes-page';
 import { OrganizationApprovalsPage } from './pages/organization-approvals-page';
+import { CreateOrganizationPage } from './pages/create-organization-page';
 import { OrganizationRegistrationPage } from './pages/organization-registration-page';
 import { AdminStudentRegistrationPage, RegisterPage } from './pages/register-page';
 import { StudentRegistrationStatusPage } from './pages/student-registration-status-page';
@@ -47,6 +48,10 @@ import { TutorGamesPage } from './pages/tutor-games-page';
 import { StudentTutorGamePage } from './components/tutor-games';
 import { SuperAdminAuditPage } from './pages/super-admin-audit-page';
 import { SuperAdminDirectoriesPage } from './pages/super-admin-directories-page';
+import { SuperAdminTutorsPage } from './pages/super-admin-tutors-page';
+import { SuperAdminStudentsPage } from './pages/super-admin-students-page';
+import { SuperAdminTutorCreatePage } from './pages/super-admin-tutor-create-page';
+import { SuperAdminStudentCreatePage } from './pages/super-admin-student-create-page';
 import {
   PracticeQuestionBankPage, StudentAssessmentAttemptPage, StudentAssessmentResultPage,
   TeacherAssessmentsPage,
@@ -236,7 +241,12 @@ export function App() {
           <Route path="/super-admin/dashboard" element={<Dashboard role="SUPER_ADMIN" />} />
           <Route path="/super-admin/approvals" element={<MyApprovalsPage role="SUPER_ADMIN" />} />
           <Route path="/super-admin/payments" element={<PaymentsManagementPage />} />
+          <Route path="/super-admin/organizations/create" element={<CreateOrganizationPage />} />
           <Route path="/super-admin/organizations" element={<OrganizationApprovalsPage />} />
+          <Route path="/super-admin/organizations/tutors" element={<SuperAdminTutorsPage />} />
+          <Route path="/super-admin/organizations/tutors/create" element={<SuperAdminTutorCreatePage />} />
+          <Route path="/super-admin/organizations/students" element={<SuperAdminStudentsPage />} />
+          <Route path="/super-admin/organizations/students/create" element={<SuperAdminStudentCreatePage />} />
           <Route path="/super-admin/courses" element={<CoursesPage />} />
           <Route path="/super-admin/opportunities" element={<OpportunitiesPage />} />
           <Route path="/super-admin/edit-customize" element={<EditCustomizePage />} />

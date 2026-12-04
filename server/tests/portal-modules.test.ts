@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcrypt';
@@ -12,6 +12,7 @@ import { app } from '../src/app.js';
 import { env } from '../src/config/env.js';
 import { localDiskStorage } from '../src/modules/notes/storage.service.js';
 import { attachLiveClassSignaling } from '../src/modules/student-portal/live-class-signaling.js';
+import { processLibraryItemConversion } from '../src/modules/student-portal/library-conversion.worker.js';
 import { createSamplePdf } from '../prisma/library-sample.js';
 
 const prisma = new PrismaClient();
@@ -85,6 +86,15 @@ function cookieHeader(response: { headers: { 'set-cookie'?: string | string[] } 
   return (Array.isArray(cookies) ? cookies : cookies ? [cookies] : []).map((cookie) => cookie.split(';')[0]).join('; ');
 }
 
+function parseBinary(response: IncomingMessage, callback: (error: Error | null, body?: Buffer) => void) {
+  const chunks: Buffer[] = [];
+  response.on('data', (chunk: Buffer | string) => {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  });
+  response.on('end', () => callback(null, Buffer.concat(chunks)));
+  response.on('error', callback);
+}
+
 async function login(role: 'org-admin' | 'tutors' | 'tutor' | 'students', organizationCode: string, identifier: string, secret = password) {
   const isTutor = role === 'tutors' || role === 'tutor';
   const endpoint = role === 'org-admin'
@@ -150,13 +160,14 @@ afterAll(async () => {
     });
     const storedLibraryFiles = await prisma.libraryItem.findMany({
       where: { organizationId: { in: organizationIds }, storageKey: { not: null } },
-      select: { storageKey: true, coverStorageKey: true },
+      select: { storageKey: true, renderedStorageKey: true, coverStorageKey: true },
     });
     for (const note of storedNotes) {
       if (note.storageKey) await localDiskStorage.remove(note.storageKey);
     }
     for (const item of storedLibraryFiles) {
       if (item.storageKey) await localDiskStorage.remove(item.storageKey);
+      if (item.renderedStorageKey) await localDiskStorage.remove(item.renderedStorageKey);
       if (item.coverStorageKey) await localDiskStorage.remove(item.coverStorageKey);
     }
     await prisma.noteView.deleteMany({ where: { organizationId: { in: organizationIds } } });
@@ -177,6 +188,7 @@ afterAll(async () => {
     await prisma.user.deleteMany({ where: { organizationId: { in: organizationIds } } });
     await prisma.organization.deleteMany({ where: { id: { in: organizationIds } } });
   }
+  await prisma.user.deleteMany({ where: { email: { startsWith: prefix }, organizationId: null } });
   await prisma.$disconnect();
 });
 
@@ -365,6 +377,82 @@ describe('Checkpoint 1B tutor and student directories', () => {
 });
 
 describe('Checkpoint 1B protected notes', () => {
+  it('creates Super Admin draft and published study material with nullable multipart fields', async () => {
+    const organization = await makeOrganization('super-admin-notes');
+    const organizationAdmin = await makeUser(organization.id, Role.ORG_ADMIN, 'super-admin-notes-org-admin');
+    const superAdmin = await prisma.user.create({
+      data: {
+        email: `${prefix}-super-admin-notes@example.test`,
+        passwordHash: await bcrypt.hash(password, 4),
+        name: 'Super Admin Notes',
+        role: Role.SUPER_ADMIN,
+        status: AccountStatus.APPROVED,
+      },
+    });
+    const course = await prisma.course.create({
+      data: {
+        organizationId: organization.id,
+        code: `${prefix}-SA-NOTES`,
+        title: 'Super Admin Notes Course',
+        category: 'Testing',
+        plannedHours: 8,
+        startDate: new Date('2026-01-01T00:00:00.000Z'),
+        endDate: new Date('2027-01-01T00:00:00.000Z'),
+        status: 'PUBLISHED',
+        createdById: organizationAdmin.id,
+      },
+    });
+    const loginResponse = await request(app).post('/api/auth/super-admin/login').send({
+      email: superAdmin.email,
+      password,
+    });
+    expect(loginResponse.status).toBe(200);
+    const adminCookie = cookieHeader(loginResponse);
+    const notesUrl = `/api/super-admin/organizations/${organization.id}/notes`;
+
+    const draft = await request(app).post(notesUrl).set('Cookie', adminCookie)
+      .field('title', 'Unassigned draft')
+      .field('subject', 'Testing')
+      .field('description', '')
+      .field('courseId', '')
+      .field('freePreview', 'true')
+      .field('published', 'false');
+    expect(draft.status).toBe(201);
+    expect(draft.body.data.note).toMatchObject({
+      description: null,
+      courseId: null,
+      freePreview: true,
+      published: false,
+    });
+
+    const published = await request(app).post(notesUrl).set('Cookie', adminCookie)
+      .field('title', 'Published course material')
+      .field('subject', 'Testing')
+      .field('description', '')
+      .field('courseId', course.id)
+      .field('freePreview', 'false')
+      .field('published', 'true');
+    expect(published.status).toBe(201);
+    expect(published.body.data.note).toMatchObject({
+      description: null,
+      courseId: course.id,
+      freePreview: false,
+      published: true,
+    });
+    expect(published.body.data.note.course.id).toBe(course.id);
+
+    const invalidCourse = await request(app).post(notesUrl).set('Cookie', adminCookie)
+      .field('title', 'Invalid course material')
+      .field('subject', 'Testing')
+      .field('description', '')
+      .field('courseId', 'ORG-2213B34CD2D05EB3')
+      .field('freePreview', 'false')
+      .field('published', 'false');
+    expect(invalidCourse.status).toBe(400);
+    expect(invalidCourse.body.error.message).toBe('Course is invalid');
+    expect(invalidCourse.body.error.details).toContainEqual(expect.objectContaining({ path: ['courseId'] }));
+  });
+
   it('shows all published course materials by default only to enrolled students', async () => {
     const organization = await makeOrganization('course-material-visibility');
     const admin = await makeUser(organization.id, Role.ORG_ADMIN, 'course-material-admin');
@@ -708,6 +796,45 @@ describe('PF-2 student portal APIs', () => {
       startsAt: new Date(Date.now() + 60 * 60_000).toISOString(),
       durationMinutes: 30,
     });
+    const invalidMeetingLink = await request(app).post('/api/portal/manage/sessions').set('Cookie', tutorCookie).send({
+      courseId: course.id,
+      title: 'Invalid meeting URL',
+      description: '',
+      startsAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
+      durationMinutes: 30,
+      meetingPlatform: 'GOOGLE_MEET',
+      meetingLink: 'https://not-google.example/room',
+    });
+    expect(invalidMeetingLink.status).toBe(400);
+    const draftSession = await request(app).post('/api/portal/manage/sessions').set('Cookie', tutorCookie).send({
+      courseId: course.id,
+      title: 'Draft tutor session',
+      description: 'This is not visible to students until published.',
+      startsAt: new Date(Date.now() + 3 * 60 * 60_000).toISOString(),
+      durationMinutes: 30,
+      meetingPlatform: 'PLATFORM_ROOM',
+      status: 'DRAFT',
+    });
+    expect(draftSession.status).toBe(201);
+    expect((await request(app).get(`/api/portal/student/sessions?tab=UPCOMING&courseId=${course.id}`).set('Cookie', studentCookie))
+      .body.data.sessions.map((session: { id: string }) => session.id)).not.toContain(draftSession.body.data.session.id);
+    expect((await request(app).get('/api/portal/manage/sessions?tab=UPCOMING&status=DRAFT').set('Cookie', tutorCookie))
+      .body.data.sessions.map((session: { id: string }) => session.id)).toContain(draftSession.body.data.session.id);
+    const publishDraft = await request(app).patch(`/api/portal/manage/sessions/${draftSession.body.data.session.id}`)
+      .set('Cookie', tutorCookie).send({ status: 'SCHEDULED' });
+    expect(publishDraft.status).toBe(200);
+    const afterPublish = await request(app).get(`/api/portal/student/sessions?tab=UPCOMING&courseId=${course.id}`).set('Cookie', studentCookie);
+    expect(afterPublish.body.data.sessions.map((session: { id: string }) => session.id)).toContain(draftSession.body.data.session.id);
+    const jitsiSession = await request(app).post('/api/portal/manage/sessions').set('Cookie', tutorCookie).send({
+      courseId: course.id,
+      title: 'Platform room session',
+      description: '',
+      startsAt: new Date(Date.now() + 6 * 60_000).toISOString(),
+      durationMinutes: 30,
+      freePreview: true,
+      meetingPlatform: 'PLATFORM_ROOM',
+    });
+    expect(jitsiSession.status).toBe(201);
     const thirdTutorSession = await request(app).post('/api/portal/manage/sessions').set('Cookie', tutorCookie).send({
       courseId: course.id,
       title: 'Third tutor session',
@@ -730,6 +857,7 @@ describe('PF-2 student portal APIs', () => {
       'Enrolled student session',
       'Second tutor session',
       'Third tutor session',
+      'Draft tutor session',
       'Org Admin course session',
     ]));
     expect(studentSessions.body.data.sessions.find((session: { id: string }) => session.id === sessionId).meetingUrl)
@@ -739,6 +867,42 @@ describe('PF-2 student portal APIs', () => {
     expect(studentSessions.body.data.sessions.find((session: { id: string }) => session.id === secondTutorSession.body.data.session.id))
       .toMatchObject({ locked: true, joinAvailable: false });
     expect(studentSessions.body.data.sessions.find((session: { id: string }) => session.id === adminScheduled.body.data.session.id).joinAvailable).toBe(false);
+    await prisma.expertSession.update({
+      where: { id: draftSession.body.data.session.id },
+      data: { status: 'CANCELLED' },
+    });
+    expect((await request(app).get(`/api/portal/student/sessions?courseId=${course.id}`).set('Cookie', studentCookie))
+      .body.data.sessions.map((session: { id: string }) => session.id)).not.toContain(draftSession.body.data.session.id);
+    await prisma.expertSession.update({
+      where: { id: jitsiSession.body.data.session.id },
+      data: { startsAt: new Date(Date.now() - 60_000) },
+    });
+    const startRoom = await request(app).post(`/api/portal/manage/sessions/${jitsiSession.body.data.session.id}/start`).set('Cookie', tutorCookie);
+    expect(startRoom.status).toBe(200);
+    const hostRoom = await request(app).post(`/api/portal/manage/sessions/${jitsiSession.body.data.session.id}/host`).set('Cookie', tutorCookie);
+    expect(hostRoom.status).toBe(200);
+    expect(hostRoom.body.data.room).toMatchObject({
+      sessionId: jitsiSession.body.data.session.id,
+      platform: 'PLATFORM_ROOM',
+      jitsiDomain: env.JITSI_DOMAIN,
+      moderator: true,
+    });
+    const earlyStudentRoom = await request(app).post(`/api/portal/student/sessions/${jitsiSession.body.data.session.id}/join`).set('Cookie', studentCookie);
+    expect(earlyStudentRoom.status).toBe(409);
+    const hostJoined = await request(app).post(`/api/portal/manage/sessions/${jitsiSession.body.data.session.id}/host-joined`).set('Cookie', tutorCookie);
+    expect(hostJoined.status).toBe(200);
+    const studentRoom = await request(app).post(`/api/portal/student/sessions/${jitsiSession.body.data.session.id}/join`).set('Cookie', studentCookie);
+    expect(studentRoom.status).toBe(200);
+    expect(studentRoom.body.data.room).toMatchObject({
+      sessionId: jitsiSession.body.data.session.id,
+      platform: 'PLATFORM_ROOM',
+      roomName: hostRoom.body.data.room.roomName,
+      jitsiDomain: env.JITSI_DOMAIN,
+      moderator: false,
+    });
+    expect((await prisma.attendanceRecord.findFirst({
+      where: { organizationId: organization.id, sessionId: jitsiSession.body.data.session.id, studentId: student.id },
+    }))?.joinedAt).toBeInstanceOf(Date);
     const lockedJoin = await request(app).post(`/api/portal/student/sessions/${secondTutorSession.body.data.session.id}/join`).set('Cookie', studentCookie);
     expect(lockedJoin.status).toBe(402);
     const forbiddenCreation = await request(app).post('/api/portal/manage/sessions').set('Cookie', studentCookie).send({
@@ -872,6 +1036,45 @@ describe('PF-2 student portal APIs', () => {
     expect(renderedPage.headers['cache-control']).toContain('no-store');
     expect(renderedPage.body.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
     expect((await request(app).get(`/api/portal/student/library/${pdfItemId}/content`).set('Cookie', otherStudentCookie)).status).toBe(404);
+
+    const officeSource = Buffer.concat([
+      Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+      Buffer.from('[Content_Types].xml word/document.xml'),
+    ]);
+    const officeItem = await request(app).post('/api/portal/manage/library').set('Cookie', tutorCookie)
+      .field('kind', 'DOCUMENT')
+      .field('category', 'Science')
+      .field('title', 'Office preview fallback')
+      .field('description', 'This item remains published if conversion fails.')
+      .field('courseId', course.id)
+      .field('published', 'true')
+      .attach('file', officeSource, {
+        filename: 'preview-fallback.docx',
+        contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      });
+    expect(officeItem.status).toBe(201);
+    expect(officeItem.body.data.item).toMatchObject({
+      published: true,
+      conversionStatus: 'PENDING',
+      hasDocument: true,
+    });
+    const officeItemId = officeItem.body.data.item.id as string;
+    await processLibraryItemConversion(officeItemId, async () => {
+      throw new Error('Simulated LibreOffice failure');
+    });
+    expect(await prisma.libraryItem.findUniqueOrThrow({ where: { id: officeItemId } })).toMatchObject({
+      published: true,
+      conversionStatus: 'FAILED',
+    });
+    expect((await request(app).get(`/api/portal/manage/library/${officeItemId}/viewer`).set('Cookie', tutorCookie))
+      .body.error.message).toBe('Preview not available');
+    const originalDownload = await request(app).get(`/api/portal/manage/library/${officeItemId}/content`)
+      .set('Cookie', tutorCookie)
+      .buffer()
+      .parse(parseBinary);
+    expect(originalDownload.status).toBe(200);
+    expect(originalDownload.headers['content-disposition']).toContain('preview-fallback.docx');
+    expect(originalDownload.body).toEqual(officeSource);
 
     const cover = createCanvas(1, 1).toBuffer('image/png');
     const book = await request(app).post('/api/portal/manage/library').set('Cookie', tutorCookie)

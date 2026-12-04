@@ -3,6 +3,8 @@ import request from 'supertest';
 import bcrypt from 'bcrypt';
 import {
   AccountStatus,
+  CourseStatus,
+  EnrollmentStatus,
   LearnerCategory,
   OrganizationStatus,
   PrismaClient,
@@ -17,6 +19,7 @@ const prisma = new PrismaClient();
 const password = 'CourseTest!1234';
 const prefix = `courses-${Date.now()}`;
 const organizationIds: string[] = [];
+let sharedCatalogSourceId: string | null = null;
 
 async function makeOrganization(suffix: string) {
   const organization = await prisma.organization.create({
@@ -147,16 +150,140 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (organizationIds.length) {
+    await prisma.certificate.deleteMany({ where: { organizationId: { in: organizationIds } } });
     await prisma.course.deleteMany({ where: { organizationId: { in: organizationIds } } });
     await prisma.note.deleteMany({ where: { organizationId: { in: organizationIds } } });
     await prisma.auditLog.deleteMany({ where: { organizationId: { in: organizationIds } } });
     await prisma.user.deleteMany({ where: { organizationId: { in: organizationIds } } });
     await prisma.organization.deleteMany({ where: { id: { in: organizationIds } } });
   }
+  if (sharedCatalogSourceId) await prisma.course.deleteMany({ where: { id: sharedCatalogSourceId } });
   await prisma.$disconnect();
 });
 
 describe('course management and student enrollment', () => {
+  it('lets assigned Tutors open a course and rejects unassigned Tutors', async () => {
+    const created = await request(app).post('/api/courses').set('Cookie', adminCookie)
+      .send(courseInput(`TA-${Date.now()}`, [instructor.id]));
+    expect(created.status).toBe(201);
+    const courseId = created.body.data.course.id as string;
+    const otherTutorCookie = await login('tutors', organization.code!, secondInstructor);
+
+    const assigned = await request(app).get(`/api/courses/${courseId}`).set('Cookie', instructorCookie);
+    expect(assigned.status).toBe(200);
+    expect(assigned.body.data.course.id).toBe(courseId);
+    const unassigned = await request(app).get(`/api/courses/${courseId}`).set('Cookie', otherTutorCookie);
+    expect(unassigned.status).toBe(403);
+
+    await prisma.enrollment.createMany({
+      data: [
+        { organizationId: organization.id, courseId, studentId: student.id, selectedTutorId: instructor.id, status: EnrollmentStatus.COMPLETED },
+        { organizationId: organization.id, courseId, studentId: secondStudent.id, selectedTutorId: secondInstructor.id, status: EnrollmentStatus.COMPLETED },
+      ],
+    });
+    await prisma.certificate.createMany({
+      data: [
+        {
+          organizationId: organization.id, courseId, studentId: student.id,
+          certificateNo: `${prefix}-assigned`, verificationCode: `${prefix}-assigned-verification`,
+        },
+        {
+          organizationId: organization.id, courseId, studentId: secondStudent.id,
+          certificateNo: `${prefix}-other`, verificationCode: `${prefix}-other-verification`,
+        },
+      ],
+    });
+    const certificates = await request(app).get(`/api/courses/${courseId}/certificates`).set('Cookie', instructorCookie);
+    expect(certificates.status).toBe(200);
+    expect(certificates.body.data.certificates.map((certificate: { certificateNo: string }) => certificate.certificateNo))
+      .toEqual([`${prefix}-assigned`]);
+  });
+
+  it('adds organization courses from custom details or the shared catalog and protects active enrollments', async () => {
+    const selfOrganization = await prisma.organization.findFirstOrThrow({
+      where: { code: 'SELF', isSystem: true, isPlatformOwner: false },
+      select: { id: true },
+    });
+    const catalogSource = await prisma.course.create({
+      data: {
+        organizationId: selfOrganization.id,
+        code: `${prefix}-shared`.slice(0, 24),
+        title: `Shared ${prefix}`,
+        category: 'Programming',
+        learnerCategory: LearnerCategory.PROFESSIONAL,
+        eligibleLearnerCategories: [LearnerCategory.PROFESSIONAL],
+        plannedHours: 16,
+        startDate: new Date('2026-01-01T00:00:00.000Z'),
+        endDate: new Date('2027-01-01T00:00:00.000Z'),
+        status: CourseStatus.PUBLISHED,
+      },
+    });
+    sharedCatalogSourceId = catalogSource.id;
+
+    const created = await request(app).post('/api/courses/mine').set('Cookie', adminCookie).send({
+      title: `Admin Course ${prefix}`,
+      category: 'PROFESSIONAL',
+      description: 'Created from My Courses.',
+      durationHours: 18,
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.data.course).toMatchObject({
+      organizationId: organization.id,
+      title: `Admin Course ${prefix}`,
+      status: CourseStatus.PUBLISHED,
+      createdById: admin.id,
+    });
+    const courseId = created.body.data.course.id as string;
+    const duplicate = await request(app).post('/api/courses/mine').set('Cookie', adminCookie).send({
+      title: `admin course ${prefix}`,
+      category: 'PROFESSIONAL',
+    });
+    expect(duplicate.status).toBe(409);
+
+    const catalog = await request(app).get('/api/courses/catalog').set('Cookie', adminCookie);
+    expect(catalog.status).toBe(200);
+    expect(catalog.body.data.courses).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: catalogSource.id, title: catalogSource.title }),
+    ]));
+    const copied = await request(app).post('/api/courses/catalog').set('Cookie', adminCookie)
+      .send({ catalogCourseId: catalogSource.id });
+    expect(copied.status).toBe(201);
+    expect(copied.body.data.course).toMatchObject({
+      organizationId: organization.id,
+      catalogSourceId: catalogSource.id,
+      title: catalogSource.title,
+      createdById: admin.id,
+    });
+    const copiedCourseId = copied.body.data.course.id as string;
+
+    const visibleToOtherTenant = await request(app).get('/api/courses').set('Cookie', otherAdminCookie);
+    expect(visibleToOtherTenant.body.data.courses.map((course: { id: string }) => course.id))
+      .not.toContain(courseId);
+    const foreignEdit = await request(app).patch(`/api/courses/${courseId}`).set('Cookie', otherAdminCookie)
+      .send({ title: 'Unauthorized edit' });
+    expect(foreignEdit.status).toBe(403);
+    const foreignArchive = await request(app).post(`/api/courses/${courseId}/archive`).set('Cookie', otherAdminCookie);
+    expect(foreignArchive.status).toBe(403);
+
+    await prisma.enrollment.create({
+      data: { organizationId: organization.id, courseId, studentId: secondStudent.id, status: EnrollmentStatus.ACTIVE },
+    });
+    const blockedCategoryChange = await request(app).patch(`/api/courses/${courseId}`).set('Cookie', adminCookie)
+      .send({ learnerCategory: 'COLLEGE', eligibleLearnerCategories: ['COLLEGE'] });
+    expect(blockedCategoryChange.status).toBe(409);
+    expect(blockedCategoryChange.body.error.message).toMatch(/category cannot be changed/i);
+    const blockedArchive = await request(app).post(`/api/courses/${courseId}/archive`).set('Cookie', adminCookie);
+    expect(blockedArchive.status).toBe(409);
+    expect(blockedArchive.body.error.message).toMatch(/active student enrollments/i);
+
+    const archivedWithoutEnrollment = await request(app).post(`/api/courses/${copiedCourseId}/archive`).set('Cookie', adminCookie);
+    expect(archivedWithoutEnrollment.status).toBe(200);
+    expect(archivedWithoutEnrollment.body.data.course.status).toBe(CourseStatus.ARCHIVED);
+
+    await prisma.enrollment.deleteMany({ where: { courseId } });
+    await prisma.course.deleteMany({ where: { id: { in: [courseId, copiedCourseId] } } });
+  });
+
   it('filters by registration category and rejects incompatible enrollment while allowing shared courses', async () => {
     const schoolCourse = await prisma.course.create({
       data: {
@@ -232,8 +359,8 @@ describe('course management and student enrollment', () => {
 
     const secondInstructor = await makeUser(organization.id, Role.TUTOR, 'unassigned-tutor');
     const secondInstructorCookie = await login('tutors', organization.code!, secondInstructor);
-    expect((await request(app).get(`/api/courses/${draft.body.data.course.id}`).set('Cookie', secondInstructorCookie)).status).toBe(404);
-    expect((await request(app).patch(`/api/courses/${draft.body.data.course.id}`).set('Cookie', secondInstructorCookie).send({ title: 'Forbidden update' })).status).toBe(404);
+    expect((await request(app).get(`/api/courses/${draft.body.data.course.id}`).set('Cookie', secondInstructorCookie)).status).toBe(403);
+    expect((await request(app).patch(`/api/courses/${draft.body.data.course.id}`).set('Cookie', secondInstructorCookie).send({ title: 'Forbidden update' })).status).toBe(403);
     expect((await request(app).get(`/api/courses/${created.body.data.course.id}`).set('Cookie', studentCookie)).status).toBe(403);
   });
 
@@ -367,7 +494,7 @@ describe('course management and student enrollment', () => {
     expect((await request(app)
       .post(`/api/courses/${course.id}/syllabus/document`)
       .set('Cookie', unassignedTutorCookie)
-      .attach('file', pdf, { filename: 'course-syllabus.pdf', contentType: 'application/pdf' })).status).toBe(404);
+      .attach('file', pdf, { filename: 'course-syllabus.pdf', contentType: 'application/pdf' })).status).toBe(403);
     const uploaded = await request(app)
       .post(`/api/courses/${course.id}/syllabus/document`)
       .set('Cookie', instructorCookie)
@@ -386,7 +513,7 @@ describe('course management and student enrollment', () => {
     expect((await request(app).get(`/api/courses/${course.id}/syllabus/document`).set('Cookie', instructorCookie)).status)
       .toBe(200);
     expect((await request(app).put(`/api/courses/${course.id}/syllabus`).set('Cookie', unassignedTutorCookie)
-      .send({ content: 'Unauthorized edit.', status: 'PUBLISHED' })).status).toBe(404);
+      .send({ content: 'Unauthorized edit.', status: 'PUBLISHED' })).status).toBe(403);
 
     const published = await request(app)
       .put(`/api/courses/${course.id}/syllabus`)
@@ -571,7 +698,7 @@ describe('course management and student enrollment', () => {
       practiceQuestions: await prisma.practiceQuestion.count({ where: { organizationId: organization.id, courseId: { in: seededCourseIds.map(({ id }) => id) } } }),
       notes: await prisma.note.count({ where: { organizationId: organization.id, OR: [{ courseId: { in: seededCourseIds.map(({ id }) => id) } }, { id: untouchedNote.id }] } }),
     };
-    expect(firstCounts).toEqual({ courses: 12, topics: 64, assessments: 12, assessmentQuestions: 60, practiceQuestions: 60, notes: 13 });
+    expect(firstCounts).toEqual({ courses: 12, topics: 64, assessments: 15, assessmentQuestions: 75, practiceQuestions: 60, notes: 13 });
     expect(secondCounts).toEqual(firstCounts);
     expect(await prisma.course.findUniqueOrThrow({ where: { id: editedCourse.id } })).toMatchObject({
       title: 'User-edited SAP course',
@@ -648,10 +775,10 @@ describe('course management and student enrollment', () => {
       select: { id: true },
     });
     expect(northstarSeedCourses).toHaveLength(12);
-    expect(northstarAssessments).toHaveLength(12);
+    expect(northstarAssessments).toHaveLength(15);
     expect(await prisma.assessmentQuestion.count({
       where: { organizationId: otherOrganization.id, assessmentId: { in: northstarAssessments.map(({ id }) => id) } },
-    })).toBe(60);
+    })).toBe(75);
     expect(await prisma.practiceQuestion.count({
       where: { organizationId: otherOrganization.id, courseId: { in: northstarSeedCourseIds } },
     })).toBe(60);
