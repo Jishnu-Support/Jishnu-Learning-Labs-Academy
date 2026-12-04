@@ -64,7 +64,7 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
   const [search, setSearch] = useState(searchParams.get('search') ?? '');
   const [subject, setSubject] = useState(searchParams.get('subject') ?? '');
   const courseId = embeddedCourseId ?? searchParams.get('courseId') ?? '';
-  const savedFilter = searchParams.get('saved') ?? (isStudent ? 'true' : '');
+  const savedFilter = searchParams.get('saved') ?? (isStudent ? 'all' : '');
   const [editing, setEditing] = useState<Note | null>(null);
   const [viewing, setViewing] = useState<Note | null>(null);
   const [viewState, setViewState] = useState<ViewerState>({ loading: false });
@@ -107,7 +107,7 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
   }, [notes.data, searchParams]);
   const invalidateNotes = () => queryClient.invalidateQueries({ queryKey: ['notes'] });
   const createMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (published: boolean) => {
       const body = new FormData();
       body.append('title', draft.title);
       body.append('subject', draft.subject);
@@ -115,13 +115,14 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
       const courseId = embeddedCourseId ?? draft.courseId;
       if (courseId) body.append('courseId', courseId);
       body.append('freePreview', String(draft.freePreview));
+      body.append('published', String(published));
       if (attachment) body.append('file', attachment);
       return api<{ note: Note }>(notesBase, { method: 'POST', body });
     },
-    onSuccess: async () => {
+    onSuccess: async (_result, published) => {
       setDraft({ title: '', subject: '', description: '', courseId: embeddedCourseId ?? '', freePreview: false });
       setAttachment(null);
-      setToast('Study material saved as a draft.');
+      setToast(published ? 'Study material published.' : 'Study material saved as a draft.');
       setErrorMessage('');
       await invalidateNotes();
     },
@@ -240,6 +241,39 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
     draft.title !== editBaseline.title || draft.subject !== editBaseline.subject || draft.description !== editBaseline.description
     || draft.courseId !== editBaseline.courseId || draft.freePreview !== editBaseline.freePreview
   ));
+  const validateCreate = (published: boolean) => {
+    if (!draft.title.trim() || !draft.subject.trim()) {
+      setErrorMessage('Title and subject/category are required.');
+      return false;
+    }
+    if (published && !(embeddedCourseId ?? draft.courseId)) {
+      setErrorMessage('Select a course before publishing study material.');
+      return false;
+    }
+    if (attachment) {
+      const extension = attachment.name.toLowerCase().split('.').pop();
+      const allowedMimeTypes: Record<string, string> = {
+        pdf: 'application/pdf',
+        png: 'image/png',
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        webp: 'image/webp',
+      };
+      if (!extension || allowedMimeTypes[extension] !== attachment.type.toLowerCase()) {
+        setErrorMessage('Attach a valid PDF, PNG, JPG, or WEBP file.');
+        return false;
+      }
+      if (attachment.size > 20 * 1024 * 1024) {
+        setErrorMessage('Study material files must be 20 MB or smaller.');
+        return false;
+      }
+    }
+    setErrorMessage('');
+    return true;
+  };
+  const submitCreate = (published: boolean) => {
+    if (validateCreate(published)) createMutation.mutate(published);
+  };
   const cancelEdit = () => {
     setEditing(null);
     setDraft({ title: '', subject: '', description: '', courseId: embeddedCourseId ?? '', freePreview: false });
@@ -266,7 +300,7 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
         {canCreate && <form className="card module-form" onSubmit={(event) => {
           event.preventDefault();
           if (editing) updateMutation.mutate();
-          else createMutation.mutate();
+          else submitCreate(false);
         }}>
           {editing
             ? <PageHeader title="Edit study material" backTo={noteListRoute} breadcrumbs={['Publish Study Materials', editing.title, 'Edit']} hasUnsavedChanges={isEditDirty} />
@@ -281,7 +315,14 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
           {!editing && <label className="field"><span>Optional attachment (PDF, PNG, JPG, WEBP · maximum 20 MB)</span><input className="input file-input" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setAttachment(event.target.files?.[0] ?? null)} /></label>}
           {editing && <p className="muted">To replace an attachment, create a new note with the updated file.</p>}
           {errorMessage && <p className="notice notice-error" role="alert">{errorMessage}</p>}
-          <div className="row-actions"><Button type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : editing ? 'Save changes' : 'Save as draft'}</Button>{editing && <Button type="button" variant="secondary" onClick={requestCancelEdit}>Cancel edit</Button>}</div>
+          <div className="row-actions">{editing
+            ? <Button type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : 'Save changes'}</Button>
+            : <>
+              <Button type="button" variant="secondary" disabled={createMutation.isPending} onClick={() => submitCreate(false)}>{createMutation.isPending ? 'Saving…' : 'Save as draft'}</Button>
+              <Button type="button" disabled={createMutation.isPending} onClick={() => submitCreate(true)}>{createMutation.isPending ? 'Publishing…' : 'Publish'}</Button>
+            </>}
+            {editing && <Button type="button" variant="secondary" onClick={requestCancelEdit}>Cancel edit</Button>}
+          </div>
         </form>}
         {confirmDiscard && <ConfirmDialog title="Discard changes?" message="You have unsaved changes. Leave this form and discard them?" confirmLabel="Discard changes" onCancel={() => setConfirmDiscard(false)} onConfirm={cancelEdit} />}
         {!canCreate && errorMessage && <p className="notice notice-error" role="alert">{errorMessage}</p>}

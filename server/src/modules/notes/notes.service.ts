@@ -1,12 +1,11 @@
 import { basename, extname } from 'node:path';
 import { NotificationType, Prisma, Role } from '@prisma/client';
 import type { Express } from 'express';
-import { env } from '../../config/env.js';
 import { prisma } from '../../config/prisma.js';
 import { logger } from '../../config/logger.js';
 import { HttpError } from '../../utils/http-error.js';
 import { localDiskStorage } from './storage.service.js';
-import { notifyAfterCommit, notifyCourseStudents, notifyOrganizationStudents } from '../notifications/notifications.service.js';
+import { notifyAfterCommit, notifyCourseStudents } from '../notifications/notifications.service.js';
 import { assertActiveCourseEnrollment, canAccessContent, requireContentAccess } from '../student-portal/content-access.service.js';
 
 const maximumFileSize = 20 * 1024 * 1024;
@@ -18,7 +17,7 @@ const allowedTypes = new Map([
   ['.webp', 'image/webp'],
 ]);
 
-type NoteInput = { title: string; subject: string; description: string; courseId?: string | null; freePreview?: boolean };
+type NoteInput = { title: string; subject: string; description: string; courseId?: string | null; freePreview?: boolean; published?: boolean };
 type NoteListInput = { search?: string; subject?: string; courseId?: string; saved?: 'true' | 'false' | 'all' };
 
 function requireOrganizationId(organizationId: string | null): string {
@@ -35,6 +34,7 @@ function safeNoteSelect() {
     originalName: true,
     published: true,
     freePreview: true,
+    courseId: true,
     createdAt: true,
     updatedAt: true,
     author: { select: { id: true, name: true, role: true } },
@@ -76,6 +76,22 @@ async function storeUpload(file: Express.Multer.File | undefined) {
   if (!originalName) throw new HttpError(400, 'The uploaded file must have a valid filename');
   const storageKey = await localDiskStorage.save(file.buffer, extension);
   return { storageKey, originalName, mimeType: expectedMimeType };
+}
+
+async function notifyStudyMaterialPublished(
+  organizationId: string,
+  note: { id: string; title: string; courseId: string | null; updatedAt: Date },
+) {
+  const courseId = note.courseId;
+  if (!courseId) return;
+  await notifyAfterCommit(() => notifyCourseStudents(organizationId, courseId, {
+    type: NotificationType.CONTENT_PUBLISHED,
+    title: 'New study material published',
+    body: `${note.title} is now available in the course.`,
+    link: `/student/courses/${courseId}/materials`,
+    groupKey: null,
+    dedupeKey: `study-material:${note.id}:published:${note.updatedAt.toISOString()}`,
+  }), 'study material publication');
 }
 
 function isVisible(note: { published: boolean; authorId: string }, userId: string, role: Role): boolean {
@@ -124,7 +140,7 @@ export async function listNotes(organizationId: string | null, userId: string, r
     })).map(({ courseId }) => courseId)
     : [];
   const visibilityConditions = role === Role.STUDENT
-    ? [{ OR: [{ courseId: null }, { courseId: { in: activeCourseIds } }] }]
+    ? [{ courseId: { in: activeCourseIds } }]
     : role === Role.TUTOR
       ? [
         { OR: [{ published: true }, { authorId: userId }] },
@@ -146,7 +162,7 @@ export async function listNotes(organizationId: string | null, userId: string, r
       deletedAt: null,
       ...(role === Role.STUDENT ? { published: true } : {}),
       ...(input.courseId ? { courseId: input.courseId } : {}),
-      ...(role === Role.STUDENT && (input.saved === 'true' || (!input.saved && env.STUDY_MATERIALS_SAVED_ONLY)) ? { savedBy: { some: { organizationId: tenantId, studentId: userId } } } : {}),
+      ...(role === Role.STUDENT && input.saved === 'true' ? { savedBy: { some: { organizationId: tenantId, studentId: userId } } } : {}),
       ...(role === Role.STUDENT && input.saved === 'false' ? { savedBy: { none: { organizationId: tenantId, studentId: userId } } } : {}),
       ...(visibilityConditions.length || searchConditions.length
         ? { AND: [...visibilityConditions, ...searchConditions] }
@@ -191,7 +207,8 @@ export async function saveNote(organizationId: string | null, noteId: string, st
       where: { id: noteId, organizationId: tenantId, published: true, deletedAt: null },
       select: { id: true, courseId: true, published: true, freePreview: true },
     });
-    if (!note) throw new HttpError(404, 'Published note not found');
+    if (!note || !note.courseId) throw new HttpError(404, 'Published course material not found');
+    await assertActiveCourseEnrollment(tenantId, studentId, note.courseId);
     await requireContentAccess({
       organizationId: tenantId,
       userId: studentId,
@@ -219,6 +236,9 @@ export async function createNote(
   file?: Express.Multer.File,
 ) {
   const tenantId = requireOrganizationId(organizationId);
+  if ((input.published ?? false) && !input.courseId) {
+    throw new HttpError(400, 'Select a course before publishing study material');
+  }
   await validateCourse(tenantId, input.courseId, authorId, role);
   const upload = await storeUpload(file);
   try {
@@ -232,6 +252,7 @@ export async function createNote(
           description: input.description,
           courseId: input.courseId ?? null,
           freePreview: input.freePreview ?? false,
+          published: input.published ?? false,
           ...(upload ? upload : {}),
         },
         select: safeNoteSelect(),
@@ -243,11 +264,24 @@ export async function createNote(
           action: 'NOTE_CREATED',
           targetType: 'Note',
           targetId: created.id,
-          metadata: { published: false, hasFile: Boolean(upload) },
+          metadata: { published: input.published ?? false, hasFile: Boolean(upload) },
         },
       });
+      if (input.published) {
+        await tx.auditLog.create({
+          data: {
+            organizationId: tenantId,
+            actorId: authorId,
+            action: 'NOTE_PUBLISHED',
+            targetType: 'Note',
+            targetId: created.id,
+            metadata: { courseId: input.courseId },
+          },
+        });
+      }
       return created;
     });
+    if (input.published) await notifyStudyMaterialPublished(tenantId, note);
     return note;
   } catch (error) {
     if (upload) {
@@ -273,6 +307,9 @@ export async function updateNote(
   requireNoteOwner(note, actorId, role);
   await validateNoteCourseAccess(tenantId, note, actorId, role);
   if (input.courseId !== undefined) await validateCourse(tenantId, input.courseId, actorId, role);
+  if (note.published && input.courseId === null) {
+    throw new HttpError(400, 'Published study material must remain linked to a course');
+  }
   const updated = await prisma.$transaction(async (tx) => {
     const result = await tx.note.update({
       where: { id: note.id },
@@ -305,6 +342,12 @@ export async function setNotePublished(
   const note = await findNote(tenantId, noteId);
   requireNoteOwner(note, actorId, role);
   await validateNoteCourseAccess(tenantId, note, actorId, role);
+  if (published && (!note.title.trim() || !note.subject.trim())) {
+    throw new HttpError(400, 'A title and subject/category are required before publishing');
+  }
+  if (published && !note.courseId) {
+    throw new HttpError(400, 'Select a course before publishing study material');
+  }
   if (note.published === published) throw new HttpError(409, published ? 'Note is already published' : 'Note is already a draft');
   const updated = await prisma.$transaction(async (tx) => {
     const updated = await tx.note.update({ where: { id: note.id }, data: { published }, select: safeNoteSelect() });
@@ -320,23 +363,7 @@ export async function setNotePublished(
     });
     return updated;
   });
-  if (published) {
-    const payload = {
-      type: NotificationType.CONTENT_PUBLISHED,
-      title: 'New learning content',
-      body: `${updated.title} is now available.`,
-      courseId: updated.course?.id,
-      link: updated.course ? `/student/courses/${updated.course.id}/materials` : '/student/courses',
-      groupKey: updated.course ? `course:${updated.course.id}:content` : `organization:${tenantId}:content`,
-      dedupeKey: `note:${updated.id}:published`,
-    };
-    await notifyAfterCommit(
-      () => updated.course
-        ? notifyCourseStudents(tenantId, updated.course.id, payload)
-        : notifyOrganizationStudents(tenantId, payload),
-      'note publication',
-    );
-  }
+  if (published) await notifyStudyMaterialPublished(tenantId, updated);
   return updated;
 }
 
@@ -365,6 +392,10 @@ export async function noteForView(organizationId: string | null, noteId: string,
   const note = await findNote(tenantId, noteId);
   if (!isVisible(note, userId, role)) throw new HttpError(404, 'Note not found');
   await validateNoteCourseAccess(tenantId, note, userId, role);
+  if (role === Role.STUDENT && !note.courseId) throw new HttpError(404, 'Course material not found');
+  if (role === Role.STUDENT && note.courseId) {
+    await assertActiveCourseEnrollment(tenantId, userId, note.courseId);
+  }
   await requireContentAccess({
     organizationId: tenantId,
     userId,

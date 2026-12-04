@@ -14,6 +14,7 @@
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
+    "super-admin:bootstrap": "node prisma/bootstrap-super-admin.mjs",
     "media:sample": "tsx prisma/media-sample.ts"
   },
   "dependencies": {

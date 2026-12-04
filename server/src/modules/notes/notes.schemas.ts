@@ -8,7 +8,11 @@ const noteFields = {
   freePreview: z.preprocess((value) => value === 'true' ? true : value === 'false' ? false : value, z.boolean()).optional(),
 };
 
-export const createNoteSchema = z.object(noteFields);
+const publishedField = z.preprocess(
+  (value) => value === 'true' ? true : value === 'false' ? false : value,
+  z.boolean().optional(),
+);
+export const createNoteSchema = z.object({ ...noteFields, published: publishedField });
 export const updateNoteSchema = z.object(noteFields).partial().refine(
   (value) => Object.keys(value).length > 0,
   'Provide at least one field to update',

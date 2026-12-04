@@ -10,7 +10,8 @@ import { createSamplePdf } from './library-sample.js';
 const prisma = new PrismaClient();
 const developmentPassword = process.env.SEED_PASSWORD ?? 'JishnuDevOnly!2026';
 const superAdminEmail = process.env.SUPER_ADMIN_EMAIL ?? 'admin@jishnu.local';
-const superAdminPassword = process.env.SUPER_ADMIN_PASSWORD ?? 'JishnuDevOnly!2026';
+const superAdminUsername = process.env.SUPER_ADMIN_USERNAME ?? 'JIT_Admin';
+const superAdminPassword = process.env.SUPER_ADMIN_PASSWORD || developmentPassword;
 
 function studentStatus(status: AccountStatus): StudentStatus {
   switch (status) {
@@ -71,6 +72,7 @@ async function seedOrganization(input: {
 
 async function seedUser(input: {
   organizationId: string | null;
+  username?: string;
   email: string;
   name: string;
   role: Role;
@@ -95,11 +97,13 @@ async function seedUser(input: {
       throw new Error(`Seed account ${input.email} already exists with role ${existing.role}, expected ${input.role}`);
     }
     if (existing.email === input.email && existing.name === input.name &&
+      existing.username === (input.username ?? existing.username) &&
       existing.status === input.status && existing.isActive && !input.syncPassword) return existing;
     return prisma.user.update({
       where: { id: existing.id },
       data: {
         email: input.email,
+        ...(input.username !== undefined ? { username: input.username } : {}),
         name: input.name,
         status: input.status,
         isActive: true,
@@ -113,6 +117,7 @@ async function seedUser(input: {
   const user = await prisma.user.create({
     data: {
       organizationId: input.organizationId,
+      username: input.username,
       email: input.email,
       name: input.name,
       role: input.role,
@@ -1664,8 +1669,9 @@ async function main() {
   const superAdminPasswordHash = await bcrypt.hash(superAdminPassword, 12);
   await seedUser({
     organizationId: null,
+    username: superAdminUsername,
     email: superAdminEmail.toLowerCase(),
-    name: 'Development Super Admin',
+    name: superAdminUsername,
     role: Role.SUPER_ADMIN,
     status: AccountStatus.APPROVED,
     passwordHash: superAdminPasswordHash,
@@ -1763,7 +1769,7 @@ async function main() {
 
   console.log('\n=== DEVELOPMENT-ONLY SEED CREDENTIALS ===');
   console.log(`Password for all seeded accounts: ${developmentPassword}`);
-  console.log(`SUPER_ADMIN: ${superAdminEmail} / ${superAdminPassword} (no organization code)`);
+  console.log(`SUPER_ADMIN: ${superAdminUsername} / ${superAdminPassword} (email ${superAdminEmail}, no organization code)`);
   console.log('Jishnu Learning Labs Demo organization code: jll-demo');
   console.log('ORG_ADMIN: orgadmin@jll-demo.local');
   console.log('TUTOR accounts: tutor-a@jll-demo.local (TUT-0101), tutor-b@jll-demo.local (TUT-0102)');

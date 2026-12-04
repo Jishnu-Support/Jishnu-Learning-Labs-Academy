@@ -144,7 +144,6 @@ const linksByRole: Partial<Record<Role, PortalLink[]>> = {
     { href: '/student/opportunities', label: 'Opportunities' },
     { href: '/student/question-paper', label: 'Question Paper Generator' },
     { href: '/student/library', label: 'Reference Books' },
-    { href: '/student/teaching-library', label: 'Teaching Library' },
     { href: '/student/attendance', label: 'My Attendance' },
     { href: '/student/achievement', label: 'My Achievement' },
     { href: '/student/knowledge', label: 'Track My Knowledge' },

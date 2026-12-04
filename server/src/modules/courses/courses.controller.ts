@@ -63,6 +63,77 @@ export const get: RequestHandler = async (req, res) => {
   });
 };
 
+export const getSyllabus: RequestHandler = async (req, res) => {
+  res.json({
+    data: {
+      syllabus: await service.getCourseSyllabus(
+        getOrganizationId(req),
+        req.auth!.userId,
+        req.auth!.role,
+        courseId(req),
+      ),
+    },
+  });
+};
+
+export const saveSyllabus: RequestHandler = async (req, res) => {
+  res.json({
+    data: {
+      syllabus: await service.saveCourseSyllabus(
+        getOrganizationId(req),
+        req.auth!.userId,
+        req.auth!.role,
+        courseId(req),
+        req.body,
+      ),
+    },
+  });
+};
+
+export const uploadSyllabusDocument: RequestHandler = async (req, res) => {
+  res.json({
+    data: {
+      syllabus: await service.uploadCourseSyllabusDocument(
+        getOrganizationId(req),
+        req.auth!.userId,
+        req.auth!.role,
+        courseId(req),
+        req.file,
+      ),
+    },
+  });
+};
+
+export const removeSyllabusDocument: RequestHandler = async (req, res) => {
+  res.json({
+    data: {
+      syllabus: await service.removeCourseSyllabusDocument(
+        getOrganizationId(req),
+        req.auth!.userId,
+        req.auth!.role,
+        courseId(req),
+      ),
+    },
+  });
+};
+
+export const viewSyllabusDocument: RequestHandler = async (req, res, next) => {
+  const file = await service.openCourseSyllabusDocument(
+    getOrganizationId(req),
+    req.auth!.userId,
+    req.auth!.role,
+    courseId(req),
+  );
+  const fallbackName = file.originalName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
+  res.setHeader('Content-Type', file.mimeType);
+  res.setHeader('Content-Disposition', `inline; filename="${fallbackName}"; filename*=UTF-8''${encodeURIComponent(file.originalName)}`);
+  res.setHeader('Content-Length', file.size);
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  file.stream.on('error', next);
+  file.stream.pipe(res);
+};
+
 export const create: RequestHandler = async (req, res) => {
   const course = await service.createCourse(getOrganizationId(req), req.auth!.userId, req.auth!.role, req.body);
   res.status(201).json({ data: { course } });
@@ -167,6 +238,18 @@ export const studentEnrolled: RequestHandler = async (req, res) => {
 export const studentGet: RequestHandler = async (req, res) => {
   res.json({
     data: { course: await service.getStudentCourse(getOrganizationId(req), req.auth!.userId, courseId(req)) },
+  });
+};
+
+export const studentSyllabus: RequestHandler = async (req, res) => {
+  res.json({
+    data: {
+      syllabus: await service.getStudentCourseSyllabus(
+        getOrganizationId(req),
+        req.auth!.userId,
+        courseId(req),
+      ),
+    },
   });
 };
 

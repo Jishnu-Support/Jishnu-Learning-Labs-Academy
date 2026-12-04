@@ -149,8 +149,6 @@ export function App() {
           <Route path="/student/sessions/:sessionId/prepare" element={<StudentSessionPreparePage />} />
           <Route path="/student/library" element={<LibraryPage />} />
           <Route path="/student/library/:itemId" element={<LibraryPage />} />
-          <Route path="/student/teaching-library" element={<LibraryPage kind="DOCUMENT" />} />
-          <Route path="/student/teaching-library/:itemId" element={<LibraryPage kind="DOCUMENT" />} />
           <Route path="/student/attendance" element={<MyAttendancePage />} />
           <Route path="/student/knowledge" element={<TrackKnowledgePage />} />
           <Route path="/student/tutor-games/:gameId" element={<StudentTutorGamePage />} />

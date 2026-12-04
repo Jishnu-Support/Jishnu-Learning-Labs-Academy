@@ -23,6 +23,7 @@ const categoryByType: Record<NotificationType, string> = {
   SESSION_SCHEDULED: 'SESSIONS',
   SESSION_REMINDER: 'SESSIONS',
   ASSESSMENT_PUBLISHED: 'ASSESSMENTS',
+  ASSESSMENT_OPENED: 'ASSESSMENTS',
   ASSESSMENT_CLOSING: 'ASSESSMENTS',
   ASSESSMENT_RESULTS: 'ASSESSMENTS',
   ACCOUNT_PENDING: 'ACCOUNT',
@@ -172,7 +173,7 @@ export async function notifyAfterCommit(delivery: () => Promise<unknown>, contex
 export async function notifyCourseStudents(
   organizationId: string,
   courseId: string,
-  payload: Omit<NotificationPayload, 'groupKey'> & { groupKey?: string },
+  payload: Omit<NotificationPayload, 'groupKey'> & { groupKey?: string | null },
 ) {
   const enrollments = await prisma.enrollment.findMany({
     where: { organizationId, courseId, status: 'ACTIVE', student: { is: { organizationId, status: 'APPROVED', isActive: true } } },
@@ -181,7 +182,7 @@ export async function notifyCourseStudents(
   return notifyUsers(organizationId, enrollments.map(({ studentId }) => studentId), {
     ...payload,
     courseId,
-    groupKey: payload.groupKey ?? `course:${courseId}`,
+    groupKey: payload.groupKey === null ? undefined : payload.groupKey ?? `course:${courseId}`,
   });
 }
 

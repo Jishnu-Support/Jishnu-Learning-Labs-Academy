@@ -100,13 +100,14 @@ async function login(role: 'org-admin' | 'tutors' | 'tutor' | 'students', organi
   return request(app).post(endpoint).send(body);
 }
 
-async function createNote(cookie: string, input: { title: string; published?: boolean; filename?: string; mimeType?: string }) {
+async function createNote(cookie: string, input: { title: string; courseId?: string; published?: boolean; filename?: string; mimeType?: string }) {
   const pendingRequest = request(app)
     .post('/api/notes')
     .set('Cookie', cookie)
     .field('title', input.title)
     .field('subject', 'Testing')
     .field('description', `Description for ${input.title}`);
+  if (input.courseId) pendingRequest.field('courseId', input.courseId);
   if (input.filename) {
     pendingRequest.attach('file', Buffer.from('phase 1b test file'), {
       filename: input.filename,
@@ -364,24 +365,111 @@ describe('Checkpoint 1B tutor and student directories', () => {
 });
 
 describe('Checkpoint 1B protected notes', () => {
+  it('shows all published course materials by default only to enrolled students', async () => {
+    const organization = await makeOrganization('course-material-visibility');
+    const admin = await makeUser(organization.id, Role.ORG_ADMIN, 'course-material-admin');
+    const tutor = await makeUser(organization.id, Role.TUTOR, 'course-material-tutor');
+    const student = await makeUser(organization.id, Role.STUDENT, 'course-material-student', { identifier: 'COURSE-MATERIAL-1' });
+    const nonEnrolledStudent = await makeUser(organization.id, Role.STUDENT, 'course-material-not-enrolled', { identifier: 'COURSE-MATERIAL-2' });
+    const course = await prisma.course.create({
+      data: {
+        organizationId: organization.id,
+        code: 'COURSE-MATERIAL-1',
+        title: 'Course material visibility',
+        category: 'Testing',
+        plannedHours: 8,
+        startDate: new Date('2026-01-01T00:00:00.000Z'),
+        endDate: new Date('2027-01-01T00:00:00.000Z'),
+        status: 'PUBLISHED',
+        createdById: admin.id,
+      },
+    });
+    await prisma.courseInstructor.create({
+      data: { organizationId: organization.id, courseId: course.id, instructorId: tutor.id },
+    });
+    await prisma.enrollment.create({
+      data: { organizationId: organization.id, courseId: course.id, studentId: student.id },
+    });
+    const tutorCookie = cookieHeader(await login('tutor', organization.code!, tutor.email));
+    const studentCookie = cookieHeader(await login('students', organization.code!, 'COURSE-MATERIAL-1'));
+    const nonEnrolledCookie = cookieHeader(await login('students', organization.code!, 'COURSE-MATERIAL-2'));
+
+    const createAndPublish = async (title: string, courseId: string) => {
+      const created = await request(app).post('/api/notes').set('Cookie', tutorCookie).send({
+        title, subject: 'Testing', description: 'Published course material.', courseId,
+      });
+      expect(created.status).toBe(201);
+      const noteId = created.body.data.note.id as string;
+      expect((await request(app).post(`/api/notes/${noteId}/publish`).set('Cookie', tutorCookie)).status).toBe(200);
+      return noteId;
+    };
+    const courseNoteId = await createAndPublish('Enrolled course material', course.id);
+    expect((await request(app).post('/api/notes').set('Cookie', tutorCookie).send({
+      title: 'Published without course', subject: 'Testing', description: 'Must be linked to a course.', published: true,
+    })).status).toBe(400);
+    const unassignedDraft = await request(app).post('/api/notes').set('Cookie', tutorCookie).send({
+      title: 'Unassigned organization material', subject: 'Testing', description: 'Draft content.',
+    });
+    expect(unassignedDraft.status).toBe(201);
+    const unassignedNoteId = unassignedDraft.body.data.note.id as string;
+    expect((await request(app).post(`/api/notes/${unassignedNoteId}/publish`).set('Cookie', tutorCookie)).status).toBe(400);
+    const draftResponse = await request(app).post('/api/notes').set('Cookie', tutorCookie).send({
+      title: 'Unpublished course material', subject: 'Testing', description: 'Draft content.', courseId: course.id,
+    });
+    expect(draftResponse.status).toBe(201);
+    const draftNoteId = draftResponse.body.data.note.id as string;
+
+    const defaultList = await request(app).get('/api/notes').set('Cookie', studentCookie);
+    expect(defaultList.body.data.notes.map((note: { id: string }) => note.id)).toEqual([courseNoteId]);
+    expect((await request(app).get(`/api/notes/${courseNoteId}/view`).set('Cookie', studentCookie)).status).toBe(200);
+    expect((await request(app).get(`/api/notes/${unassignedNoteId}/view`).set('Cookie', studentCookie)).status).toBe(404);
+    expect((await request(app).put(`/api/notes/${unassignedNoteId}/saved`).set('Cookie', studentCookie)).status).toBe(404);
+    expect((await request(app).get(`/api/notes/${draftNoteId}/view`).set('Cookie', studentCookie)).status).toBe(404);
+    expect((await request(app).get('/api/notes').set('Cookie', nonEnrolledCookie)).body.data.notes).toHaveLength(0);
+    expect((await request(app).get(`/api/notes/${courseNoteId}/view`).set('Cookie', nonEnrolledCookie)).status).toBe(404);
+    expect(await prisma.notification.findFirst({
+      where: { organizationId: organization.id, userId: student.id, title: 'New study material published' },
+    })).not.toBeNull();
+    expect(await prisma.notification.findFirst({
+      where: { organizationId: organization.id, userId: nonEnrolledStudent.id, title: 'New study material published' },
+    })).toBeNull();
+  });
+
   it('enforces authorship, role access, published-only student view, and inline view auditing', async () => {
     const first = await makeOrganization('notes-a');
     const second = await makeOrganization('notes-b');
     const admin = await makeUser(first.id, Role.ORG_ADMIN, 'notes-admin');
     const instructor = await makeUser(first.id, Role.TUTOR, 'notes-author-tutor');
-    await makeUser(first.id, Role.TUTOR, 'notes-tutor');
+    const tutor = await makeUser(first.id, Role.TUTOR, 'notes-tutor');
     const student = await makeUser(first.id, Role.STUDENT, 'notes-student', { identifier: 'NOTE-STUDENT-1' });
     const otherAdmin = await makeUser(second.id, Role.ORG_ADMIN, 'notes-other-admin');
+    const firstCourse = await prisma.course.create({
+      data: {
+        organizationId: first.id, code: `${prefix}-NOTES-A`, title: 'Notes A', category: 'Testing', plannedHours: 8,
+        startDate: new Date('2026-01-01T00:00:00.000Z'), endDate: new Date('2027-01-01T00:00:00.000Z'),
+        status: 'PUBLISHED', createdById: admin.id,
+      },
+    });
+    const secondCourse = await prisma.course.create({
+      data: {
+        organizationId: second.id, code: `${prefix}-NOTES-B`, title: 'Notes B', category: 'Testing', plannedHours: 8,
+        startDate: new Date('2026-01-01T00:00:00.000Z'), endDate: new Date('2027-01-01T00:00:00.000Z'),
+        status: 'PUBLISHED', createdById: otherAdmin.id,
+      },
+    });
+    await prisma.courseInstructor.createMany({
+      data: [instructor, tutor].map(({ id }) => ({ organizationId: first.id, courseId: firstCourse.id, instructorId: id })),
+    });
     const adminCookie = cookieHeader(await login('org-admin', first.code!, admin.email));
     const instructorCookie = cookieHeader(await login('tutors', first.code!, instructor.email));
     const tutorCookie = cookieHeader(await login('tutor', first.code!, `${prefix}-notes-tutor@example.test`));
     const studentCookie = cookieHeader(await login('students', first.code!, 'NOTE-STUDENT-1'));
     const otherCookie = cookieHeader(await login('org-admin', second.code!, otherAdmin.email));
 
-    const tutorNote = await createNote(tutorCookie, { title: 'Tutor published image', published: true, filename: 'tutor.png' });
-    const instructorNote = await createNote(instructorCookie, { title: 'Tutor draft' });
-    const adminNote = await createNote(adminCookie, { title: 'Admin draft' });
-    const otherNote = await createNote(otherCookie, { title: 'Other organization published', published: true, filename: 'other.png' });
+    const tutorNote = await createNote(tutorCookie, { title: 'Tutor published image', courseId: firstCourse.id, published: true, filename: 'tutor.png' });
+    const instructorNote = await createNote(instructorCookie, { title: 'Tutor draft', courseId: firstCourse.id });
+    const adminNote = await createNote(adminCookie, { title: 'Admin draft', courseId: firstCourse.id });
+    const otherNote = await createNote(otherCookie, { title: 'Other organization published', courseId: secondCourse.id, published: true, filename: 'other.png' });
     expect(tutorNote.status).toBe(201);
     expect(instructorNote.status).toBe(201);
     expect(adminNote.status).toBe(201);
@@ -395,6 +483,7 @@ describe('Checkpoint 1B protected notes', () => {
     expect((await request(app).delete(`/api/notes/${instructorNoteId}`).set('Cookie', tutorCookie)).status).toBe(403);
     expect((await request(app).patch(`/api/notes/${tutorNoteId}`).set('Cookie', tutorCookie).send({ title: 'Tutor edited own note' })).status).toBe(200);
     expect((await request(app).patch(`/api/notes/${tutorNoteId}`).set('Cookie', adminCookie).send({ title: 'Admin edited any note' })).status).toBe(200);
+    expect((await request(app).patch(`/api/notes/${tutorNoteId}`).set('Cookie', tutorCookie).send({ courseId: null })).status).toBe(400);
     expect((await request(app).post(`/api/notes/${instructorNoteId}/publish`).set('Cookie', instructorCookie)).status).toBe(200);
 
     const studentList = await request(app).get('/api/notes').set('Cookie', studentCookie);
@@ -409,20 +498,16 @@ describe('Checkpoint 1B protected notes', () => {
     });
     expect(JSON.stringify(tutorList.body)).not.toContain(instructor.name);
     const browseAll = await request(app).get('/api/notes?saved=all').set('Cookie', studentCookie);
-    expect(browseAll.body.data.notes.map((note: { id: string }) => note.id)).toContain(tutorNoteId);
+    expect(browseAll.body.data.notes.map((note: { id: string }) => note.id)).not.toContain(tutorNoteId);
     expect(browseAll.body.data.notes.map((note: { id: string }) => note.id)).not.toContain(adminNoteId);
     expect(JSON.stringify(studentList.body)).not.toContain('/api/notes/');
     expect((await request(app).get(`/api/notes/${adminNoteId}/view`).set('Cookie', studentCookie)).status).toBe(404);
     expect((await request(app).get(`/api/notes/${otherNoteId}/view`).set('Cookie', studentCookie)).status).toBe(404);
 
     const studentView = await request(app).get(`/api/notes/${tutorNoteId}/view`).set('Cookie', studentCookie);
-    expect(studentView.status).toBe(200);
-    expect(studentView.headers['cache-control']).toBe('no-store');
-    expect(studentView.headers['content-disposition']).toContain('inline');
-    expect(studentView.headers['x-content-type-options']).toBe('nosniff');
-    expect(studentView.body.toString()).toBe('phase 1b test file');
-    expect(await prisma.noteView.count({ where: { organizationId: first.id, noteId: tutorNoteId, userId: student.id } })).toBe(1);
-    expect(await prisma.auditLog.count({ where: { organizationId: first.id, action: 'NOTE_VIEWED', targetId: tutorNoteId, actorId: student.id } })).toBe(1);
+    expect(studentView.status).toBe(404);
+    expect(await prisma.noteView.count({ where: { organizationId: first.id, noteId: tutorNoteId, userId: student.id } })).toBe(0);
+    expect(await prisma.auditLog.count({ where: { organizationId: first.id, action: 'NOTE_VIEWED', targetId: tutorNoteId, actorId: student.id } })).toBe(0);
 
     const deniedStudentMutations = await Promise.all([
       request(app).post('/api/notes').set('Cookie', studentCookie).send({ title: 'Forbidden', subject: 'Test', description: 'No' }),
@@ -770,6 +855,8 @@ describe('PF-2 student portal APIs', () => {
     expect((await request(app).patch(`/api/portal/manage/library/${pdfItemId}`).set('Cookie', tutorCookie).send({ published: true })).status).toBe(200);
     const bookList = await request(app).get('/api/portal/student/library?search=Science%20PDF%20sample').set('Cookie', studentCookie);
     expect(bookList.body.data.items).toEqual([expect.objectContaining({ id: pdfItemId, kind: 'BOOK' })]);
+    expect((await request(app).get('/api/portal/student/library?kind=DOCUMENT').set('Cookie', studentCookie))
+      .body.data.items).toHaveLength(0);
     expect((await request(app).put(`/api/portal/student/library/${pdfItemId}/saved`).set('Cookie', studentCookie)).status).toBe(200);
     const saved = await request(app).get('/api/portal/student/library?saved=true').set('Cookie', studentCookie);
     expect(saved.body.data.items[0]).toMatchObject({ id: pdfItemId, saved: true });
@@ -801,6 +888,8 @@ describe('PF-2 student portal APIs', () => {
     expect(book.status).toBe(201);
     const bookId = book.body.data.item.id as string;
     await request(app).patch(`/api/portal/manage/library/${bookId}`).set('Cookie', tutorCookie).send({ published: true }).expect(200);
+    expect((await request(app).patch(`/api/portal/manage/library/${bookId}`).set('Cookie', tutorCookie)
+      .send({ courseId: null })).status).toBe(400);
     const referenceBooks = await request(app).get('/api/portal/student/library?kind=BOOK&search=Published%20reference%20book').set('Cookie', studentCookie);
     expect(referenceBooks.status).toBe(200);
     expect(referenceBooks.body.data.items).toEqual([expect.objectContaining({ id: bookId, kind: 'BOOK', hasCover: true })]);

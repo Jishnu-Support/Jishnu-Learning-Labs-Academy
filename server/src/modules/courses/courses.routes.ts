@@ -1,11 +1,15 @@
 import { Router } from 'express';
+import multer from 'multer';
 import { Role } from '@prisma/client';
 import { authenticate, requireOrganization, requireRoles } from '../../middleware/authenticate.js';
-import { validateBody, validateParams } from '../../middleware/validate.js';
+import { validateBody, validateParams, validateQuery } from '../../middleware/validate.js';
 import { selectActiveOrganizationForSuperAdmin } from '../../middleware/super-admin-organization.js';
 import * as controller from './courses.controller.js';
+import * as learningController from '../learning/learning.controller.js';
+import { studentAssessmentListSchema } from '../learning/learning.schemas.js';
 import {
   courseIdSchema,
+  courseSyllabusSchema,
   createCourseSchema,
   createTopicSchema,
   enrollmentIdSchema,
@@ -17,6 +21,7 @@ import {
 
 const courseEditors = [Role.ORG_ADMIN, Role.TUTOR] as const;
 const studentRouter = Router();
+const syllabusUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
 
 export const coursesRouter = Router();
 coursesRouter.use(authenticate, requireOrganization, requireRoles(...courseEditors));
@@ -28,6 +33,11 @@ coursesRouter.post('/:courseId/enrollments/:enrollmentId/approve', validateParam
 coursesRouter.post('/:courseId/topics', validateParams(courseIdSchema), validateBody(createTopicSchema), controller.addTopic);
 coursesRouter.patch('/:courseId/topics/reorder', validateParams(courseIdSchema), validateBody(reorderTopicsSchema), controller.reorderTopics);
 coursesRouter.patch('/:courseId/topics/:topicId', validateParams(topicIdSchema), validateBody(updateTopicSchema), controller.updateTopic);
+coursesRouter.get('/:courseId/syllabus', validateParams(courseIdSchema), controller.getSyllabus);
+coursesRouter.post('/:courseId/syllabus/document', validateParams(courseIdSchema), syllabusUpload.single('file'), controller.uploadSyllabusDocument);
+coursesRouter.delete('/:courseId/syllabus/document', validateParams(courseIdSchema), controller.removeSyllabusDocument);
+coursesRouter.get('/:courseId/syllabus/document', validateParams(courseIdSchema), controller.viewSyllabusDocument);
+coursesRouter.put('/:courseId/syllabus', validateParams(courseIdSchema), validateBody(courseSyllabusSchema), controller.saveSyllabus);
 coursesRouter.get('/:courseId', validateParams(courseIdSchema), controller.get);
 coursesRouter.patch('/:courseId', validateParams(courseIdSchema), validateBody(updateCourseSchema), controller.update);
 coursesRouter.post('/:courseId/publish', validateParams(courseIdSchema), controller.publish);
@@ -38,6 +48,9 @@ studentRouter.get('/browse', controller.studentBrowse);
 studentRouter.get('/enrolled', controller.studentEnrolled);
 studentRouter.post('/:courseId/enroll', validateParams(courseIdSchema), controller.studentEnroll);
 studentRouter.post('/:courseId/drop', validateParams(courseIdSchema), controller.studentDrop);
+studentRouter.get('/:courseId/assessments', validateParams(courseIdSchema), validateQuery(studentAssessmentListSchema), learningController.studentCourseAssessments);
+studentRouter.get('/:courseId/syllabus', validateParams(courseIdSchema), controller.studentSyllabus);
+studentRouter.get('/:courseId/syllabus/document', validateParams(courseIdSchema), controller.viewSyllabusDocument);
 studentRouter.get('/:courseId', validateParams(courseIdSchema), controller.studentGet);
 
 export const studentCoursesRouter = studentRouter;
@@ -60,7 +73,6 @@ superAdminCoursesRouter.post('/:courseId/enrollments/:enrollmentId/approve', val
 superAdminCoursesRouter.post('/:courseId/topics', validateParams(courseIdSchema), validateBody(createTopicSchema), controller.addTopic);
 superAdminCoursesRouter.patch('/:courseId/topics/reorder', validateParams(courseIdSchema), validateBody(reorderTopicsSchema), controller.reorderTopics);
 superAdminCoursesRouter.patch('/:courseId/topics/:topicId', validateParams(topicIdSchema), validateBody(updateTopicSchema), controller.updateTopic);
-
 export const superAdminPlatformCoursesRouter = Router();
 superAdminPlatformCoursesRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN));
 superAdminPlatformCoursesRouter.get('/', controller.listPlatform);

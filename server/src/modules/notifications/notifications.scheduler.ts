@@ -2,7 +2,7 @@ import { NotificationType } from '@prisma/client';
 import cron from 'node-cron';
 import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
-import { notifyUsers } from './notifications.service.js';
+import { notifyCourseStudents, notifyUsers } from './notifications.service.js';
 import { runSubscriptionLifecycle } from '../payments/subscriptions.scheduler.js';
 import { publishScheduledCampaigns } from './campaigns.service.js';
 
@@ -100,6 +100,29 @@ async function createAssessmentClosingReminders(now: Date) {
   }
 }
 
+async function notifyOpenedAssessments(now: Date) {
+  const assessments = await prisma.assessment.findMany({
+    where: {
+      status: 'PUBLISHED',
+      publishedAt: { not: null },
+      opensAt: { not: null, lte: now },
+      OR: [{ closesAt: null }, { closesAt: { gt: now } }],
+    },
+    select: { id: true, organizationId: true, courseId: true, title: true, kind: true, publishedAt: true },
+    take: 100,
+  });
+  for (const assessment of assessments) {
+    if (!assessment.publishedAt) continue;
+    await notifyCourseStudents(assessment.organizationId, assessment.courseId, {
+      type: NotificationType.ASSESSMENT_OPENED,
+      title: `${assessment.title} is now open`,
+      body: `${assessment.title} is now open for students.`,
+      link: `/student/courses/${assessment.courseId}/assessments`,
+      dedupeKey: `assessment:${assessment.id}:opened:${assessment.publishedAt.toISOString()}`,
+    });
+  }
+}
+
 async function cleanupExpiredNotifications() {
   await prisma.notification.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000) } } });
 }
@@ -112,6 +135,7 @@ export async function runNotificationScheduler(now = new Date()) {
     acquired = await acquireLock();
     if (!acquired) return;
     await createSessionReminders(now);
+    await notifyOpenedAssessments(now);
     await createAssessmentClosingReminders(now);
     await publishScheduledCampaigns(now);
     await runSubscriptionLifecycle(now);

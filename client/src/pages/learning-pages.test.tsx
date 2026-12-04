@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthContext, type CurrentUser } from '../auth/auth-context';
 import { api } from '../lib/api';
-import { StudentPracticePage } from './learning-pages';
+import { StudentAssessmentsPage, StudentPracticePage } from './learning-pages';
 
 vi.mock('../lib/api', () => ({
   api: vi.fn(),
@@ -158,5 +158,174 @@ describe('StudentPracticePage', () => {
     expect(screen.getByRole('textbox', { name: 'Your answer' })).toBeInTheDocument();
     expect(window.sessionStorage.getItem('jll-practice-active:student-1:course-1')).toBe('session-resume');
     expect(vi.mocked(api)).toHaveBeenCalledWith('/learning/student/practice-sessions/session-resume');
+  });
+});
+
+describe('StudentAssessmentsPage', () => {
+  it('shows an expired assessment as missed in Completed with answer review available', async () => {
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path !== '/student/courses/course-1/assessments?type=mock') throw new Error(`Unexpected API request: ${path}`);
+      return {
+        assessments: [{
+          id: 'assessment-1',
+          title: 'Published assessment past its close date',
+          status: 'PUBLISHED',
+          kind: 'MOCK_TEST',
+          availability: 'CLOSED',
+          attempts: [],
+          maxAttempts: 1,
+          totalMarks: 10,
+          durationMinutes: 30,
+          sequenceOrder: 1,
+          progressionLocked: false,
+          locked: false,
+          course: { id: 'course-1', code: 'COURSE-1', title: 'Course One' },
+        }],
+      };
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={{ user: student, loading: false, logout: vi.fn() }}>
+          <MemoryRouter><StudentAssessmentsPage embeddedCourseId="course-1" /></MemoryRouter>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Completed' }));
+    expect(await screen.findByRole('heading', { name: 'Published assessment past its close date' })).toBeInTheDocument();
+    expect(screen.getByText('Missed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'View Answers' })).toBeEnabled();
+  });
+
+  it('shows a live scheduled lock and keeps start disabled until the IST opening time', async () => {
+    const opensAt = new Date(Date.now() + 60 * 60_000).toISOString();
+    const closesAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path !== '/student/courses/course-1/assessments?type=mock') throw new Error(`Unexpected API request: ${path}`);
+      return {
+        assessments: [{
+          id: 'assessment-scheduled',
+          title: 'Scheduled Mock Test',
+          status: 'PUBLISHED',
+          kind: 'MOCK_TEST',
+          opensAt,
+          closesAt,
+          availability: 'UPCOMING',
+          attempts: [],
+          maxAttempts: 1,
+          totalMarks: 10,
+          durationMinutes: 30,
+          sequenceOrder: 1,
+          progressionLocked: false,
+          locked: false,
+          course: { id: 'course-1', code: 'COURSE-1', title: 'Course One' },
+        }],
+      };
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={{ user: student, loading: false, logout: vi.fn() }}>
+          <MemoryRouter><StudentAssessmentsPage embeddedCourseId="course-1" /></MemoryRouter>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Upcoming' }));
+    expect(await screen.findByRole('heading', { name: 'Scheduled Mock Test' })).toBeInTheDocument();
+    expect(screen.getByText(/Locked · Opens on/)).toBeInTheDocument();
+    expect(screen.getByText(/Opens in \d{2}:\d{2}:\d{2}/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start Test' })).toBeDisabled();
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
+  it('automatically enables a scheduled assessment at its opening time without refetching', async () => {
+    const opensAt = new Date(Date.now() + 1_500).toISOString();
+    const closesAt = new Date(Date.now() + 90_000).toISOString();
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path !== '/student/courses/course-1/assessments?type=mock') throw new Error(`Unexpected API request: ${path}`);
+      return {
+        assessments: [{
+          id: 'assessment-auto-open',
+          title: 'Automatic opening Mock Test',
+          status: 'PUBLISHED',
+          kind: 'MOCK_TEST',
+          opensAt,
+          closesAt,
+          availability: 'UPCOMING',
+          attempts: [],
+          maxAttempts: 1,
+          totalMarks: 10,
+          durationMinutes: 30,
+          sequenceOrder: 1,
+          progressionLocked: false,
+          locked: false,
+          course: { id: 'course-1', code: 'COURSE-1', title: 'Course One' },
+        }],
+      };
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={{ user: student, loading: false, logout: vi.fn() }}>
+          <MemoryRouter><StudentAssessmentsPage embeddedCourseId="course-1" /></MemoryRouter>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Automatic opening Mock Test' }, { timeout: 5_000 })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Automatic opening Mock Test' })).not.toBeInTheDocument(), { timeout: 5_000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(await screen.findByRole('heading', { name: 'Automatic opening Mock Test' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start Test' })).toBeEnabled();
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads Final Review tests separately and shows the Open state', async () => {
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path === '/student/courses/course-1/assessments?type=mock') {
+        return { serverNow: new Date().toISOString(), assessments: [] };
+      }
+      if (path === '/student/courses/course-1/assessments?type=final') {
+        return {
+          serverNow: new Date().toISOString(),
+          assessments: [{
+            id: 'final-review-1',
+            title: 'Final Review Test',
+            status: 'PUBLISHED',
+            kind: 'FINAL_REVIEW',
+            availability: 'OPEN',
+            attempts: [],
+            maxAttempts: 1,
+            totalMarks: 20,
+            durationMinutes: 45,
+            sequenceOrder: 0,
+            progressionLocked: false,
+            locked: false,
+            course: { id: 'course-1', code: 'COURSE-1', title: 'Course One' },
+          }],
+        };
+      }
+      throw new Error(`Unexpected API request: ${path}`);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={{ user: student, loading: false, logout: vi.fn() }}>
+          <MemoryRouter><StudentAssessmentsPage embeddedCourseId="course-1" /></MemoryRouter>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Final Review Assessment' }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/student/courses/course-1/assessments?type=final'));
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(await screen.findByRole('heading', { name: 'Final Review Test' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start Test' })).toBeEnabled();
   });
 });

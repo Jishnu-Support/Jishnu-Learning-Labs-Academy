@@ -5,12 +5,19 @@ import {
   EnrollmentStatus,
   ExpertSessionStatus,
   LearnerCategory,
+  NotificationType,
   Prisma,
   Role,
+  SyllabusStatus,
 } from '@prisma/client';
+import { basename, extname } from 'node:path';
+import type { Express } from 'express';
 import { env } from '../../config/env.js';
+import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
+import { localDiskStorage } from '../notes/storage.service.js';
+import { notifyAfterCommit, notifyCourseStudents } from '../notifications/notifications.service.js';
 
 type CourseInput = {
   code: string;
@@ -199,6 +206,210 @@ export async function listAssignableInstructors(organizationId: string, actorId:
 
 export async function getManagedCourse(organizationId: string, userId: string, role: Role, courseId: string) {
   return managedCourse(organizationId, userId, role, courseId);
+}
+
+export async function getCourseSyllabus(organizationId: string, userId: string, role: Role, courseId: string) {
+  if (role !== Role.TUTOR && role !== Role.ORG_ADMIN) throw new HttpError(403, 'Only Tutors and organization administrators can manage syllabi');
+  await managedCourse(organizationId, userId, role, courseId);
+  return prisma.courseSyllabus.findUnique({
+    where: { organizationId_courseId: { organizationId, courseId } },
+    select: { id: true, courseId: true, content: true, documentOriginalName: true, status: true, updatedAt: true },
+  });
+}
+
+export async function saveCourseSyllabus(
+  organizationId: string,
+  userId: string,
+  role: Role,
+  courseId: string,
+  input: { content: string; status: SyllabusStatus },
+) {
+  if (role !== Role.TUTOR && role !== Role.ORG_ADMIN) throw new HttpError(403, 'Only Tutors and organization administrators can manage syllabi');
+  const course = await managedCourse(organizationId, userId, role, courseId);
+  const current = await prisma.courseSyllabus.findUnique({
+    where: { organizationId_courseId: { organizationId, courseId } },
+    select: { id: true, status: true, documentStorageKey: true },
+  });
+  if (!input.content.trim() && !current?.documentStorageKey) {
+    throw new HttpError(400, 'Add syllabus content or upload a PDF before saving or publishing');
+  }
+  const syllabus = await prisma.$transaction(async (tx) => {
+    const updated = await tx.courseSyllabus.upsert({
+      where: { organizationId_courseId: { organizationId, courseId } },
+      create: { organizationId, courseId, content: input.content, status: input.status },
+      update: { content: input.content, status: input.status },
+      select: { id: true, courseId: true, content: true, documentOriginalName: true, status: true, updatedAt: true },
+    });
+    const action = input.status === SyllabusStatus.PUBLISHED
+      ? 'COURSE_SYLLABUS_PUBLISHED'
+      : current?.status === SyllabusStatus.PUBLISHED
+        ? 'COURSE_SYLLABUS_UNPUBLISHED'
+        : 'COURSE_SYLLABUS_SAVED';
+    await audit(tx, organizationId, userId, action, 'CourseSyllabus', updated.id, {
+      courseId,
+      status: input.status,
+    });
+    return updated;
+  });
+  if (input.status === SyllabusStatus.PUBLISHED) {
+    await notifyAfterCommit(() => notifyCourseStudents(organizationId, courseId, {
+      type: NotificationType.CONTENT_PUBLISHED,
+      title: 'Course syllabus published',
+      body: `The syllabus for ${course.title} is now available.`,
+      link: `/student/courses/${courseId}/syllabus`,
+      groupKey: `course:${courseId}:content`,
+      dedupeKey: `course-syllabus:${syllabus.id}:${syllabus.updatedAt.toISOString()}`,
+    }), 'course syllabus publication');
+  }
+  return syllabus;
+}
+
+async function removeSyllabusFile(storageKey: string, courseId: string) {
+  try {
+    await localDiskStorage.remove(storageKey);
+  } catch (error) {
+    logger.error({ err: error, courseId }, 'Could not remove replaced course syllabus file');
+  }
+}
+
+export async function uploadCourseSyllabusDocument(
+  organizationId: string,
+  userId: string,
+  role: Role,
+  courseId: string,
+  file: Express.Multer.File | undefined,
+) {
+  if (role !== Role.TUTOR && role !== Role.ORG_ADMIN) throw new HttpError(403, 'Only Tutors and organization administrators can manage syllabi');
+  if (!file) throw new HttpError(400, 'Choose a PDF syllabus file to upload');
+  await managedCourse(organizationId, userId, role, courseId);
+  const extension = extname(file.originalname).toLowerCase();
+  if (extension !== '.pdf' || file.mimetype.toLowerCase() !== 'application/pdf'
+    || file.buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    throw new HttpError(400, 'Upload a valid PDF file with a matching extension and MIME type');
+  }
+  if (file.size > 20 * 1024 * 1024) throw new HttpError(413, 'Syllabus PDFs must be 20 MB or smaller');
+  const originalName = basename(file.originalname.replaceAll('\\', '/')).replace(/[\r\n"]/g, '').slice(0, 255);
+  if (!originalName) throw new HttpError(400, 'The uploaded file must have a valid filename');
+
+  const current = await prisma.courseSyllabus.findUnique({
+    where: { organizationId_courseId: { organizationId, courseId } },
+    select: { id: true, documentStorageKey: true },
+  });
+  const storageKey = await localDiskStorage.save(file.buffer, '.pdf');
+  let syllabus;
+  try {
+    syllabus = await prisma.$transaction(async (tx) => {
+      const updated = await tx.courseSyllabus.upsert({
+        where: { organizationId_courseId: { organizationId, courseId } },
+        create: {
+          organizationId,
+          courseId,
+          content: '',
+          status: SyllabusStatus.DRAFT,
+          documentStorageKey: storageKey,
+          documentOriginalName: originalName,
+          documentMimeType: 'application/pdf',
+        },
+        update: {
+          status: SyllabusStatus.DRAFT,
+          documentStorageKey: storageKey,
+          documentOriginalName: originalName,
+          documentMimeType: 'application/pdf',
+        },
+        select: { id: true, courseId: true, content: true, documentOriginalName: true, status: true, updatedAt: true },
+      });
+      await audit(tx, organizationId, userId, 'COURSE_SYLLABUS_DOCUMENT_UPLOADED', 'CourseSyllabus', updated.id, {
+        courseId,
+        originalName,
+      });
+      return updated;
+    });
+  } catch (error) {
+    await removeSyllabusFile(storageKey, courseId);
+    throw error;
+  }
+  if (current?.documentStorageKey) await removeSyllabusFile(current.documentStorageKey, courseId);
+  return syllabus;
+}
+
+export async function removeCourseSyllabusDocument(organizationId: string, userId: string, role: Role, courseId: string) {
+  if (role !== Role.TUTOR && role !== Role.ORG_ADMIN) throw new HttpError(403, 'Only Tutors and organization administrators can manage syllabi');
+  await managedCourse(organizationId, userId, role, courseId);
+  const current = await prisma.courseSyllabus.findUnique({
+    where: { organizationId_courseId: { organizationId, courseId } },
+    select: { id: true, content: true, status: true, documentStorageKey: true },
+  });
+  if (!current?.documentStorageKey) throw new HttpError(404, 'No syllabus document is uploaded');
+  const syllabus = await prisma.$transaction(async (tx) => {
+    const updated = await tx.courseSyllabus.update({
+      where: { organizationId_courseId: { organizationId, courseId } },
+      data: {
+        documentStorageKey: null,
+        documentOriginalName: null,
+        documentMimeType: null,
+        ...(!current.content.trim() ? { status: SyllabusStatus.DRAFT } : {}),
+      },
+      select: { id: true, courseId: true, content: true, documentOriginalName: true, status: true, updatedAt: true },
+    });
+    await audit(tx, organizationId, userId, 'COURSE_SYLLABUS_DOCUMENT_REMOVED', 'CourseSyllabus', updated.id, { courseId });
+    return updated;
+  });
+  await removeSyllabusFile(current.documentStorageKey, courseId);
+  return syllabus;
+}
+
+export async function openCourseSyllabusDocument(organizationId: string, userId: string, role: Role, courseId: string) {
+  let syllabus;
+  if (role === Role.STUDENT) {
+    const enrollment = await prisma.enrollment.findFirst({
+      where: {
+        organizationId,
+        courseId,
+        studentId: userId,
+        status: EnrollmentStatus.ACTIVE,
+        course: { organizationId, status: CourseStatus.PUBLISHED },
+      },
+      select: { id: true },
+    });
+    if (!enrollment) throw new HttpError(404, 'Course enrollment not found');
+    syllabus = await prisma.courseSyllabus.findFirst({
+      where: { organizationId, courseId, status: SyllabusStatus.PUBLISHED },
+      select: { documentStorageKey: true, documentOriginalName: true, documentMimeType: true },
+    });
+  } else {
+    if (role !== Role.TUTOR && role !== Role.ORG_ADMIN) throw new HttpError(403, 'Only Tutors and organization administrators can view syllabi');
+    await managedCourse(organizationId, userId, role, courseId);
+    syllabus = await prisma.courseSyllabus.findUnique({
+      where: { organizationId_courseId: { organizationId, courseId } },
+      select: { documentStorageKey: true, documentOriginalName: true, documentMimeType: true },
+    });
+  }
+  if (!syllabus?.documentStorageKey || !syllabus.documentOriginalName || syllabus.documentMimeType !== 'application/pdf') {
+    throw new HttpError(404, 'Syllabus document not found');
+  }
+  return {
+    ...(await localDiskStorage.open(syllabus.documentStorageKey)),
+    originalName: syllabus.documentOriginalName,
+    mimeType: syllabus.documentMimeType,
+  };
+}
+
+export async function getStudentCourseSyllabus(organizationId: string, studentId: string, courseId: string) {
+  const enrollment = await prisma.enrollment.findFirst({
+    where: {
+      organizationId,
+      courseId,
+      studentId,
+      status: EnrollmentStatus.ACTIVE,
+      course: { organizationId, status: CourseStatus.PUBLISHED },
+    },
+    select: { id: true },
+  });
+  if (!enrollment) throw new HttpError(404, 'Course enrollment not found');
+  return prisma.courseSyllabus.findFirst({
+    where: { organizationId, courseId, status: SyllabusStatus.PUBLISHED },
+    select: { courseId: true, content: true, documentOriginalName: true, status: true, updatedAt: true },
+  });
 }
 
 export async function createCourse(organizationId: string, actorId: string, role: Role, input: CourseInput) {

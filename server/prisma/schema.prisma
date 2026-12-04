@@ -90,6 +90,7 @@ enum NotificationType {
   SESSION_SCHEDULED
   SESSION_REMINDER
   ASSESSMENT_PUBLISHED
+  ASSESSMENT_OPENED
   ASSESSMENT_CLOSING
   ASSESSMENT_RESULTS
   ACCOUNT_PENDING
@@ -178,6 +179,11 @@ enum CourseStatus {
   DRAFT
   PUBLISHED
   ARCHIVED
+}
+
+enum SyllabusStatus {
+  DRAFT
+  PUBLISHED
 }
 
 enum EnrollmentStatus {
@@ -381,6 +387,7 @@ model Organization {
   auditLogs                    AuditLog[]
   batches                      Batch[]
   courses                      Course[]
+  courseSyllabi                CourseSyllabus[]
   courseInstructors            CourseInstructor[]
   enrollments                  Enrollment[]
   courseTopics                 CourseTopic[]
@@ -438,6 +445,7 @@ model Organization {
 model User {
   id                              String                        @id @default(cuid())
   organizationId                  String?
+  username                        String?                       @unique
   email                           String
   passwordHash                    String
   name                            String
@@ -877,6 +885,7 @@ model Course {
   createdBySuperAdmin          User?                          @relation("PlatformCourseCreator", fields: [createdBySuperAdminId], references: [id], onDelete: SetNull)
   instructors                  CourseInstructor[]
   topics                       CourseTopic[]
+  syllabus                     CourseSyllabus?
   enrollments                  Enrollment[]
   notes                        Note[]
   mediaItems                   MediaItem[]
@@ -906,6 +915,24 @@ model Course {
   @@index([organizationId, status, updatedAt])
   @@index([organizationId, createdById, status, updatedAt])
   @@index([organizationId, learnerCategory, status])
+}
+
+model CourseSyllabus {
+  id                   String         @id @default(cuid())
+  organizationId       String
+  courseId             String
+  content              String         @db.Text
+  documentStorageKey   String?
+  documentOriginalName String?
+  documentMimeType     String?
+  status               SyllabusStatus @default(DRAFT)
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+  organization         Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  course               Course         @relation(fields: [organizationId, courseId], references: [organizationId, id], onDelete: Cascade)
+
+  @@unique([organizationId, courseId])
+  @@index([organizationId, status])
 }
 
 model CourseInstructor {
@@ -982,6 +1009,7 @@ model Assessment {
   answerReviewAllowed Boolean                      @default(true)
   weight              Float?
   publishedSnapshot   Json?
+  publishedAt         DateTime?
   resultsReleasedAt   DateTime?
   status              AssessmentStatus             @default(DRAFT)
   kind                AssessmentKind               @default(MOCK_TEST)

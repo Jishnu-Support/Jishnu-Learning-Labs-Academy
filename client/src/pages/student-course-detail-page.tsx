@@ -59,9 +59,16 @@ type PreferredTutor = {
   id: string; name: string;
   ratingSummary: { averageRating: number | null; reviewCount: number };
 };
+type PublishedSyllabus = {
+  content: string;
+  documentOriginalName: string | null;
+  status: 'PUBLISHED';
+  updatedAt: string;
+};
 
 const courseTabs = [
   { key: 'overview', label: 'Overview' },
+  { key: 'syllabus', label: 'Published syllabus' },
   { key: 'materials', label: 'Study material' },
   { key: 'youtube', label: 'Youtube links' },
   { key: 'videos', label: 'Videos' },
@@ -140,6 +147,11 @@ export function StudentCourseDetailPage() {
     queryFn: () => api<{ items: CourseMedia[] }>(`/student/media?courseId=${encodeURIComponent(courseId)}`),
     enabled: Boolean(activeEnrollment && ['youtube', 'videos', 'audios'].includes(activeTab)),
   });
+  const syllabus = useQuery({
+    queryKey: ['student-course-syllabus', courseId],
+    queryFn: () => api<{ syllabus: PublishedSyllabus | null }>(`/student/courses/${encodeURIComponent(courseId)}/syllabus`),
+    enabled: Boolean(activeEnrollment && activeTab === 'syllabus'),
+  });
   useEffect(() => {
     if (!isTab && courseId) navigate(`/student/courses/${encodeURIComponent(courseId)}/${legacyTab ?? 'overview'}`, { replace: true });
   }, [courseId, isTab, legacyTab, navigate]);
@@ -192,6 +204,26 @@ export function StudentCourseDetailPage() {
         </div>;
       case 'youtube':
         return mediaContent('Youtube links', media.data?.items.filter((item) => item.source === 'YOUTUBE') ?? []);
+      case 'syllabus':
+        return <section className="card course-section">
+          <h2>Published syllabus</h2>
+          {syllabus.isLoading && <p className="loading">Loading syllabus…</p>}
+          {syllabus.isError && <p className="notice notice-error" role="alert">{errorText(syllabus.error)}</p>}
+          {syllabus.data?.syllabus
+            ? <>
+              {syllabus.data.syllabus.content && <div className="course-syllabus-content">{syllabus.data.syllabus.content}</div>}
+              {syllabus.data.syllabus.documentOriginalName && <div className="course-syllabus-document">
+                <p><strong>Uploaded syllabus:</strong> {syllabus.data.syllabus.documentOriginalName}</p>
+                <iframe
+                  className="course-syllabus-document-frame"
+                  title="Published course syllabus"
+                  src={`${apiUrl}/student/courses/${encodeURIComponent(courseId)}/syllabus/document`}
+                />
+              </div>}
+              {!syllabus.data.syllabus.content && !syllabus.data.syllabus.documentOriginalName && <div className="empty-state"><p>Syllabus not published yet</p></div>}
+            </>
+            : syllabus.data && <div className="empty-state"><p>Syllabus not published yet</p></div>}
+        </section>;
       case 'videos':
         return mediaContent('Videos', media.data?.items.filter((item) => item.type === 'VIDEO' && item.source !== 'YOUTUBE') ?? []);
       case 'audios':

@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/auth-context';
 import { Field } from '../components/field';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
 import { Button } from '../components/ui/button';
-import { ApiError, api } from '../lib/api';
+import { ApiError, api, apiUrl } from '../lib/api';
 import type { Role } from '../types';
 import { NotesPage } from './notes-page';
 import { MediaPage } from './media-page';
@@ -48,6 +48,7 @@ type CourseAssessmentReport = {
 
 const tutorCourseTabs = [
   { key: 'overview', label: 'Overview' },
+  { key: 'syllabus', label: 'Syllabus' },
   { key: 'materials', label: 'Publish Study Material' },
   { key: 'youtube', label: 'YouTube Links' },
   { key: 'video', label: 'Video' },
@@ -56,6 +57,90 @@ const tutorCourseTabs = [
   { key: 'practice', label: 'Practice Q/A' },
   { key: 'assessment', label: 'Assessment' },
 ] as const;
+
+function CourseSyllabusEditor({ apiBase, courseId }: { apiBase: string; courseId: string }) {
+  const queryClient = useQueryClient();
+  const [content, setContent] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const syllabus = useQuery({
+    queryKey: ['course-syllabus', apiBase, courseId],
+    queryFn: () => api<{ syllabus: { content: string; documentOriginalName: string | null; status: 'DRAFT' | 'PUBLISHED'; updatedAt: string } | null }>(`${apiBase}/${courseId}/syllabus`),
+  });
+  useEffect(() => {
+    setContent(syllabus.data?.syllabus?.content ?? '');
+  }, [syllabus.data]);
+  const save = useMutation({
+    mutationFn: (status: 'DRAFT' | 'PUBLISHED') => api<{ syllabus: { content: string; status: 'DRAFT' | 'PUBLISHED'; updatedAt: string } }>(
+      `${apiBase}/${courseId}/syllabus`,
+      { method: 'PUT', body: JSON.stringify({ content, status }) },
+    ),
+    onSuccess: async (result) => {
+      setContent(result.syllabus.content);
+      await queryClient.invalidateQueries({ queryKey: ['course-syllabus', apiBase, courseId] });
+    },
+  });
+  const upload = useMutation({
+    mutationFn: () => {
+      if (!file) throw new Error('Choose a PDF syllabus file first.');
+      const body = new FormData();
+      body.append('file', file);
+      return api<{ syllabus: { content: string; status: 'DRAFT' | 'PUBLISHED'; updatedAt: string } }>(
+        `${apiBase}/${courseId}/syllabus/document`,
+        { method: 'POST', body },
+      );
+    },
+    onSuccess: async () => {
+      setFile(null);
+      await queryClient.invalidateQueries({ queryKey: ['course-syllabus', apiBase, courseId] });
+    },
+  });
+  const removeDocument = useMutation({
+    mutationFn: () => api(`${apiBase}/${courseId}/syllabus/document`, { method: 'DELETE' }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['course-syllabus', apiBase, courseId] }),
+  });
+  const hasDocument = Boolean(syllabus.data?.syllabus?.documentOriginalName);
+  return <section className="card course-section course-syllabus-editor">
+    <div className="list-heading"><div><h2>Syllabus</h2><p className="muted">Save a draft or publish it for active students enrolled in this course.</p></div>
+      {syllabus.data?.syllabus && <span className={`status-pill status-${syllabus.data.syllabus.status.toLowerCase()}`}>{syllabus.data.syllabus.status}</span>}
+    </div>
+    {syllabus.isLoading && <p className="loading">Loading syllabus…</p>}
+    {syllabus.isError && <p className="notice notice-error" role="alert">{syllabus.error instanceof ApiError ? syllabus.error.message : 'Syllabus could not be loaded.'}</p>}
+    <label className="field"><span>Syllabus content</span><textarea
+      className="input course-syllabus-input"
+      value={content}
+      onChange={(event) => setContent(event.target.value)}
+      maxLength={50000}
+      aria-label="Syllabus content"
+    /></label>
+    <label className="field">
+      <span>Upload syllabus PDF (maximum 20 MB)</span>
+      <input className="input" type="file" accept=".pdf,application/pdf" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+    </label>
+    {file && <p className="muted">Selected: {file.name}</p>}
+    {syllabus.data?.syllabus?.documentOriginalName && <div className="course-syllabus-document">
+      <div className="list-heading">
+        <p><strong>Uploaded syllabus:</strong> {syllabus.data.syllabus.documentOriginalName}</p>
+        <Button type="button" variant="secondary" disabled={removeDocument.isPending} onClick={() => removeDocument.mutate()}>Remove PDF</Button>
+      </div>
+      <iframe
+        className="course-syllabus-document-frame"
+        title="Uploaded course syllabus"
+        src={`${apiUrl}${apiBase}/${encodeURIComponent(courseId)}/syllabus/document`}
+      />
+    </div>}
+    <div className="button-row">
+      <Button type="button" variant="secondary" disabled={save.isPending || (!content.trim() && !hasDocument)} onClick={() => save.mutate('DRAFT')}>Save as Draft</Button>
+      <Button type="button" disabled={save.isPending || (!content.trim() && !hasDocument)} onClick={() => save.mutate('PUBLISHED')}>Publish</Button>
+      {syllabus.data?.syllabus?.status === 'PUBLISHED' && <Button variant="secondary" disabled={save.isPending} onClick={() => save.mutate('DRAFT')}>Unpublish</Button>}
+      <Button type="button" variant="secondary" disabled={!file || upload.isPending} onClick={() => upload.mutate()}>{upload.isPending ? 'Uploading…' : 'Upload PDF'}</Button>
+    </div>
+    {save.isError && <p className="notice notice-error" role="alert">{save.error instanceof ApiError ? save.error.message : 'Syllabus could not be saved.'}</p>}
+    {save.isSuccess && <p className="notice notice-success" role="status">Syllabus {save.data.syllabus.status === 'PUBLISHED' ? 'published' : 'saved as draft'}.</p>}
+    {upload.isError && <p className="notice notice-error" role="alert">{upload.error instanceof ApiError ? upload.error.message : 'Syllabus PDF could not be uploaded.'}</p>}
+    {upload.isSuccess && <p className="notice notice-success" role="status">Syllabus PDF uploaded and saved as draft. Publish it to make it visible to enrolled students.</p>}
+    {removeDocument.isError && <p className="notice notice-error" role="alert">{removeDocument.error instanceof ApiError ? removeDocument.error.message : 'Syllabus PDF could not be removed.'}</p>}
+  </section>;
+}
 
 function courseListPath(role: Role, organizationId?: string) {
   return role === 'ORG_ADMIN' ? '/org-admin/courses' : role === 'SUPER_ADMIN'
@@ -179,7 +264,8 @@ export function CourseDetailPage() {
 
   if (role === 'TUTOR' || role === 'SUPER_ADMIN') {
     const requestedTab = searchParams.get('tab') ?? 'overview';
-    const activeTab = tutorCourseTabs.some(({ key }) => key === requestedTab) ? requestedTab : 'overview';
+    const tabs = role === 'TUTOR' ? tutorCourseTabs : tutorCourseTabs.filter(({ key }) => key !== 'syllabus');
+    const activeTab = tabs.some(({ key }) => key === requestedTab) ? requestedTab : 'overview';
     const selectTab = (tab: string) => setSearchParams((current) => {
       const next = new URLSearchParams(current);
       next.set('tab', tab);
@@ -199,7 +285,7 @@ export function CourseDetailPage() {
               <p>{course.description || 'No description provided.'}</p>
             </div>
             <nav className="media-tabs tutor-course-tabs" role="tablist" aria-label="Course management sections">
-              {tutorCourseTabs.map(({ key, label }) => <button
+              {tabs.map(({ key, label }) => <button
                 key={key}
                 type="button"
                 role="tab"
@@ -208,6 +294,7 @@ export function CourseDetailPage() {
                 onClick={() => selectTab(key)}
               >{label}</button>)}
             </nav>
+            {activeTab === 'syllabus' && role === 'TUTOR' && <CourseSyllabusEditor apiBase={apiBase} courseId={course.id} />}
             {activeTab === 'overview' && <section className="course-overview-content">
               <article className="card course-section">
                 <h2>Course overview</h2>
@@ -290,6 +377,8 @@ export function CourseDetailPage() {
               }}>Archive</Button>}
             </div>
           </div>
+
+          <CourseSyllabusEditor apiBase={apiBase} courseId={course.id} />
 
           <section className="card course-section">
             <div className="list-heading"><h2>Topic progress</h2><strong>{progress}% covered</strong></div>

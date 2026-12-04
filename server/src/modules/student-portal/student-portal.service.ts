@@ -569,6 +569,7 @@ export async function listLibrary(actor: Actor, input: {
   search?: string; courseId?: string; category?: string; kind?: LibraryKind; saved?: 'true' | 'false';
 }) {
   const organizationId = tenantId(actor);
+  if (actor.role === Role.STUDENT && input.kind && input.kind !== LibraryKind.BOOK) return { items: [] };
   if (actor.role === Role.STUDENT && input.courseId) {
     await assertActiveCourseEnrollment(organizationId, actor.userId, input.courseId);
   }
@@ -597,12 +598,6 @@ export async function listLibrary(actor: Actor, input: {
       select: { courseId: true },
     })).map(({ courseId }) => courseId)
     : undefined;
-  const studentBatchIds = student
-    ? (await prisma.batchStudent.findMany({
-      where: { organizationId, studentId: actor.userId },
-      select: { batchId: true },
-    })).map(({ batchId }) => batchId)
-    : [];
   const tutorBatchIds = tutor
     ? (await prisma.batchInstructor.findMany({
       where: { organizationId, instructorId: actor.userId },
@@ -612,14 +607,8 @@ export async function listLibrary(actor: Actor, input: {
   const visibilityConditions = student
     ? [{
       OR: [
-        { scope: LibraryItemScope.ORGANIZATION, organizationId, published: true, courseId: { in: courseIds } },
-        ...(courseIds?.length && studentBatchIds.length
-          ? [{ scope: LibraryItemScope.ORGANIZATION, organizationId, published: true, batchAssignments: { some: { organizationId, batchId: { in: studentBatchIds } } } }]
-          : []),
-        { scope: LibraryItemScope.PLATFORM, published: true, platformCourseAssignments: { some: { organizationId, courseId: { in: courseIds } } } },
-        ...(courseIds?.length && studentBatchIds.length
-          ? [{ scope: LibraryItemScope.PLATFORM, published: true, batchAssignments: { some: { organizationId, batchId: { in: studentBatchIds } } } }]
-          : []),
+        { scope: LibraryItemScope.ORGANIZATION, organizationId, kind: LibraryKind.BOOK, published: true, courseId: { in: courseIds } },
+        { scope: LibraryItemScope.PLATFORM, kind: LibraryKind.BOOK, published: true, platformCourseAssignments: { some: { organizationId, courseId: { in: courseIds } } } },
       ],
     }]
     : tutor
@@ -678,7 +667,7 @@ export async function listLibrary(actor: Actor, input: {
     where: {
       deletedAt: null,
       ...(input.category ? { category: input.category } : {}),
-      ...(input.kind ? { kind: input.kind } : {}),
+      ...(student ? { kind: LibraryKind.BOOK } : input.kind ? { kind: input.kind } : {}),
       AND: [...visibilityConditions, ...searchConditions, ...courseFilter],
       ...(student && input.saved === 'true' ? { savedBy: { some: { organizationId, studentId: actor.userId } } } : {}),
       ...(student && input.saved === 'false' ? { savedBy: { none: { organizationId, studentId: actor.userId } } } : {}),
@@ -754,6 +743,9 @@ async function canAccessLibraryItem(actor: Actor, itemId: string) {
   if (item.scope === LibraryItemScope.ORGANIZATION && item.organizationId !== organizationId) {
     throw new HttpError(404, 'Library item not found');
   }
+  if (actor.role === Role.STUDENT && item.kind !== LibraryKind.BOOK) {
+    throw new HttpError(404, 'Reference book not found');
+  }
   if (item.scope === LibraryItemScope.PLATFORM && actor.role !== Role.SUPER_ADMIN &&
       (!organizationId || !item.platformCourseAssignments.length && !item.tutorAssignments.length && !item.batchAssignments.length)) {
     throw new HttpError(404, 'Library item not found');
@@ -785,31 +777,11 @@ async function canAccessLibraryItem(actor: Actor, itemId: string) {
       });
       const activeCourseIds = activeEnrollments.map(({ courseId }) => courseId);
       const matchingCourseId = assignedCourseIds.find((courseId) => activeCourseIds.includes(courseId));
-      const matchingBatch = item.batchAssignments.length
-        ? await prisma.batchStudent.findFirst({
-          where: {
-            organizationId,
-            studentId: actor.userId,
-            batchId: { in: item.batchAssignments.map(({ batchId }) => batchId) },
-          },
-          select: { batchId: true },
-        })
-        : null;
-      if (!matchingCourseId && (!matchingBatch || activeCourseIds.length === 0)) {
-        throw new HttpError(404, 'Library item not assigned to your enrolled courses or group');
-      }
-      if (matchingCourseId) {
-        await requireContentAccess({
-          organizationId, userId: actor.userId, role: actor.role,
-          courseId: matchingCourseId, published: item.published, freePreview: item.freePreview,
-        });
-      } else if (activeCourseIds.length && item.freePreview === false) {
-        const hasEntitledCourse = await Promise.all(activeCourseIds.map((courseId) => canAccessContent({
-          organizationId, userId: actor.userId, role: actor.role,
-          courseId, published: item.published, freePreview: false,
-        }))).then((results) => results.some(Boolean));
-        if (!hasEntitledCourse) throw new HttpError(402, 'A current course subscription is required. Open Pay My Fee to unlock access.');
-      }
+      if (!matchingCourseId) throw new HttpError(404, 'Reference book is not linked to one of your enrolled courses');
+      await requireContentAccess({
+        organizationId, userId: actor.userId, role: actor.role,
+        courseId: matchingCourseId, published: item.published, freePreview: item.freePreview,
+      });
     } else {
       const courseAccess = assignedCourseIds.length
         ? await prisma.courseInstructor.findFirst({
@@ -995,9 +967,14 @@ export async function updateLibraryItem(actor: Actor, itemId: string, input: {
       id: itemId, organizationId, scope: LibraryItemScope.ORGANIZATION, deletedAt: null,
       ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),
     },
-    select: { id: true, courseId: true },
+    select: { id: true, courseId: true, kind: true, published: true },
   });
   if (!item) throw new HttpError(404, 'Library item not found');
+  const resultingCourseId = input.courseId === undefined ? item.courseId : input.courseId;
+  const resultingPublished = input.published === undefined ? item.published : input.published;
+  if (item.kind === LibraryKind.BOOK && resultingPublished && !resultingCourseId) {
+    throw new HttpError(400, 'Link this reference book to a course before publishing it');
+  }
   const updated = await prisma.$transaction(async (tx) => {
     const result = await tx.libraryItem.update({
       where: { id: item.id },

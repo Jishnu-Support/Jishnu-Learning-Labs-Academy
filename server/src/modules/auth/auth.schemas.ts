@@ -179,8 +179,15 @@ export const tutorLoginSchema = z.object({
 });
 
 export const superAdminLoginSchema = z.object({
-  email: emailSchema,
+  identifier: z.string().trim().min(1).max(254).optional(),
+  email: emailSchema.optional(),
   password: z.string().min(1).max(128),
+}).transform(({ identifier, email, password: loginPassword }) => ({
+  identifier: identifier ?? email ?? '',
+  password: loginPassword,
+})).refine((value) => Boolean(value.identifier), {
+  message: 'Enter your username or email address',
+  path: ['identifier'],
 });
 
 export const changePasswordSchema = z.object({

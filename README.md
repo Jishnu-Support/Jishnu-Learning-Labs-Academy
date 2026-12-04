@@ -34,7 +34,7 @@ Edit `server/.env` with the local PostgreSQL connection strings. Set `DATABASE_U
 node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
 ```
 
-Put each result in a different JWT secret variable. Set `REQUIRE_ORG_APPROVAL=false` for immediate activation (the default); set it to `true` only when organization registrations should wait for Super Admin approval. Set `SUPER_ADMIN_EMAIL` and `SUPER_ADMIN_PASSWORD` for the seeded platform administrator. `SEED_PASSWORD` controls the other development accounts. `NOTE_STORAGE_DIR` defaults to `storage/notes` and `TUTOR_STORAGE_DIR` to `storage/tutors` under the server working directory; configure private absolute directories if needed. The example values are local development credentials only.
+Put each result in a different JWT secret variable. Set `REQUIRE_ORG_APPROVAL=false` for immediate activation (the default); set it to `true` only when organization registrations should wait for Super Admin approval. `SUPER_ADMIN_USERNAME`, `SUPER_ADMIN_EMAIL`, and `SUPER_ADMIN_PASSWORD` configure the platform administrator. Keep the password in a private environment variable or Easypanel secret; do not commit it. `SEED_PASSWORD` controls the other development accounts. `NOTE_STORAGE_DIR` defaults to `storage/notes` and `TUTOR_STORAGE_DIR` to `storage/tutors` under the server working directory; configure private absolute directories if needed. The example values are local development identifiers only.
 
 Tutor AI question generation is optional. To enable it, set `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, and `AZURE_OPENAI_DEPLOYMENT` together in `server/.env`; `AZURE_OPENAI_API_VERSION` defaults to `2024-10-21`. Keep the API key private. If these values are blank, the app still runs and the generation endpoint reports that the feature is not configured.
 
@@ -151,15 +151,23 @@ Browsers may block audio started without a user gesture. When that happens, the 
 
 Only use an intro audio file that you own or are licensed to use, and keep its license and attribution with the asset. Do not add a third-party audio file without confirming its redistribution and commercial-use terms.
 
-## Seed accounts (development only)
+## Seed accounts and production Super Admin bootstrap
 
-The platform administrator uses `SUPER_ADMIN_EMAIL` and `SUPER_ADMIN_PASSWORD` from `server/.env` (the example defaults are `admin@jishnu.local` and `JishnuDevOnly!2026`). Other seeded accounts use `SEED_PASSWORD`, or `JishnuDevOnly!2026` if unset. The seed prints the actual development-only credentials and organization codes in PowerShell.
+The development seed creates a platform administrator with `SUPER_ADMIN_USERNAME` (default `JIT_Admin`) and `SUPER_ADMIN_EMAIL` (default `admin@jishnu.local`). It uses `SUPER_ADMIN_PASSWORD` when set. Other seeded accounts use `SEED_PASSWORD`, or `JishnuDevOnly!2026` if unset. The seed prints its development-only credentials and organization codes in PowerShell. Do not run the development seed in production.
 
-For local development only, set `VITE_SHOW_DEMO_LOGINS=true` in `client/.env` to show the matching demo account and a fill-in button on each login page. Keep `VITE_DEMO_PASSWORD`, `VITE_DEMO_SUPER_ADMIN_EMAIL`, and `VITE_DEMO_SUPER_ADMIN_PASSWORD` in sync with the seed settings in `server/.env`. The credential panel is hidden from production builds; never use demo credentials outside local development.
+For a deployed server, set `SUPER_ADMIN_USERNAME`, `SUPER_ADMIN_EMAIL`, and `SUPER_ADMIN_PASSWORD` in Easypanel. After the application is deployed and migrations have completed, run this one-time command in the app container:
+
+```powershell
+npm run super-admin:bootstrap --workspace server
+```
+
+This command creates or updates only the Super Admin account, writes an audit entry, and never prints the password. Set the password as an Easypanel secret; the repository does not contain a production password.
+
+For local development only, set `VITE_SHOW_DEMO_LOGINS=true` in `client/.env` to show the matching demo account and a fill-in button on each login page. Keep `VITE_DEMO_PASSWORD`, `VITE_DEMO_SUPER_ADMIN_USERNAME`, and `VITE_DEMO_SUPER_ADMIN_PASSWORD` in sync with the seed settings in `server/.env`. The credential panel is hidden from production builds; never use demo credentials outside local development.
 
 | Portal | Sign-in identifier | Organization code |
 |---|---|---|
-| Super Admin | `SUPER_ADMIN_EMAIL` (default `admin@jishnu.local`) | Not required |
+| Super Admin | `SUPER_ADMIN_USERNAME` (default `JIT_Admin`) or `SUPER_ADMIN_EMAIL` | Not required |
 | Org Admin | `orgadmin@jll-demo.local` | `jll-demo` |
 | Tutor | `tutor1@jll-demo.local` (`STF-1001`), `tutor2@jll-demo.local` (`STF-1002`) | `jll-demo` |
 | Student | `STU-1001` through `STU-1006` | `jll-demo` |

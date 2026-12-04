@@ -14,7 +14,6 @@ const envSchema = z.object({
   REQUIRE_ORG_APPROVAL: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   REQUIRE_ENROLLMENT_APPROVAL: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   SHOW_PARTNER_ORG_NAME: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
-  STUDY_MATERIALS_SAVED_ONLY: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
   NOTE_STORAGE_DIR: z.string().default('storage/notes'),
   LIBREOFFICE_PATH: z.string().default('soffice'),
   TUTOR_STORAGE_DIR: z.string().default('storage/tutors'),

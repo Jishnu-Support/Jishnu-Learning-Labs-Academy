@@ -22,6 +22,10 @@ const courseFields = {
 export const courseIdSchema = z.object({ courseId: z.string().cuid() });
 export const topicIdSchema = z.object({ courseId: z.string().cuid(), topicId: z.string().cuid() });
 export const enrollmentIdSchema = z.object({ courseId: z.string().cuid(), enrollmentId: z.string().cuid() });
+export const courseSyllabusSchema = z.object({
+  content: z.string().trim().max(50000),
+  status: z.enum(['DRAFT', 'PUBLISHED']),
+});
 
 export const createCourseSchema = z.object({
   ...courseFields,

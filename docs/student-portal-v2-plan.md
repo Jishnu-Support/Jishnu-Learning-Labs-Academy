@@ -49,9 +49,8 @@ Follow `AGENTS.md` strictly. Keep the same-origin `/api` setup, organization sco
 ### Study Materials
 
 - Rename "Notes" to "Study Materials" in every portal's UI text, route labels, and docs. Tutor wording: "Publish Study Materials"; Org Admin wording: the same. The database model may remain named as-is.
-- The student's Study Materials tab defaults to showing only items saved with "Save to My List".
-- Add a clearly labelled "Browse all materials of this course" button or tab so students can find and save materials.
-- Add `STUDY_MATERIALS_SAVED_ONLY`, default `true`, so the Org Admin can open all materials.
+- Show all published Study Materials linked to the student's active course enrollments by default; keep "My List" as an explicit saved-items filter.
+- Do not show course-unassigned or out-of-enrollment materials to students.
 - Keep the view-only watermarked viewer with no download.
 
 ### Theme text contrast

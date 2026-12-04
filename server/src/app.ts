@@ -17,7 +17,9 @@ import { mediaRouter, studentMediaRouter, superAdminMediaRouter } from './module
 import { organizationAdminSettingsRouter, organizationsRouter, publicBrandRouter, superAdminOrganizationsRouter } from './modules/organizations/organizations.routes.js';
 import { tutorRouter } from './modules/tutors/tutor.routes.js';
 import { studentsRouter } from './modules/students/students.routes.js';
-import { learningRouter, superAdminLearningRouter } from './modules/learning/learning.routes.js';
+import {
+  learningRouter, studentAssessmentReviewRouter, superAdminLearningRouter, tutorAssessmentRouter,
+} from './modules/learning/learning.routes.js';
 import { notificationsRouter } from './modules/notifications/notifications.routes.js';
 import {
   publicStudentPortalRouter, studentPortalRouter, superAdminPlatformLibraryRouter, superAdminStudentPortalRouter,
@@ -72,8 +74,10 @@ app.use('/api/super-admin/audit', superAdminAuditRouter);
 app.use('/api/super-admin/organizations/:organizationId/directories', superAdminDirectoriesRouter);
 app.use('/api/students', studentsRouter);
 app.use('/api/tutors', tutorRouter);
+app.use('/api/tutor', tutorAssessmentRouter);
 app.use('/api/courses', coursesRouter);
 app.use('/api/student/courses', studentCoursesRouter);
+app.use('/api/student/assessments', studentAssessmentReviewRouter);
 app.use('/api/super-admin/courses', superAdminPlatformCoursesRouter);
 app.use('/api/super-admin/organizations/:organizationId/courses', superAdminCoursesRouter);
 app.use('/api/super-admin/organizations/:organizationId/learning', superAdminLearningRouter);

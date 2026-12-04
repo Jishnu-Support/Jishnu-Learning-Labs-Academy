@@ -51,10 +51,10 @@ const portalDetails: Record<Portal, {
   },
   'super-admin': {
     title: 'Platform administration.',
-    subtitle: 'Sign in with your Super Admin email.',
+    subtitle: 'Sign in with your Super Admin username or email.',
     endpoint: '/auth/super-admin/login',
     role: 'SUPER_ADMIN',
-    identifierLabel: 'Email address',
+    identifierLabel: 'Username or email',
   },
 };
 
@@ -62,7 +62,11 @@ const demoAccounts: Record<Portal, { identifier: string; organizationCode?: stri
   student: { identifier: 'STU-1003', organizationCode: 'jll-demo' },
   tutor: { identifier: 'STF-1001', organizationCode: 'jll-demo' },
   'org-admin': { identifier: 'orgadmin@jll-demo.local', organizationCode: 'jll-demo' },
-  'super-admin': { identifier: import.meta.env.VITE_DEMO_SUPER_ADMIN_EMAIL ?? 'admin@jishnu.local' },
+  'super-admin': {
+    identifier: import.meta.env.VITE_DEMO_SUPER_ADMIN_USERNAME
+      ?? import.meta.env.VITE_DEMO_SUPER_ADMIN_EMAIL
+      ?? 'JIT_Admin',
+  },
 };
 
 function routeForRole(role: Role): string {
@@ -88,7 +92,7 @@ export function LoginPage({ portal }: Props) {
       }
       if (!values.identifier?.trim()) {
         context.addIssue({ code: 'custom', path: ['identifier'], message: `Enter your ${details.identifierLabel.toLowerCase()}` });
-      } else if (['org-admin', 'super-admin'].includes(portal) && !z.string().email().safeParse(values.identifier).success) {
+      } else if (portal === 'org-admin' && !z.string().email().safeParse(values.identifier).success) {
         context.addIssue({ code: 'custom', path: ['identifier'], message: 'Enter a valid email address' });
       }
     })),
@@ -112,6 +116,7 @@ export function LoginPage({ portal }: Props) {
       if (portal !== 'super-admin' && values.organizationCode) body.organizationCode = values.organizationCode;
       if (portal === 'student' && values.identifier) body.studentId = values.identifier;
       else if (portal === 'tutor' && values.identifier) body.identifier = values.identifier;
+      else if (portal === 'super-admin' && values.identifier) body.identifier = values.identifier;
       else if (values.identifier) body.email = values.identifier;
       return api<{ user: { role: Role; mustChangePassword: boolean } }>(details.endpoint, { method: 'POST', body: JSON.stringify(body) });
     },
@@ -166,7 +171,7 @@ export function LoginPage({ portal }: Props) {
         )}
         <Field
           label={details.identifierLabel}
-          type={['instructor', 'org-admin', 'super-admin'].includes(portal) ? 'email' : 'text'}
+          type={portal === 'org-admin' ? 'email' : 'text'}
           autoComplete="username"
           {...form.register('identifier')}
           error={form.formState.errors.identifier?.message}

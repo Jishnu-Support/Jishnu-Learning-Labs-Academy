@@ -806,9 +806,16 @@ export async function loginTutor(input: { organizationCode: string; identifier: 
   return issueCredentials(user, meta);
 }
 
-export async function loginSuperAdmin(input: { email: string; password: string }, meta: RequestMeta): Promise<Credentials> {
+export async function loginSuperAdmin(input: { identifier: string; password: string }, meta: RequestMeta): Promise<Credentials> {
   const user = await prisma.user.findFirst({
-    where: { email: input.email, role: Role.SUPER_ADMIN, organizationId: null },
+    where: {
+      role: Role.SUPER_ADMIN,
+      organizationId: null,
+      OR: [
+        { username: { equals: input.identifier, mode: 'insensitive' } },
+        { email: { equals: input.identifier, mode: 'insensitive' } },
+      ],
+    },
   });
   if (!user || !(await bcrypt.compare(input.password, user.passwordHash))) {
     await recordLogin(user?.id ?? null, null, meta, false);

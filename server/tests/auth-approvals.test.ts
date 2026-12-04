@@ -437,9 +437,15 @@ describe('multi-organization authentication and approvals', () => {
     const organization = await makeOrganization(`${prefix} Role Isolation`, `${prefix}-role-isolation`);
     const orgAdmin = await makeUser(organization.id, Role.ORG_ADMIN, 'role-isolation-admin');
     const superAdmin = await makeUser(null, Role.SUPER_ADMIN, 'role-isolation-super');
+    const superAdminUsername = `${prefix}-JIT_Admin`;
+    await prisma.user.update({ where: { id: superAdmin.id }, data: { username: superAdminUsername } });
     expect((await request(app).post('/api/auth/super-admin/login').send({ email: orgAdmin.email, password })).status).toBe(401);
     expect((await request(app).post('/api/auth/org-admin/login').send({ organizationCode: organization.code, email: superAdmin.email, password })).status).toBe(401);
     expect((await request(app).post('/api/auth/super-admin/login').send({ email: superAdmin.email, password })).status).toBe(200);
+    expect((await request(app).post('/api/auth/super-admin/login').send({
+      identifier: superAdminUsername.toLowerCase(),
+      password,
+    })).status).toBe(200);
   });
 
   it('allows Tutors to sign in through the Tutor portal and retires Instructor auth endpoints', async () => {

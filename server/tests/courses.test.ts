@@ -332,6 +332,102 @@ describe('course management and student enrollment', () => {
     expect(crossTenant.status).toBe(404);
   });
 
+  it('publishes course syllabi only to enrolled students and notifies them', async () => {
+    const course = await prisma.course.create({
+      data: {
+        organizationId: organization.id,
+        code: 'SYLLABUS-1',
+        title: 'Syllabus visibility course',
+        category: 'Testing',
+        plannedHours: 8,
+        startDate: new Date('2026-01-01T00:00:00.000Z'),
+        endDate: new Date('2027-01-01T00:00:00.000Z'),
+        status: 'PUBLISHED',
+        createdById: admin.id,
+      },
+    });
+    await prisma.courseInstructor.create({
+      data: { organizationId: organization.id, courseId: course.id, instructorId: instructor.id },
+    });
+    await prisma.enrollment.create({
+      data: { organizationId: organization.id, courseId: course.id, studentId: student.id },
+    });
+    const unassignedTutor = await makeUser(organization.id, Role.TUTOR, 'unassigned-syllabus-tutor');
+    const unassignedTutorCookie = await login('tutors', organization.code!, unassignedTutor);
+
+    const savedDraft = await request(app)
+      .put(`/api/courses/${course.id}/syllabus`)
+      .set('Cookie', instructorCookie)
+      .send({ content: 'Draft syllabus content.', status: 'DRAFT' });
+    expect(savedDraft.status).toBe(200);
+    expect(savedDraft.body.data.syllabus.status).toBe('DRAFT');
+    expect((await request(app).get(`/api/student/courses/${course.id}/syllabus`).set('Cookie', studentCookie))
+      .body.data.syllabus).toBeNull();
+    const pdf = Buffer.from('%PDF-1.4\nSyllabus PDF bytes\n%%EOF');
+    expect((await request(app)
+      .post(`/api/courses/${course.id}/syllabus/document`)
+      .set('Cookie', unassignedTutorCookie)
+      .attach('file', pdf, { filename: 'course-syllabus.pdf', contentType: 'application/pdf' })).status).toBe(404);
+    const uploaded = await request(app)
+      .post(`/api/courses/${course.id}/syllabus/document`)
+      .set('Cookie', instructorCookie)
+      .attach('file', pdf, { filename: 'course-syllabus.pdf', contentType: 'application/pdf' });
+    expect(uploaded.status).toBe(200);
+    expect(uploaded.body.data.syllabus).toMatchObject({
+      status: 'DRAFT',
+      documentOriginalName: 'course-syllabus.pdf',
+    });
+    expect((await request(app).get(`/api/student/courses/${course.id}/syllabus/document`).set('Cookie', studentCookie)).status)
+      .toBe(404);
+    expect((await request(app)
+      .post(`/api/courses/${course.id}/syllabus/document`)
+      .set('Cookie', instructorCookie)
+      .attach('file', Buffer.from('not a PDF'), { filename: 'invalid.pdf', contentType: 'application/pdf' })).status).toBe(400);
+    expect((await request(app).get(`/api/courses/${course.id}/syllabus/document`).set('Cookie', instructorCookie)).status)
+      .toBe(200);
+    expect((await request(app).put(`/api/courses/${course.id}/syllabus`).set('Cookie', unassignedTutorCookie)
+      .send({ content: 'Unauthorized edit.', status: 'PUBLISHED' })).status).toBe(404);
+
+    const published = await request(app)
+      .put(`/api/courses/${course.id}/syllabus`)
+      .set('Cookie', instructorCookie)
+      .send({ content: '', status: 'PUBLISHED' });
+    expect(published.status).toBe(200);
+    expect(published.body.data.syllabus.status).toBe('PUBLISHED');
+    expect((await request(app).get(`/api/student/courses/${course.id}/syllabus`).set('Cookie', studentCookie))
+      .body.data.syllabus).toMatchObject({
+        content: '',
+        documentOriginalName: 'course-syllabus.pdf',
+        status: 'PUBLISHED',
+      });
+    const studentDocument = await request(app).get(`/api/student/courses/${course.id}/syllabus/document`).set('Cookie', studentCookie);
+    expect(studentDocument.status).toBe(200);
+    expect(studentDocument.headers['content-type']).toContain('application/pdf');
+    expect(studentDocument.body).toEqual(pdf);
+
+    const nonEnrolledStudent = await makeUser(organization.id, Role.STUDENT, 'nonenroll');
+    const nonEnrolledStudentCookie = await login('students', organization.code!, nonEnrolledStudent);
+    expect((await request(app).get(`/api/student/courses/${course.id}/syllabus`)
+      .set('Cookie', nonEnrolledStudentCookie)).status).toBe(404);
+    expect((await request(app).get(`/api/student/courses/${course.id}/syllabus/document`)
+      .set('Cookie', nonEnrolledStudentCookie)).status).toBe(404);
+    expect(await prisma.notification.count({
+      where: { organizationId: organization.id, userId: student.id, courseId: course.id, type: 'CONTENT_PUBLISHED' },
+    })).toBe(1);
+
+    const unpublished = await request(app).put(`/api/courses/${course.id}/syllabus`)
+      .set('Cookie', adminCookie).send({ content: 'Published syllabus content.', status: 'DRAFT' });
+    expect(unpublished.status).toBe(200);
+    expect((await request(app).get(`/api/student/courses/${course.id}/syllabus`).set('Cookie', studentCookie))
+      .body.data.syllabus).toBeNull();
+    expect((await request(app).get(`/api/student/courses/${course.id}/syllabus/document`).set('Cookie', studentCookie)).status)
+      .toBe(404);
+    const removed = await request(app).delete(`/api/courses/${course.id}/syllabus/document`).set('Cookie', adminCookie);
+    expect(removed.status).toBe(200);
+    expect(removed.body.data.syllabus.documentOriginalName).toBeNull();
+    expect((await request(app).get(`/api/courses/${course.id}/syllabus/document`).set('Cookie', adminCookie)).status).toBe(404);
+  });
+
   it('lists active and completed courses belonging to the authenticated student', async () => {
     const activeCourse = await prisma.course.create({
       data: {

@@ -620,7 +620,7 @@ export function LibraryPage({
         ? <Link className="button" to="/student/payments">Pay My Fee</Link>
         : <Link className="button button-secondary" to={`${itemListPath}/${item.id}${embeddedCourseId ? `?courseId=${encodeURIComponent(embeddedCourseId)}` : ''}`}>View</Link>}
       {item.canManage && <Button variant="secondary" onClick={() => beginEdit(item)}>Edit</Button>}
-      {item.canManage && <Button variant="secondary" onClick={() => publish.mutate({ id: item.id, changes: { published: !item.published } })}>{item.published ? 'Unpublish' : 'Publish'}</Button>}
+      {item.canManage && <Button variant="secondary" disabled={item.kind === 'BOOK' && !item.course && item.scope !== 'PLATFORM'} onClick={() => publish.mutate({ id: item.id, changes: { published: !item.published } })}>{item.published ? 'Unpublish' : 'Publish'}</Button>}
       {item.canManage && <Button variant="secondary" onClick={() => beginAssignment(item)}>Assignments</Button>}
       {item.canManage && (user?.role === 'ORG_ADMIN' || user?.role === 'SUPER_ADMIN') && <Button variant="secondary" onClick={() => setUsageItemId(usageItemId === item.id ? '' : item.id)}>Usage</Button>}
       {item.canManage && <Button variant="danger" onClick={() => {
@@ -671,12 +671,13 @@ export function LibraryPage({
     <PageHeader title={courseFilter ? `Course ${libraryTitle}` : libraryTitle} backTo={manager ? (platformScope ? '/super-admin' : user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor' : '/org-admin') : courseFilter ? `/student/courses/${encodeURIComponent(courseFilter)}` : '/student'} breadcrumbs={['Learn', courseFilter ? `Course ${libraryTitle}` : libraryTitle]} />
     {kind === 'BOOK' && <DailyWisdomCards />}
   </>}
-    {manager && <form className="card form-grid library-create-form" onSubmit={(event) => { event.preventDefault(); editingId ? update.mutate() : create.mutate(); }}>
+    {manager && <form className="card form-grid library-create-form" onSubmit={(event) => { event.preventDefault(); if (editingId) update.mutate(); else create.mutate(); }}>
       <h2 className="form-grid-span">{editingId ? `Edit ${kind === 'BOOK' ? 'Reference Book' : 'Teaching Material'}` : `Add ${kind === 'BOOK' ? 'Reference Book' : 'Teaching Material'}`}</h2>
       <label className="field"><span>Title</span><input required className="input" value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} /></label>
       <label className="field"><span>Category</span><input required className="input" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} /></label>
       <label className="field"><span>Subject (optional)</span><input className="input" value={form.subject} onChange={(event) => setForm({ ...form, subject: event.target.value })} /></label>
-      {!platformScope && <label className="field"><span>Course (optional)</span><select className="input" value={form.courseId} onChange={(event) => setForm({ ...form, courseId: event.target.value })}><option value="">Unassigned</option>{courses.data?.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></label>}
+      {!platformScope && <label className="field"><span>{kind === 'BOOK' ? 'Course (required to publish)' : 'Course (optional)'}</span><select className="input" value={form.courseId} onChange={(event) => setForm({ ...form, courseId: event.target.value })}><option value="">Unassigned</option>{courses.data?.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></label>}
+      {kind === 'BOOK' && !platformScope && !form.courseId && <p className="muted form-grid-span">Select a course before publishing this Reference Book.</p>}
       <label className="field form-grid-span"><span>Description</span><textarea className="input" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
       {!editingId && <label className="field form-grid-span"><span>{kind === 'BOOK' ? 'PDF document' : 'PDF, DOCX, PPTX, JPG, JPEG, or PNG material'} (up to 20 MB)</span><input className="input file-input" type="file" accept={kind === 'BOOK' ? '.pdf,application/pdf' : '.pdf,.docx,.pptx,.jpg,.jpeg,.png,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,image/jpeg,image/png'} required onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>}
       {kind === 'BOOK' && !editingId && <label className="field form-grid-span"><span>Cover image (JPG, PNG, or WEBP; up to 5 MB)</span><input className="input file-input" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={(event) => setCoverFile(event.target.files?.[0] ?? null)} /></label>}
