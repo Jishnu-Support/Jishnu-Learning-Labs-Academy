@@ -65,6 +65,12 @@ function assertTeacher(actor: Actor) {
   }
 }
 
+function assertAssessmentPublisher(actor: Actor) {
+  if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.TUTOR) {
+    throw new HttpError(403, 'Only the owning Tutor or an organization admin can publish or schedule assessments');
+  }
+}
+
 async function managedCourse(actor: Actor, courseId: string) {
   assertTeacher(actor);
   const course = await prisma.course.findFirst({
@@ -808,6 +814,8 @@ async function studentAttemptQuestionDocument(actor: Actor, attemptId: string) {
       expiresAt: true,
       assessment: {
         select: {
+        opensAt: true,
+        closesAt: true,
           courseId: true,
           questionDocument: {
             select: { id: true, organizationId: true, originalName: true, storageKey: true, renderedStorageKey: true, questionOnlyConfirmed: true },
@@ -817,6 +825,7 @@ async function studentAttemptQuestionDocument(actor: Actor, attemptId: string) {
     },
   });
   if (!attempt) throw new HttpError(404, 'Assessment attempt not found');
+  assertAssessmentInWindow(attempt.assessment);
   await requireContentAccess({
     organizationId: actor.organizationId,
     userId: actor.userId,
@@ -825,7 +834,7 @@ async function studentAttemptQuestionDocument(actor: Actor, attemptId: string) {
     published: true,
   });
   await expireIfNeeded({ ...attempt, organizationId: actor.organizationId });
-  if (attempt.status !== AssessmentAttemptStatus.IN_PROGRESS || attempt.expiresAt <= new Date()) {
+  if (attempt.status !== AssessmentAttemptStatus.IN_PROGRESS || attempt.expiresAt < new Date()) {
     throw new HttpError(409, 'Assessment time has expired or the attempt is no longer active');
   }
   const document = attempt.assessment.questionDocument;
@@ -1034,6 +1043,22 @@ async function managedAssessment(actor: Actor, assessmentId: string) {
   return assessment;
 }
 
+function assertAssessmentInWindow(
+  assessment: { opensAt: Date | null; closesAt: Date | null },
+  now = new Date(),
+) {
+  if (assessment.opensAt && now < assessment.opensAt) throw new HttpError(403, 'Assessment has not opened yet');
+  if (assessment.closesAt && now > assessment.closesAt) throw new HttpError(403, 'Assessment is closed');
+}
+
+function formatAssessmentTimeInIst(value: Date) {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(value);
+}
+
 async function getAssessmentProgress(
   organizationId: string,
   courseId: string,
@@ -1079,7 +1104,7 @@ async function isAssessmentUnlocked(
         organizationId,
         courseId,
         kind: AssessmentKind.MOCK_TEST,
-        status: AssessmentStatus.PUBLISHED,
+        status: { in: [AssessmentStatus.PUBLISHED, AssessmentStatus.CLOSED] },
         manuallyLocked: false,
       },
       select: { id: true, passMark: true, totalMarks: true },
@@ -1143,11 +1168,17 @@ async function isAssessmentUnlocked(
   return true;
 }
 
-export async function listAssessments(actor: Actor) {
+export async function listAssessments(
+  actor: Actor,
+  filters: { courseId?: string; kind?: AssessmentKind; status?: AssessmentStatus } = {},
+) {
   assertTeacher(actor);
   const items = await prisma.assessment.findMany({
     where: {
       organizationId: actor.organizationId,
+      ...(filters.courseId ? { courseId: filters.courseId } : {}),
+      ...(filters.kind ? { kind: filters.kind } : {}),
+      ...(filters.status ? { status: filters.status } : {}),
       ...(actor.role === Role.TUTOR ? {
         createdById: actor.userId,
         course: { instructors: { some: { instructorId: actor.userId } } },
@@ -1161,6 +1192,166 @@ export async function listAssessments(actor: Actor) {
     orderBy: { createdAt: 'desc' },
   });
   return items;
+}
+
+function importedAssessmentQuestions(questions: Prisma.JsonValue): ImportedQuestionDraft[] {
+  return z.array(importedQuestionDraftSchema).min(1).max(100).parse(questions);
+}
+
+function questionDataFromImport(question: ImportedQuestionDraft, index: number) {
+  return {
+    type: question.type,
+    prompt: question.prompt,
+    options: question.options ?? null,
+    correctAnswer: question.correctAnswer ?? '',
+    topic: question.topic,
+    difficulty: question.difficulty,
+    marks: question.marks,
+    explanation: question.explanation ?? null,
+    order: index,
+  };
+}
+
+export async function createAssessmentFromQuestionImport(
+  actor: Actor,
+  input: { courseId: string; title: string; kind: AssessmentKind; questionImportId: string },
+) {
+  assertAssessmentPublisher(actor);
+  await managedCourse(actor, input.courseId);
+  const questionImport = await prisma.practiceQuestionImport.findFirst({
+    where: {
+      id: input.questionImportId,
+      organizationId: actor.organizationId,
+      courseId: input.courseId,
+      assessmentId: null,
+      status: PracticeQuestionImportStatus.DRAFT,
+      questionOnlyConfirmed: true,
+      ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),
+    },
+  });
+  if (!questionImport) throw new HttpError(404, 'Confirmed question document not found for this course');
+  const questions = importedAssessmentQuestions(questionImport.questions);
+  const totalMarks = questions.reduce((sum, question) => sum + question.marks, 0);
+  if (totalMarks > 10000) throw new HttpError(400, 'Imported questions exceed the assessment mark limit');
+
+  return prisma.$transaction(async (tx) => {
+    const assessment = await tx.assessment.create({
+      data: {
+        organizationId: actor.organizationId,
+        courseId: input.courseId,
+        createdById: actor.userId,
+        title: input.title,
+        instructions: '',
+        totalMarks,
+        passMark: Math.ceil(totalMarks / 2),
+        durationMinutes: 30,
+        kind: input.kind,
+      },
+    });
+    const claimedImport = await tx.practiceQuestionImport.updateMany({
+      where: {
+        id: questionImport.id,
+        organizationId: actor.organizationId,
+        courseId: input.courseId,
+        assessmentId: null,
+        status: PracticeQuestionImportStatus.DRAFT,
+        questionOnlyConfirmed: true,
+        ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),
+      },
+      data: { assessmentId: assessment.id },
+    });
+    if (claimedImport.count !== 1) throw new HttpError(409, 'The question upload has already been attached to another test');
+    await tx.assessmentQuestion.createMany({
+      data: questions.map((question, index) => ({
+        organizationId: actor.organizationId,
+        assessmentId: assessment.id,
+        ...questionDataFromImport(question, index),
+        options: question.options == null ? Prisma.DbNull : json(question.options),
+        correctAnswer: json(question.correctAnswer ?? ''),
+      })),
+    });
+    await audit(tx, actor, 'ASSESSMENT_CREATED', 'Assessment', assessment.id, {
+      courseId: input.courseId,
+      questionCount: questions.length,
+      questionImportId: questionImport.id,
+    });
+    return tx.assessment.findUniqueOrThrow({
+      where: { id: assessment.id },
+      include: {
+        questions: { orderBy: { order: 'asc' } },
+        course: { select: { id: true, code: true, title: true } },
+        questionDocument: { select: { id: true, originalName: true, mimeType: true, questionOnlyConfirmed: true } },
+        _count: { select: { questions: true, attempts: true } },
+      },
+    });
+  });
+}
+
+export async function addQuestionImportToAssessment(actor: Actor, assessmentId: string, questionImportId: string) {
+  assertAssessmentPublisher(actor);
+  const assessment = await managedAssessment(actor, assessmentId);
+  if (assessment.status !== AssessmentStatus.DRAFT) throw new HttpError(409, 'Questions can only be added to a draft assessment');
+  if (assessment.questionDocument && assessment.questionDocument.id !== questionImportId) {
+    throw new HttpError(409, 'This assessment already has a question document attached');
+  }
+  const questionImport = await prisma.practiceQuestionImport.findFirst({
+    where: {
+      id: questionImportId,
+      organizationId: actor.organizationId,
+      courseId: assessment.courseId,
+      assessmentId: null,
+      status: PracticeQuestionImportStatus.DRAFT,
+      questionOnlyConfirmed: true,
+      ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),
+    },
+  });
+  if (!questionImport) throw new HttpError(404, 'Confirmed question document not found for this course');
+  const questions = importedAssessmentQuestions(questionImport.questions);
+  const totalMarks = assessment.questions.reduce((sum, question) => sum + question.marks, 0) +
+    questions.reduce((sum, question) => sum + question.marks, 0);
+  if (totalMarks > 10000) throw new HttpError(400, 'Imported questions exceed the assessment mark limit');
+
+  return prisma.$transaction(async (tx) => {
+    const claimedImport = await tx.practiceQuestionImport.updateMany({
+      where: {
+        id: questionImport.id,
+        organizationId: actor.organizationId,
+        courseId: assessment.courseId,
+        assessmentId: null,
+        status: PracticeQuestionImportStatus.DRAFT,
+        questionOnlyConfirmed: true,
+        ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),
+      },
+      data: { assessmentId: assessment.id },
+    });
+    if (claimedImport.count !== 1) throw new HttpError(409, 'The question upload has already been attached to another test');
+    await tx.assessmentQuestion.createMany({
+      data: questions.map((question, index) => ({
+        organizationId: actor.organizationId,
+        assessmentId: assessment.id,
+        ...questionDataFromImport(question, assessment.questions.length + index),
+        options: question.options == null ? Prisma.DbNull : json(question.options),
+        correctAnswer: json(question.correctAnswer ?? ''),
+      })),
+    });
+    await tx.assessment.update({
+      where: { id: assessment.id },
+      data: { totalMarks, passMark: Math.min(assessment.passMark, totalMarks) },
+    });
+    await audit(tx, actor, 'ASSESSMENT_QUESTIONS_IMPORTED', 'Assessment', assessment.id, {
+      questionCount: questions.length,
+      questionImportId: questionImport.id,
+    });
+    return tx.assessment.findUniqueOrThrow({
+      where: { id: assessment.id },
+      include: {
+        questions: { orderBy: { order: 'asc' } },
+        course: { select: { id: true, code: true, title: true } },
+        questionDocument: { select: { id: true, originalName: true, mimeType: true, questionOnlyConfirmed: true } },
+        _count: { select: { questions: true, attempts: true } },
+      },
+    });
+  });
 }
 
 export async function getAssessment(actor: Actor, assessmentId: string) {
@@ -1241,7 +1432,56 @@ export async function createAssessment(actor: Actor, input: AssessmentInput & { 
 
 export async function updateAssessment(actor: Actor, assessmentId: string, input: AssessmentInput) {
   const assessment = await managedAssessment(actor, assessmentId);
-  if (assessment.status !== AssessmentStatus.DRAFT) throw new HttpError(409, 'Only draft assessments can be changed');
+  if (assessment.status !== AssessmentStatus.DRAFT) {
+    assertAssessmentPublisher(actor);
+    if (assessment.status !== AssessmentStatus.PUBLISHED) throw new HttpError(409, 'Only scheduled published assessments can be changed');
+    const changedFields = Object.keys(input);
+    if (!changedFields.length || changedFields.some((field) => field !== 'opensAt' && field !== 'closesAt')) {
+      throw new HttpError(409, 'Published assessments can only have their schedule changed');
+    }
+
+    const now = new Date();
+    const hasOpened = !assessment.opensAt || assessment.opensAt <= now;
+    let data: Prisma.AssessmentUpdateInput;
+    if (hasOpened) {
+      if (changedFields.length !== 1 || input.closesAt === undefined) {
+        throw new HttpError(409, 'After an assessment opens, only its closing time can be extended');
+      }
+      const nextClosesAt = input.closesAt ? new Date(input.closesAt) : null;
+      if (!assessment.closesAt || !nextClosesAt || nextClosesAt <= assessment.closesAt) {
+        throw new HttpError(400, 'The closing time can only be extended after the assessment opens');
+      }
+      data = { closesAt: nextClosesAt };
+    } else {
+      const nextOpensAt = input.opensAt === undefined
+        ? assessment.opensAt
+        : input.opensAt ? new Date(input.opensAt) : null;
+      const nextClosesAt = input.closesAt === undefined
+        ? assessment.closesAt
+        : input.closesAt ? new Date(input.closesAt) : null;
+      if (!nextOpensAt || nextOpensAt <= now) throw new HttpError(400, 'Opens at must be in the future');
+      if (nextClosesAt && nextClosesAt <= nextOpensAt) throw new HttpError(400, 'Closes at must be after opens at');
+      data = { opensAt: nextOpensAt, closesAt: nextClosesAt };
+    }
+
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.assessment.update({
+        where: { id: assessment.id },
+        data,
+        include: {
+          questions: { orderBy: { order: 'asc' } },
+          course: { select: { id: true, code: true, title: true } },
+          questionDocument: { select: { id: true, originalName: true, mimeType: true, questionOnlyConfirmed: true } },
+        },
+      });
+      await audit(tx, actor, 'ASSESSMENT_SCHEDULE_UPDATED', 'Assessment', assessment.id, {
+        changedFields,
+        opensAt: updated.opensAt,
+        closesAt: updated.closesAt,
+      });
+      return updated;
+    });
+  }
   const data = assessmentData(input);
   const totalMarks = input.totalMarks ?? assessment.totalMarks;
   if (input.passMark !== undefined && input.passMark > totalMarks) throw new HttpError(400, 'Pass mark cannot exceed total marks');
@@ -1404,17 +1644,53 @@ export async function reopenAssessment(actor: Actor, assessmentId: string) {
     return tx.assessment.findUniqueOrThrow({ where: { id: assessmentId } });
   });
 }
-export async function publishAssessment(actor: Actor, assessmentId: string) {
+export async function publishAssessment(
+  actor: Actor,
+  assessmentId: string,
+  input: { title?: string; opensAt?: string; closesAt?: string; durationMinutes?: number } = {},
+) {
+  assertAssessmentPublisher(actor);
   const assessment = await managedAssessment(actor, assessmentId);
   if (assessment.status !== AssessmentStatus.DRAFT) throw new HttpError(409, 'Only drafts can be published');
   if (!assessment.questions.length) throw new HttpError(400, 'Add at least one question before publishing');
+  const opensAt = input.opensAt ? new Date(input.opensAt) : assessment.opensAt;
+  const closesAt = input.closesAt ? new Date(input.closesAt) : assessment.closesAt;
+  const durationMinutes = input.durationMinutes ?? assessment.durationMinutes;
+  const title = input.title ?? assessment.title;
+  for (const [index, question] of assessment.questions.entries()) {
+    const validated = questionSchema.safeParse({ ...question, courseId: assessment.courseId });
+    if (!validated.success) {
+      const detail = validated.error.issues[0]?.message ?? 'Question data is incomplete';
+      throw new HttpError(400, `Question ${index + 1} is incomplete: ${detail}`);
+    }
+  }
+  if (input.opensAt || input.closesAt || input.durationMinutes !== undefined) {
+    if (!opensAt || !closesAt || input.durationMinutes === undefined) {
+      throw new HttpError(400, 'Opening time, closing time, and duration are required to publish a scheduled test');
+    }
+  }
+  if (opensAt && opensAt <= new Date()) throw new HttpError(400, 'Opens at must be in the future');
+  if (closesAt && (!opensAt || closesAt <= opensAt)) {
+    throw new HttpError(400, 'Closes at must be after opens at');
+  }
+  if (opensAt && closesAt && durationMinutes * 60_000 > closesAt.getTime() - opensAt.getTime()) {
+    throw new HttpError(400, 'Duration cannot exceed the opening window');
+  }
   const total = assessment.questions.reduce((sum, question) => sum + question.marks, 0);
   if (total !== assessment.totalMarks || assessment.passMark > total) throw new HttpError(400, 'Question marks must equal total marks and include the pass mark');
   const snapshot = assessment.questions.map(questionSnapshot);
   const result = await prisma.$transaction(async (tx) => {
     const result = await tx.assessment.update({
       where: { id: assessment.id },
-      data: { status: AssessmentStatus.PUBLISHED, publishedSnapshot: json(snapshot) },
+      data: {
+        title,
+        durationMinutes,
+        opensAt,
+        closesAt,
+        status: AssessmentStatus.PUBLISHED,
+        publishedSnapshot: json(snapshot),
+        publishedAt: new Date(),
+      },
     });
     if (assessment.kind === AssessmentKind.MOCK_TEST && assessment.sequenceOrder <= 0) {
       const students = await tx.enrollment.findMany({
@@ -1451,12 +1727,77 @@ export async function publishAssessment(actor: Actor, assessmentId: string) {
   });
   await notifyAfterCommit(() => notifyCourseStudents(actor.organizationId, assessment.courseId, {
     type: NotificationType.ASSESSMENT_PUBLISHED,
-    title: 'New assessment available',
-    body: `${assessment.title} is ready for you.`,
+    title: opensAt
+      ? `${title} scheduled on ${formatAssessmentTimeInIst(opensAt)}`
+      : 'New assessment available',
+    body: opensAt
+      ? `${title} opens at ${formatAssessmentTimeInIst(opensAt)}.`
+      : `${title} is ready for you.`,
     link: `/student/courses/${assessment.courseId}/assessments`,
-    dedupeKey: `assessment:${assessment.id}:published`,
+    dedupeKey: `assessment:${assessment.id}:published:${result.publishedAt?.toISOString() ?? 'legacy'}`,
   }), 'assessment publication');
   return result;
+}
+
+export async function updateAssessmentSchedule(
+  actor: Actor,
+  assessmentId: string,
+  input: { opensAt?: string; closesAt: string; durationMinutes?: number },
+) {
+  assertAssessmentPublisher(actor);
+  const assessment = await managedAssessment(actor, assessmentId);
+  if (assessment.status !== AssessmentStatus.PUBLISHED || !assessment.opensAt) {
+    throw new HttpError(409, 'Only a published, scheduled test can be rescheduled');
+  }
+  const now = new Date();
+  const closesAt = new Date(input.closesAt);
+  const hasOpened = now >= assessment.opensAt;
+  let data: { opensAt?: Date; closesAt: Date; durationMinutes?: number };
+  if (hasOpened) {
+    if (input.opensAt !== undefined || input.durationMinutes !== undefined) {
+      throw new HttpError(409, 'After a test opens, only its closing time can be extended');
+    }
+    if (!assessment.closesAt || closesAt <= assessment.closesAt || closesAt <= now) {
+      throw new HttpError(400, 'The close time must be extended to a future time');
+    }
+    data = { closesAt };
+  } else {
+    if (!input.opensAt || input.durationMinutes === undefined) {
+      throw new HttpError(400, 'Opening time, closing time, and duration are required before the test opens');
+    }
+    const opensAt = new Date(input.opensAt);
+    if (opensAt <= now) throw new HttpError(400, 'Opens at must be in the future');
+    if (closesAt <= opensAt) throw new HttpError(400, 'Closes at must be after opens at');
+    if (input.durationMinutes * 60_000 > closesAt.getTime() - opensAt.getTime()) {
+      throw new HttpError(400, 'Duration cannot exceed the opening window');
+    }
+    data = { opensAt, closesAt, durationMinutes: input.durationMinutes };
+  }
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.assessment.update({ where: { id: assessment.id }, data });
+    await audit(tx, actor, 'ASSESSMENT_SCHEDULE_UPDATED', 'Assessment', assessment.id, {
+      opensAt: updated.opensAt?.toISOString() ?? null,
+      closesAt: updated.closesAt?.toISOString() ?? null,
+      durationMinutes: updated.durationMinutes,
+    });
+    return updated;
+  });
+}
+
+export async function unpublishAssessment(actor: Actor, assessmentId: string) {
+  assertAssessmentPublisher(actor);
+  const assessment = await managedAssessment(actor, assessmentId);
+  if (assessment.status !== AssessmentStatus.PUBLISHED || !assessment.opensAt || assessment.opensAt <= new Date()) {
+    throw new HttpError(409, 'An assessment can only be unpublished before it opens');
+  }
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.assessment.update({
+      where: { id: assessment.id },
+      data: { status: AssessmentStatus.DRAFT, publishedSnapshot: Prisma.DbNull, publishedAt: null },
+    });
+    await audit(tx, actor, 'ASSESSMENT_UNPUBLISHED', 'Assessment', assessment.id);
+    return updated;
+  });
 }
 
 export async function duplicateAssessment(actor: Actor, assessmentId: string) {
@@ -1819,7 +2160,7 @@ export async function practiceHistory(actor: Actor, courseId?: string) {
   }));
 }
 
-export async function studentAssessments(actor: Actor, courseId?: string) {
+export async function studentAssessments(actor: Actor, courseId?: string, includeSubmittedScores = false) {
   if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');
   const now = new Date();
   const enrollments = await prisma.enrollment.findMany({
@@ -1836,13 +2177,21 @@ export async function studentAssessments(actor: Actor, courseId?: string) {
     throw new HttpError(404, 'Course enrollment not found');
   }
   return prisma.assessment.findMany({
-    where: { organizationId: actor.organizationId, courseId: courseId ?? { in: enrollments.map(({ courseId }) => courseId) }, status: { in: [AssessmentStatus.PUBLISHED, AssessmentStatus.CLOSED] } },
+    where: {
+      organizationId: actor.organizationId,
+      courseId: courseId ?? { in: enrollments.map(({ courseId }) => courseId) },
+      status: AssessmentStatus.PUBLISHED,
+      course: {
+        organizationId: actor.organizationId,
+        enrollments: { some: { organizationId: actor.organizationId, studentId: actor.userId, status: EnrollmentStatus.ACTIVE } },
+      },
+    },
     select: {
       id: true, title: true, status: true, instructions: true, totalMarks: true, passMark: true, durationMinutes: true, opensAt: true, closesAt: true, maxAttempts: true,
       resultReleaseMode: true, resultsReleasedAt: true,
       kind: true, sequenceOrder: true, sequentialUnlock: true, unlockMode: true, passingPercentage: true, manuallyLocked: true, finalUnlockMode: true,
       course: { select: { id: true, title: true, code: true } },
-      attempts: { where: { organizationId: actor.organizationId, studentId: actor.userId }, select: { id: true, status: true, submittedAt: true, score: true, passed: true }, orderBy: { startedAt: 'desc' } },
+      attempts: { where: { organizationId: actor.organizationId, studentId: actor.userId }, select: { id: true, status: true, startedAt: true, submittedAt: true, score: true, percentage: true, passed: true }, orderBy: { startedAt: 'desc' } },
     },
     orderBy: [{ opensAt: 'asc' }, { createdAt: 'desc' }],
   }).then(async (items) => Promise.all(items.map(async (item) => ({
@@ -1862,10 +2211,52 @@ export async function studentAssessments(actor: Actor, courseId?: string) {
     }),
     attempts: item.attempts.map((attempt) => ({
       ...attempt,
-      score: item.resultReleaseMode === ResultReleaseMode.IMMEDIATE || item.resultsReleasedAt ? attempt.score : null,
+      score: includeSubmittedScores && attempt.status !== AssessmentAttemptStatus.IN_PROGRESS
+        ? attempt.score
+        : item.resultReleaseMode === ResultReleaseMode.IMMEDIATE || item.resultsReleasedAt ? attempt.score : null,
+      percentage: includeSubmittedScores && attempt.status !== AssessmentAttemptStatus.IN_PROGRESS
+        ? attempt.percentage
+        : item.resultReleaseMode === ResultReleaseMode.IMMEDIATE || item.resultsReleasedAt ? attempt.percentage : null,
     })),
-    availability: item.status === AssessmentStatus.CLOSED || (item.closesAt && item.closesAt <= now) ? 'CLOSED' : item.opensAt && item.opensAt > now ? 'UPCOMING' : 'OPEN',
+    availability: item.status === AssessmentStatus.CLOSED || (item.closesAt && item.closesAt < now)
+      ? 'CLOSED'
+      : item.opensAt && item.opensAt > now ? 'UPCOMING' : 'OPEN',
   }))));
+}
+
+export async function studentCourseAssessments(
+  actor: Actor,
+  courseId: string,
+  filters: { type?: 'mock' | 'final'; state?: 'upcoming' | 'open' | 'completed' },
+) {
+  if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');
+  const enrollment = await prisma.enrollment.findFirst({
+    where: {
+      organizationId: actor.organizationId,
+      courseId,
+      studentId: actor.userId,
+      status: EnrollmentStatus.ACTIVE,
+      course: { organizationId: actor.organizationId, status: 'PUBLISHED' },
+    },
+    select: { id: true },
+  });
+  if (!enrollment) throw new HttpError(403, 'An active enrollment in this course is required');
+
+  const serverNow = new Date();
+  const assessments = await studentAssessments(actor, courseId, true);
+  const filtered = assessments.filter((assessment) => {
+    if (filters.type && assessment.kind !== (filters.type === 'mock' ? AssessmentKind.MOCK_TEST : AssessmentKind.FINAL_REVIEW)) return false;
+    if (!filters.state) return true;
+    const hasSubmittedAttempt = assessment.attempts.some((attempt) => attempt.status !== AssessmentAttemptStatus.IN_PROGRESS);
+    const state = assessment.status === AssessmentStatus.CLOSED || hasSubmittedAttempt ||
+        Boolean(assessment.closesAt && assessment.closesAt < serverNow)
+      ? 'completed'
+      : assessment.opensAt && assessment.opensAt > serverNow
+        ? 'upcoming'
+        : 'open';
+    return state === filters.state;
+  });
+  return { serverNow: serverNow.toISOString(), assessments: filtered };
 }
 
 export async function listAssessmentProgress(actor: Actor, courseId?: string, studentId?: string) {
@@ -2232,21 +2623,25 @@ async function submitAttempt(organizationId: string, attemptId: string, status: 
 }
 
 async function expireIfNeeded(attempt: { id: string; expiresAt: Date; organizationId: string; status: AssessmentAttemptStatus }) {
-  if (attempt.status === AssessmentAttemptStatus.IN_PROGRESS && attempt.expiresAt <= new Date()) {
+  if (attempt.status === AssessmentAttemptStatus.IN_PROGRESS && attempt.expiresAt < new Date()) {
     await submitAttempt(attempt.organizationId, attempt.id, AssessmentAttemptStatus.EXPIRED);
   }
 }
 
-async function safeAttempt(attemptId: string, organizationId: string, studentId: string) {
+async function safeAttempt(attemptId: string, organizationId: string, studentId: string, enforceWindow = true) {
   const attempt = await prisma.assessmentAttempt.findFirst({
     where: { id: attemptId, organizationId, studentId },
     include: { answers: true, assessment: { select: {
       id: true, courseId: true, title: true, totalMarks: true, passMark: true, resultReleaseMode: true,
-      answerReviewAllowed: true, resultsReleasedAt: true,
+      answerReviewAllowed: true, resultsReleasedAt: true, opensAt: true, closesAt: true,
       questionDocument: { select: { id: true, originalName: true, questionOnlyConfirmed: true } },
     } } },
   });
   if (!attempt) throw new HttpError(404, 'Assessment attempt not found');
+  if (enforceWindow) assertAssessmentInWindow(attempt.assessment);
+  else if (attempt.status === AssessmentAttemptStatus.IN_PROGRESS && attempt.assessment.closesAt && attempt.assessment.closesAt < new Date()) {
+    await submitAttempt(organizationId, attempt.id, AssessmentAttemptStatus.EXPIRED);
+  }
   await requireContentAccess({
     organizationId,
     userId: studentId,
@@ -2259,7 +2654,7 @@ async function safeAttempt(attemptId: string, organizationId: string, studentId:
     where: { id: attemptId, organizationId, studentId },
     include: { answers: true, assessment: { select: {
       id: true, courseId: true, title: true, totalMarks: true, passMark: true, resultReleaseMode: true,
-      answerReviewAllowed: true, resultsReleasedAt: true,
+      answerReviewAllowed: true, resultsReleasedAt: true, opensAt: true, closesAt: true,
       questionDocument: { select: { id: true, originalName: true, questionOnlyConfirmed: true } },
     } } },
   });
@@ -2299,10 +2694,20 @@ async function safeAttempt(attemptId: string, organizationId: string, studentId:
 export async function startAttempt(actor: Actor, assessmentId: string) {
   if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');
   const assessment = await prisma.assessment.findFirst({
-    where: { id: assessmentId, organizationId: actor.organizationId, status: AssessmentStatus.PUBLISHED,
-      course: { enrollments: { some: { studentId: actor.userId, organizationId: actor.organizationId, status: EnrollmentStatus.ACTIVE } } } },
+    where: { id: assessmentId, organizationId: actor.organizationId, status: AssessmentStatus.PUBLISHED },
   });
-  if (!assessment) throw new HttpError(404, 'Assessment not found for an active enrollment');
+  if (!assessment) throw new HttpError(404, 'Assessment not found');
+  const enrollment = await prisma.enrollment.findFirst({
+    where: {
+      organizationId: actor.organizationId,
+      courseId: assessment.courseId,
+      studentId: actor.userId,
+      status: EnrollmentStatus.ACTIVE,
+    },
+    select: { id: true },
+  });
+  if (!enrollment) throw new HttpError(403, 'An active enrollment in this course is required');
+  assertAssessmentInWindow(assessment);
   const unlocked = await isAssessmentUnlocked(
     actor.organizationId,
     assessment.courseId,
@@ -2318,8 +2723,6 @@ export async function startAttempt(actor: Actor, assessmentId: string) {
     published: true,
   });
   const now = new Date();
-  if (assessment.opensAt && assessment.opensAt > now) throw new HttpError(409, 'Assessment has not opened yet');
-  if (assessment.closesAt && assessment.closesAt <= now) throw new HttpError(409, 'Assessment is closed');
   const active = await prisma.assessmentAttempt.findFirst({
     where: { organizationId: actor.organizationId, studentId: actor.userId, status: AssessmentAttemptStatus.IN_PROGRESS },
   });
@@ -2364,10 +2767,12 @@ export async function saveAttemptAnswer(actor: Actor, attemptId: string, questio
   if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');
   const attempt = await prisma.assessmentAttempt.findFirst({
     where: { id: attemptId, organizationId: actor.organizationId, studentId: actor.userId, status: AssessmentAttemptStatus.IN_PROGRESS },
+    include: { assessment: { select: { opensAt: true, closesAt: true } } },
   });
   if (!attempt) throw new HttpError(404, 'Active attempt not found');
+  assertAssessmentInWindow(attempt.assessment);
   await expireIfNeeded(attempt);
-  if (attempt.expiresAt <= new Date()) throw new HttpError(409, 'Assessment time has expired');
+  if (attempt.expiresAt < new Date()) throw new HttpError(409, 'Assessment time has expired');
   if (!(attempt.snapshot as unknown as SnapshotQuestion[]).some((question) => question.id === questionId)) throw new HttpError(400, 'Question is not part of this attempt');
   await prisma.assessmentAttemptAnswer.upsert({
     where: { organizationId_attemptId_questionId: { organizationId: actor.organizationId, attemptId, questionId } },
@@ -2386,7 +2791,7 @@ export async function submitStudentAttempt(actor: Actor, attemptId: string) {
     const current = await prisma.assessmentAttempt.findFirst({ where: { id: attemptId, organizationId: actor.organizationId } });
     if (current?.status === AssessmentAttemptStatus.IN_PROGRESS) await submitAttempt(actor.organizationId, attemptId);
   }
-  return safeAttempt(attemptId, actor.organizationId, actor.userId);
+  return safeAttempt(attemptId, actor.organizationId, actor.userId, false);
 }
 
 export async function logAttemptEvent(actor: Actor, attemptId: string, eventType: string, details?: Record<string, string>) {
@@ -2538,10 +2943,129 @@ export async function exportResults(actor: Actor, assessmentId: string) {
 
 export async function studentResult(actor: Actor, attemptId: string) {
   if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');
-  const result = await safeAttempt(attemptId, actor.organizationId, actor.userId);
+  const result = await safeAttempt(attemptId, actor.organizationId, actor.userId, false);
   if (result.status === AssessmentAttemptStatus.IN_PROGRESS) throw new HttpError(409, 'Assessment is not submitted');
   if (result.score === null) throw new HttpError(403, 'Results have not been released');
   return result;
+}
+
+export async function studentAssessmentReview(actor: Actor, assessmentId: string) {
+  if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');
+  const assessment = await prisma.assessment.findFirst({
+    where: {
+      id: assessmentId,
+      organizationId: actor.organizationId,
+      status: { in: [AssessmentStatus.PUBLISHED, AssessmentStatus.CLOSED] },
+    },
+    include: { questions: { orderBy: { order: 'asc' } } },
+  });
+  if (!assessment) throw new HttpError(404, 'Assessment not found');
+  const enrollment = await prisma.enrollment.findFirst({
+    where: {
+      organizationId: actor.organizationId,
+      courseId: assessment.courseId,
+      studentId: actor.userId,
+      status: EnrollmentStatus.ACTIVE,
+    },
+    select: { id: true },
+  });
+  if (!enrollment) throw new HttpError(403, 'An active enrollment in this course is required');
+  await requireContentAccess({
+    organizationId: actor.organizationId,
+    userId: actor.userId,
+    role: actor.role,
+    courseId: assessment.courseId,
+    published: true,
+  });
+
+  const now = new Date();
+  const closed = Boolean(assessment.closesAt && now > assessment.closesAt);
+  let attempt = await prisma.assessmentAttempt.findFirst({
+    where: {
+      organizationId: actor.organizationId,
+      assessmentId: assessment.id,
+      studentId: actor.userId,
+      status: { in: [AssessmentAttemptStatus.SUBMITTED, AssessmentAttemptStatus.EXPIRED] },
+    },
+    include: { answers: true },
+    orderBy: { startedAt: 'desc' },
+  });
+  if (!attempt && !closed) {
+    throw new HttpError(403, 'Answer review is available after submission or when the test closes');
+  }
+  if (!attempt && closed) {
+    const activeAttempt = await prisma.assessmentAttempt.findFirst({
+      where: {
+        organizationId: actor.organizationId,
+        assessmentId: assessment.id,
+        studentId: actor.userId,
+        status: AssessmentAttemptStatus.IN_PROGRESS,
+      },
+      select: { id: true },
+    });
+    if (activeAttempt) {
+      await submitAttempt(actor.organizationId, activeAttempt.id, AssessmentAttemptStatus.EXPIRED);
+      attempt = await prisma.assessmentAttempt.findFirst({
+        where: {
+          organizationId: actor.organizationId,
+          assessmentId: assessment.id,
+          studentId: actor.userId,
+          status: { in: [AssessmentAttemptStatus.SUBMITTED, AssessmentAttemptStatus.EXPIRED] },
+        },
+        include: { answers: true },
+        orderBy: { startedAt: 'desc' },
+      });
+    }
+  }
+
+  const publishedQuestions = Array.isArray(assessment.publishedSnapshot)
+    ? assessment.publishedSnapshot as unknown as SnapshotQuestion[]
+    : assessment.questions.map(questionSnapshot);
+  const snapshot = attempt
+    ? attempt.snapshot as unknown as SnapshotQuestion[]
+    : publishedQuestions;
+  const answerMap = new Map((attempt?.answers ?? []).map((answer) => [answer.questionId, answer.answer]));
+  const questions = snapshot.map((question) => {
+    const hasAnswer = answerMap.has(question.id);
+    const studentAnswer = answerMap.get(question.id) ?? null;
+    const score = hasAnswer ? grade(question, studentAnswer) : 0;
+    return {
+      id: question.id,
+      type: question.type,
+      prompt: question.prompt,
+      options: question.options,
+      marks: question.marks,
+      topic: question.topic,
+      difficulty: question.difficulty,
+      studentAnswer,
+      correctAnswer: question.correctAnswer,
+      explanation: question.explanation,
+      score,
+      isCorrect: hasAnswer ? score >= question.marks - 0.000001 : null,
+    };
+  });
+  return {
+    serverNow: now.toISOString(),
+    assessment: {
+      id: assessment.id,
+      title: assessment.title,
+      kind: assessment.kind,
+      totalMarks: assessment.totalMarks,
+      opensAt: assessment.opensAt,
+      closesAt: assessment.closesAt,
+    },
+    attempt: attempt ? {
+      id: attempt.id,
+      status: attempt.status,
+      score: attempt.score,
+      percentage: attempt.percentage,
+      startedAt: attempt.startedAt,
+      submittedAt: attempt.submittedAt,
+      passed: attempt.passed,
+    } : null,
+    missed: !attempt,
+    questions,
+  };
 }
 
 export async function expireOverdueAttempts() {

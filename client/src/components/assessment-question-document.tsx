@@ -26,6 +26,10 @@ export type AssessmentQuestionDocument = {
 type Props = {
   teacherBase: string;
   courseId: string;
+  testKind?: 'MOCK_TEST' | 'FINAL_REVIEW';
+  draftAssessments?: Array<{ id: string; title: string; questionCount: number }>;
+  onCreateDraft?: (title: string, document: AssessmentQuestionDocument) => Promise<number>;
+  onAddToDraft?: (assessmentId: string, document: AssessmentQuestionDocument) => Promise<number>;
   assessmentId?: string;
   document: AssessmentQuestionDocument | null;
   onChange: (document: AssessmentQuestionDocument | null) => void;
@@ -41,6 +45,10 @@ function errorText(error: unknown) {
 export function AssessmentQuestionDocumentField({
   teacherBase,
   courseId,
+  testKind,
+  draftAssessments = [],
+  onCreateDraft,
+  onAddToDraft,
   assessmentId,
   document,
   onChange,
@@ -52,6 +60,16 @@ export function AssessmentQuestionDocumentField({
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const [testTitle, setTestTitle] = useState('');
+  const [uploadMode, setUploadMode] = useState<'new' | 'existing'>('new');
+  const [selectedDraftId, setSelectedDraftId] = useState('');
+  const createsDraftFromUpload = Boolean(!assessmentId && testKind && onCreateDraft && onAddToDraft);
+  const selectedDraft = draftAssessments.find((assessment) => assessment.id === selectedDraftId);
+  const uploadButtonLabel = busy
+    ? 'Uploading…'
+    : createsDraftFromUpload
+      ? uploadMode === 'existing' ? 'Upload and add questions' : 'Upload and create draft'
+      : 'Upload question document';
   const viewer = useQuery({
     queryKey: ['assessment-question-document', teacherBase, document?.id],
     queryFn: () => api<{ viewer: { pageCount: number } }>(`${teacherBase}/questions/imports/${encodeURIComponent(document!.id)}/viewer`),
@@ -61,6 +79,14 @@ export function AssessmentQuestionDocumentField({
   async function upload() {
     if (!file || !courseId || !confirmed) {
       setError('Choose a course and file, then confirm that it contains questions only.');
+      return;
+    }
+    if (createsDraftFromUpload && testTitle.trim().length < 2) {
+      setError('Enter a test title with at least 2 characters before uploading.');
+      return;
+    }
+    if (createsDraftFromUpload && uploadMode === 'existing' && !selectedDraft) {
+      setError('Select a draft test in this course before uploading.');
       return;
     }
     setError('');
@@ -82,6 +108,15 @@ export function AssessmentQuestionDocumentField({
       return;
     }
     try {
+      if (createsDraftFromUpload && onCreateDraft && onAddToDraft) {
+        const questionCount = uploadMode === 'new'
+          ? await onCreateDraft(testTitle.trim(), imported)
+          : await onAddToDraft(selectedDraftId, imported);
+        setFile(null);
+        setConfirmed(false);
+        setMessage(`${uploadMode === 'new' ? 'Draft test created' : 'Draft test updated'} with ${questionCount} ${questionCount === 1 ? 'question' : 'questions'}`);
+        return;
+      }
       if (assessmentId) {
         await api(`${teacherBase}/assessments/${encodeURIComponent(assessmentId)}`, {
           method: 'PATCH',
@@ -94,10 +129,20 @@ export function AssessmentQuestionDocumentField({
       setFile(null);
       setMessage(`Uploaded ${imported.originalName}.`);
     } catch (reason) {
-      onChange(imported);
-      setFile(null);
-      setMessage(`Uploaded ${imported.originalName}, but it is not attached yet. Save the draft to retry.`);
-      setError(errorText(reason));
+      if (createsDraftFromUpload) {
+        let failure = errorText(reason);
+        try {
+          await api(`${teacherBase}/questions/imports/${encodeURIComponent(imported.id)}`, { method: 'DELETE' });
+        } catch (cleanupError) {
+          failure += ` The unused upload could not be removed: ${errorText(cleanupError)}`;
+        }
+        setError(failure);
+      } else {
+        onChange(imported);
+        setFile(null);
+        setMessage(`Uploaded ${imported.originalName}, but it is not attached yet. Save the draft to retry.`);
+        setError(errorText(reason));
+      }
     } finally {
       setBusy(false);
     }
@@ -130,6 +175,30 @@ export function AssessmentQuestionDocumentField({
   return <section className="card assessment-question-document">
     <h3>Upload assessment questions</h3>
     <p className="muted">PDF, JPG/JPEG, DOC, or DOCX · 20 MB maximum. Put answer keys in the structured assessment questions for grading. Student access uses a protected, watermarked page viewer; original files are never sent to the browser. Browser controls cannot prevent operating-system screenshots or external recording.</p>
+    {createsDraftFromUpload && <>
+      <label className="field">
+        <span>Test title</span>
+        <input className="input" value={testTitle} onChange={(event) => setTestTitle(event.target.value)} required minLength={2} maxLength={200} />
+      </label>
+      <label className="field">
+        <span>Test type</span>
+        <input className="input" value={testKind === 'FINAL_REVIEW' ? 'Final Review' : 'Mock Test'} readOnly />
+      </label>
+      <label className="field">
+        <span>Draft option</span>
+        <select className="input" value={uploadMode} onChange={(event) => setUploadMode(event.target.value as 'new' | 'existing')}>
+          <option value="new">Create new test</option>
+          <option value="existing">Add to existing draft</option>
+        </select>
+      </label>
+      {uploadMode === 'existing' && <label className="field">
+        <span>Existing draft test</span>
+        <select className="input" value={selectedDraft?.id ?? ''} onChange={(event) => setSelectedDraftId(event.target.value)} disabled={!draftAssessments.length}>
+          <option value="">{draftAssessments.length ? 'Select a draft test' : 'No draft tests available'}</option>
+          {draftAssessments.map((assessment) => <option key={assessment.id} value={assessment.id}>{assessment.title} · {assessment.questionCount} questions</option>)}
+        </select>
+      </label>}
+    </>}
     <label className="field">
       <span>Question document</span>
       <input
@@ -144,7 +213,7 @@ export function AssessmentQuestionDocumentField({
       I confirm the student-visible document contains questions only, with no answer key or tutor-only solutions.
     </label>
     <div className="button-row">
-      <Button type="button" disabled={busy || !file || !courseId || !confirmed} onClick={() => void upload()}>{busy ? 'Uploading…' : 'Upload question document'}</Button>
+      <Button type="button" disabled={busy || !file || !courseId || !confirmed || (createsDraftFromUpload && uploadMode === 'existing' && !selectedDraft)} onClick={() => void upload()}>{uploadButtonLabel}</Button>
       {document && <Button type="button" variant="secondary" disabled={busy} onClick={() => setShowPreview((current) => !current)}>{showPreview ? 'Hide preview' : 'Preview document'}</Button>}
       {document && <Button type="button" variant="secondary" disabled={busy} onClick={() => void remove()}>Remove document</Button>}
     </div>

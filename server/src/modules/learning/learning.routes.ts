@@ -17,6 +17,8 @@ import {
   reorderAssessmentQuestionsSchema, updateAssessmentQuestionSchema, updateAssessmentSchema,
   updatePracticeSetSchema, updateQuestionImportSchema, updateQuestionSchema,
   assessmentProgressListSchema, assessmentProgressOverrideSchema,
+  assessmentScheduleSchema, publishAssessmentSchema, studentAssessmentCourseParamsSchema, studentAssessmentListSchema,
+  addQuestionImportToAssessmentSchema, createAssessmentFromImportSchema, teacherAssessmentListSchema,
 } from './learning.schemas.js';
 import { assessmentReportStudentParamsSchema } from './assessment-reports.schemas.js';
 
@@ -57,18 +59,21 @@ teacherRouter.post('/practice-sets', validateBody(createPracticeSetSchema), cont
 teacherRouter.get('/practice-sets/:setId', validateParams(practiceSetIdSchema), controller.getPracticeSet);
 teacherRouter.patch('/practice-sets/:setId', validateParams(practiceSetIdSchema), validateBody(updatePracticeSetSchema), controller.updatePracticeSet);
 teacherRouter.delete('/practice-sets/:setId', validateParams(practiceSetIdSchema), controller.deletePracticeSet);
-teacherRouter.get('/assessments', controller.listAssessments);
+teacherRouter.get('/assessments', validateQuery(teacherAssessmentListSchema), controller.listAssessments);
 teacherRouter.get('/assessment-progress', validateQuery(assessmentProgressListSchema), controller.listAssessmentProgress);
 teacherRouter.post('/assessments/:assessmentId/progress/override', validateParams(assessmentIdSchema), validateBody(assessmentProgressOverrideSchema), controller.overrideAssessmentProgress);
 teacherRouter.post('/assessments/generate-questions', aiGenerationLimiter, validateBody(generateAssessmentQuestionsSchema), controller.generateAssessmentQuestions);
+teacherRouter.post('/assessments/from-import', validateBody(createAssessmentFromImportSchema), controller.createAssessmentFromQuestionImport);
 teacherRouter.post('/assessments', validateBody(createAssessmentSchema), controller.createAssessment);
 teacherRouter.patch('/assessments/:assessmentId/questions/reorder', validateParams(assessmentIdSchema), validateBody(reorderAssessmentQuestionsSchema), controller.reorderAssessmentQuestions);
 teacherRouter.get('/assessments/:assessmentId', validateParams(assessmentIdSchema), controller.getAssessment);
 teacherRouter.patch('/assessments/:assessmentId', validateParams(assessmentIdSchema), validateBody(updateAssessmentSchema), controller.updateAssessment);
 teacherRouter.post('/assessments/:assessmentId/questions', validateParams(assessmentIdSchema), validateBody(addAssessmentQuestionSchema), controller.addAssessmentQuestion);
+teacherRouter.post('/assessments/:assessmentId/questions/import', validateParams(assessmentIdSchema), validateBody(addQuestionImportToAssessmentSchema), controller.addQuestionImportToAssessment);
 teacherRouter.patch('/assessments/:assessmentId/questions/:questionId', validateParams(assessmentQuestionIdSchema), validateBody(updateAssessmentQuestionSchema), controller.updateAssessmentQuestion);
 teacherRouter.delete('/assessments/:assessmentId/questions/:questionId', validateParams(assessmentQuestionIdSchema), controller.deleteAssessmentQuestion);
 teacherRouter.post('/assessments/:assessmentId/publish', validateParams(assessmentIdSchema), controller.publishAssessment);
+teacherRouter.post('/assessments/:assessmentId/unpublish', validateParams(assessmentIdSchema), controller.unpublishAssessment);
 teacherRouter.post('/assessments/:assessmentId/close', validateParams(assessmentIdSchema), controller.closeAssessment);
 teacherRouter.post('/assessments/:assessmentId/reopen', validateParams(assessmentIdSchema), controller.reopenAssessment);
 teacherRouter.post('/assessments/:assessmentId/duplicate', validateParams(assessmentIdSchema), controller.duplicateAssessment);
@@ -86,6 +91,8 @@ const submissionLimiter = rateLimit({
   legacyHeaders: false,
 });
 studentRouter.get('/assessments', controller.studentAssessments);
+studentRouter.get('/courses/:courseId/assessments', validateParams(studentAssessmentCourseParamsSchema), validateQuery(studentAssessmentListSchema), controller.studentCourseAssessments);
+studentRouter.get('/assessments/:assessmentId/review', validateParams(assessmentIdSchema), controller.studentAssessmentReview);
 studentRouter.post('/assessments/:assessmentId/attempts', submissionLimiter, validateParams(assessmentIdSchema), controller.startAttempt);
 studentRouter.get('/attempts/:attemptId', validateParams(attemptIdSchema), controller.getAttempt);
 studentRouter.get('/attempts/:attemptId/question-document/viewer', validateParams(attemptIdSchema), controller.getStudentAttemptQuestionDocumentViewer);
@@ -112,6 +119,16 @@ learningRouter.use(authenticate, requireOrganization);
 learningRouter.use('/teacher', teacherRouter);
 learningRouter.use('/student', studentRouter);
 learningRouter.use('/reports', reportsRouter);
+
+export const tutorAssessmentRouter = Router();
+tutorAssessmentRouter.use(authenticate, requireOrganization, requireRoles(Role.ORG_ADMIN, Role.TUTOR));
+tutorAssessmentRouter.post('/assessments/:assessmentId/publish', validateParams(assessmentIdSchema), validateBody(publishAssessmentSchema), controller.publishAssessment);
+tutorAssessmentRouter.put('/assessments/:assessmentId/schedule', validateParams(assessmentIdSchema), validateBody(assessmentScheduleSchema), controller.updateAssessmentSchedule);
+tutorAssessmentRouter.post('/assessments/:assessmentId/unpublish', validateParams(assessmentIdSchema), controller.unpublishAssessment);
+
+export const studentAssessmentReviewRouter = Router();
+studentAssessmentReviewRouter.use(authenticate, requireOrganization, requireRoles(Role.STUDENT));
+studentAssessmentReviewRouter.get('/:assessmentId/review', validateParams(assessmentIdSchema), controller.studentAssessmentReview);
 
 export const superAdminLearningRouter = Router({ mergeParams: true });
 superAdminLearningRouter.use(

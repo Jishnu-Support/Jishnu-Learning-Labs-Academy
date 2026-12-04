@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcrypt';
 import {
-  AccountStatus, AssessmentAttemptStatus, CourseStatus, EnrollmentStatus, OrganizationStatus,
+  AccountStatus, AssessmentAttemptStatus, CourseStatus, EnrollmentStatus, NotificationType, OrganizationStatus,
   PrismaClient, Role, StudentStatus,
 } from '@prisma/client';
 import { app } from '../src/app.js';
@@ -11,6 +11,7 @@ import { questionSchema } from '../src/modules/learning/learning.schemas.js';
 import { localMediaStorage } from '../src/modules/media/media.storage.js';
 import { createCanvas } from '@napi-rs/canvas';
 import { Readable } from 'node:stream';
+import { runNotificationScheduler } from '../src/modules/notifications/notifications.scheduler.js';
 
 const prisma = new PrismaClient();
 const password = 'LearningTest!1234';
@@ -151,13 +152,17 @@ const question = (overrides: Record<string, unknown> = {}) => ({
   explanation: 'A is correct.', ...overrides,
 });
 
-async function createAssessment(cookieValue: string, options: { mode?: 'IMMEDIATE' | 'MANUAL'; maxAttempts?: number; questionSet?: unknown[] } = {}) {
+async function createAssessment(cookieValue: string, options: {
+  mode?: 'IMMEDIATE' | 'MANUAL'; maxAttempts?: number; questionSet?: unknown[]; opensAt?: Date; closesAt?: Date;
+} = {}) {
   const questions = options.questionSet ?? [question({ marks: 2 })];
   const response = await request(app).post('/api/learning/teacher/assessments').set('Cookie', cookieValue).send({
     courseId, title: `${prefix} assessment`, instructions: 'Answer the questions.',
     totalMarks: questions.reduce((sum: number, item) => sum + Number((item as { marks: number }).marks), 0),
     passMark: 1, durationMinutes: 20, maxAttempts: options.maxAttempts ?? 1,
     shuffleQuestions: false, shuffleOptions: false, resultReleaseMode: options.mode ?? 'IMMEDIATE',
+    opensAt: options.opensAt?.toISOString() ?? null,
+    closesAt: options.closesAt?.toISOString() ?? null,
     answerReviewAllowed: true, questions,
   });
   expect(response.status).toBe(201);
@@ -561,6 +566,171 @@ describe('SP1 practice and assessment workflows', () => {
     expect((await request(app).get(`/api/learning/student/attempts/${attemptId}/question-document/viewer`).set('Cookie', studentCookie)).status).toBe(409);
   });
 
+  it('creates course- and type-scoped drafts from question imports and appends imports only to owned drafts', async () => {
+    const separateCourse = await prisma.course.create({
+      data: {
+        organizationId: organization.id,
+        code: `${prefix}-IMPORT-COURSE`,
+        title: 'Imported assessment isolation course',
+        category: 'Test',
+        plannedHours: 4,
+        startDate: new Date('2026-01-01T00:00:00.000Z'),
+        endDate: new Date('2027-01-01T00:00:00.000Z'),
+        status: CourseStatus.PUBLISHED,
+        createdById: admin.id,
+      },
+    });
+    await prisma.courseInstructor.create({
+      data: { organizationId: organization.id, courseId: separateCourse.id, instructorId: instructor.id },
+    });
+    const makeImport = async (course: string, suffix: string, answer: unknown, authorId = instructor.id) => {
+      const id = `${prefix}-import-${suffix}`;
+      return prisma.practiceQuestionImport.create({
+        data: {
+          id,
+          organizationId: organization.id,
+          courseId: course,
+          createdById: authorId,
+          originalName: `${suffix}.pdf`,
+          mimeType: 'application/pdf',
+          storageKey: `tests/${id}/source.pdf`,
+          questionOnlyConfirmed: true,
+          questions: [{
+            type: 'MCQ_SINGLE',
+            prompt: `Choose the correct option ${suffix}?`,
+            options: ['A', 'B'],
+            correctAnswer: answer,
+            topic: 'Uploaded Questions',
+            difficulty: 'BEGINNER',
+            marks: 1,
+            explanation: null,
+          }],
+        },
+      });
+    };
+    const currentCourseImport = await makeImport(courseId, 'current-course', '');
+    const created = await request(app)
+      .post('/api/learning/teacher/assessments/from-import')
+      .set('Cookie', instructorCookie)
+      .send({
+        courseId,
+        title: `${prefix} imported mock`,
+        kind: 'MOCK_TEST',
+        questionImportId: currentCourseImport.id,
+      });
+    expect(created.status).toBe(201);
+    expect(created.body.data.assessment).toMatchObject({
+      title: `${prefix} imported mock`,
+      kind: 'MOCK_TEST',
+      status: 'DRAFT',
+      _count: { questions: 1 },
+      questionDocument: { id: currentCourseImport.id },
+    });
+    expect((await request(app)
+      .get(`/api/learning/teacher/assessments?courseId=${courseId}&kind=MOCK_TEST&status=DRAFT`)
+      .set('Cookie', instructorCookie)).body.data.assessments.map((item: { id: string }) => item.id))
+      .toContain(created.body.data.assessment.id);
+    const studentDraftList = await request(app)
+      .get(`/api/student/courses/${courseId}/assessments?type=mock&state=upcoming`)
+      .set('Cookie', studentCookie);
+    expect(studentDraftList.body.data.assessments.map((item: { id: string }) => item.id))
+      .not.toContain(created.body.data.assessment.id);
+    const invalidPublish = await request(app)
+      .post(`/api/learning/teacher/assessments/${created.body.data.assessment.id}/publish`)
+      .set('Cookie', instructorCookie)
+      .send({
+        opensAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        closesAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+        durationMinutes: 30,
+      });
+    expect(invalidPublish.status).toBe(400);
+    expect(invalidPublish.body.error.message).toContain('Question 1 is incomplete');
+    const importedQuestionId = created.body.data.assessment.questions[0].id as string;
+    await request(app)
+      .patch(`/api/learning/teacher/assessments/${created.body.data.assessment.id}/questions/${importedQuestionId}`)
+      .set('Cookie', instructorCookie)
+      .send({ correctAnswer: 'A' })
+      .expect(200);
+    const opensAt = new Date(Date.now() + 5 * 60 * 1000);
+    const closesAt = new Date(opensAt.getTime() + 45 * 60 * 1000);
+    await request(app)
+      .post(`/api/tutor/assessments/${created.body.data.assessment.id}/publish`)
+      .set('Cookie', instructorCookie)
+      .send({ opensAt: opensAt.toISOString(), closesAt: closesAt.toISOString(), durationMinutes: 30 })
+      .expect(200);
+    const studentUpcoming = await request(app)
+      .get(`/api/student/courses/${courseId}/assessments?type=mock&state=upcoming`)
+      .set('Cookie', studentCookie);
+    expect(studentUpcoming.body.data.assessments.map((item: { id: string }) => item.id))
+      .toContain(created.body.data.assessment.id);
+
+    const otherCourseImport = await makeImport(separateCourse.id, 'other-course', 'B');
+    const otherCourseDraft = await request(app)
+      .post('/api/learning/teacher/assessments/from-import')
+      .set('Cookie', instructorCookie)
+      .send({
+        courseId: separateCourse.id,
+        title: `${prefix} other-course mock`,
+        kind: 'MOCK_TEST',
+        questionImportId: otherCourseImport.id,
+      });
+    expect(otherCourseDraft.status).toBe(201);
+    const filtered = await request(app)
+      .get(`/api/learning/teacher/assessments?courseId=${courseId}&kind=MOCK_TEST&status=DRAFT`)
+      .set('Cookie', instructorCookie);
+    expect(filtered.body.data.assessments.map((item: { id: string }) => item.id))
+      .not.toContain(otherCourseDraft.body.data.assessment.id);
+    const otherTypeImport = await makeImport(courseId, 'other-type-final', 'B');
+    const otherTypeDraft = await request(app)
+      .post('/api/learning/teacher/assessments/from-import')
+      .set('Cookie', instructorCookie)
+      .send({
+        courseId,
+        title: `${prefix} imported final`,
+        kind: 'FINAL_REVIEW',
+        questionImportId: otherTypeImport.id,
+      });
+    expect(otherTypeDraft.status).toBe(201);
+      const filteredByType = await request(app)
+        .get(`/api/learning/teacher/assessments?courseId=${courseId}&kind=MOCK_TEST&status=DRAFT`)
+        .set('Cookie', instructorCookie);
+      expect(filteredByType.body.data.assessments.map((item: { id: string }) => item.id))
+      .not.toContain(otherTypeDraft.body.data.assessment.id);
+    const otherTutorImport = await makeImport(courseId, 'other-tutor', 'A', secondInstructor.id);
+    expect((await request(app)
+      .post('/api/learning/teacher/assessments/from-import')
+      .set('Cookie', instructorCookie)
+      .send({
+        courseId,
+        title: `${prefix} unauthorized import`,
+        kind: 'MOCK_TEST',
+        questionImportId: otherTutorImport.id,
+      })).status).toBe(404);
+
+    const existingDraft = await createAssessment(instructorCookie);
+    const appendImport = await makeImport(courseId, 'append-existing', 'B');
+    const appended = await request(app)
+      .post(`/api/learning/teacher/assessments/${existingDraft.id}/questions/import`)
+      .set('Cookie', instructorCookie)
+      .send({ questionImportId: appendImport.id });
+    expect(appended.status).toBe(200);
+    expect(appended.body.data.assessment).toMatchObject({
+      id: existingDraft.id,
+      totalMarks: 3,
+      _count: { questions: 2 },
+      questionDocument: { id: appendImport.id },
+    });
+    expect((await request(app)
+      .post(`/api/learning/teacher/assessments/${existingDraft.id}/questions/import`)
+      .set('Cookie', secondInstructorCookie)
+      .send({ questionImportId: `${prefix}-missing-import` })).status).toBe(404);
+    const afterPublish = await request(app)
+      .get(`/api/learning/teacher/assessments?courseId=${courseId}&kind=MOCK_TEST&status=DRAFT`)
+      .set('Cookie', instructorCookie);
+    expect(afterPublish.body.data.assessments.map((item: { id: string }) => item.id))
+      .not.toContain(created.body.data.assessment.id);
+  });
+
   it('publishes immutable snapshots, grades on the server, and enforces attempt limits', async () => {
     const assessment = await createAssessment(instructorCookie);
     expect((await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/publish`).set('Cookie', instructorCookie)).status).toBe(200);
@@ -592,6 +762,149 @@ describe('SP1 practice and assessment workflows', () => {
     expect(regraded.status).toBe(200);
     expect((await prisma.assessmentAttempt.findUniqueOrThrow({ where: { id: attempt.id } })).score).toBe(0);
     expect(await prisma.auditLog.count({ where: { organizationId: organization.id, action: 'ASSESSMENT_QUESTION_REGRADED', targetId: assessment.id } })).toBe(1);
+  });
+
+  it('schedules tests, restricts edits by server time, and blocks question access outside the window', async () => {
+      const opensAt = new Date(Date.now() + 60 * 60_000);
+      const closesAt = new Date(Date.now() + 2 * 60 * 60_000);
+      const assessment = await createAssessment(instructorCookie, { opensAt, closesAt });
+      await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/publish`).set('Cookie', instructorCookie).expect(200);
+      expect(await prisma.notification.findFirst({
+        where: {
+          organizationId: organization.id,
+          userId: student.id,
+          type: NotificationType.ASSESSMENT_PUBLISHED,
+          title: `${prefix} assessment scheduled on ${new Intl.DateTimeFormat('en-IN', {
+            timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+          }).format(opensAt)}`,
+        },
+      })).not.toBeNull();
+
+      const earlyStart = await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie);
+      expect(earlyStart.status).toBe(403);
+      expect(await prisma.assessmentAttempt.count({ where: { assessmentId: assessment.id, studentId: student.id } })).toBe(0);
+
+      const nextOpensAt = new Date(Date.now() + 3 * 60 * 60_000);
+      const nextClosesAt = new Date(Date.now() + 4 * 60 * 60_000);
+      const rescheduled = await request(app).patch(`/api/learning/teacher/assessments/${assessment.id}`)
+        .set('Cookie', instructorCookie).send({ opensAt: nextOpensAt.toISOString(), closesAt: nextClosesAt.toISOString() });
+      expect(rescheduled.status).toBe(200);
+      expect(rescheduled.body.data.assessment.opensAt).toBe(nextOpensAt.toISOString());
+      await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/unpublish`).set('Cookie', instructorCookie).expect(200);
+      expect((await request(app).get('/api/learning/student/assessments').set('Cookie', studentCookie)).body.data.assessments)
+        .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: assessment.id })]));
+      await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/publish`).set('Cookie', instructorCookie).expect(200);
+
+      const openedAt = new Date(Date.now() - 60_000);
+      const extendedClose = new Date(Date.now() + 2 * 60 * 60_000);
+      await prisma.assessment.update({ where: { id: assessment.id }, data: { opensAt: openedAt, closesAt: new Date(Date.now() + 60 * 60_000) } });
+      const changedOpeningTime = await request(app).patch(`/api/learning/teacher/assessments/${assessment.id}`)
+        .set('Cookie', instructorCookie).send({ opensAt: new Date(Date.now() + 3 * 60 * 60_000).toISOString() });
+      expect(changedOpeningTime.status).toBe(409);
+      const extended = await request(app).patch(`/api/learning/teacher/assessments/${assessment.id}`)
+        .set('Cookie', instructorCookie).send({ closesAt: extendedClose.toISOString() });
+      expect(extended.status).toBe(200);
+
+      await runNotificationScheduler(new Date());
+      expect(await prisma.notification.findFirst({
+        where: {
+          organizationId: organization.id,
+          userId: student.id,
+          type: NotificationType.ASSESSMENT_OPENED,
+          dedupeKey: { startsWith: `assessment:${assessment.id}:opened:` },
+        },
+      })).not.toBeNull();
+
+      const started = await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie);
+      expect(started.status).toBe(201);
+      const attemptId = started.body.data.attempt.id as string;
+      const questionId = started.body.data.attempt.questions[0].id as string;
+      await prisma.assessment.update({ where: { id: assessment.id }, data: { closesAt: new Date(Date.now() - 1) } });
+      expect((await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie)).status).toBe(403);
+      expect((await request(app).get(`/api/learning/student/attempts/${attemptId}`).set('Cookie', studentCookie)).status).toBe(403);
+      expect((await request(app).get(`/api/learning/student/attempts/${attemptId}/question-document/viewer`).set('Cookie', studentCookie)).status).toBe(403);
+      expect((await request(app).put(`/api/learning/student/attempts/${attemptId}/answers`).set('Cookie', studentCookie)
+        .send({ questionId, answer: 'A' })).status).toBe(403);
+      await request(app).post(`/api/learning/student/attempts/${attemptId}/submit`).set('Cookie', studentCookie).expect(200);
+      expect((await request(app).get(`/api/learning/student/attempts/${attemptId}/result`).set('Cookie', studentCookie)).status).toBe(200);
+  });
+
+  it('publishes scheduled tests through the tutor API and releases answer reviews only after submission or close', async () => {
+    const opensAt = new Date(Date.now() + 60 * 60_000);
+    const closesAt = new Date(opensAt.getTime() + 2 * 60 * 60_000);
+    const assessment = await createAssessment(instructorCookie);
+    const finalReview = await createAssessment(instructorCookie);
+    await prisma.assessment.update({ where: { id: finalReview.id }, data: { kind: 'FINAL_REVIEW' } });
+    const beforePublish = await request(app).get(`/api/student/courses/${courseId}/assessments?type=mock&state=upcoming`).set('Cookie', studentCookie);
+    expect(beforePublish.body.data.assessments).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: assessment.id })]));
+    const invalidSchedule = await request(app).post(`/api/tutor/assessments/${assessment.id}/publish`)
+      .set('Cookie', instructorCookie)
+      .send({ opensAt: opensAt.toISOString(), closesAt: closesAt.toISOString(), durationMinutes: 180 });
+    expect(invalidSchedule.status).toBe(400);
+
+    await request(app).post(`/api/tutor/assessments/${assessment.id}/publish`)
+      .set('Cookie', instructorCookie)
+      .send({ opensAt: opensAt.toISOString(), closesAt: closesAt.toISOString(), durationMinutes: 20 })
+      .expect(200);
+    await request(app).post(`/api/tutor/assessments/${finalReview.id}/publish`)
+      .set('Cookie', instructorCookie)
+      .send({ opensAt: opensAt.toISOString(), closesAt: closesAt.toISOString(), durationMinutes: 20 })
+      .expect(200);
+    const revisedOpen = new Date(Date.now() + 75 * 60_000);
+    const revisedClose = new Date(revisedOpen.getTime() + 3 * 60 * 60_000);
+    const revisedSchedule = await request(app).put(`/api/tutor/assessments/${assessment.id}/schedule`)
+      .set('Cookie', instructorCookie)
+      .send({ opensAt: revisedOpen.toISOString(), closesAt: revisedClose.toISOString(), durationMinutes: 25 });
+    expect(revisedSchedule.status).toBe(200);
+    expect(revisedSchedule.body.data.assessment.opensAt).toBe(revisedOpen.toISOString());
+
+    const upcoming = await request(app).get(`/api/student/courses/${courseId}/assessments?type=mock&state=upcoming`).set('Cookie', studentCookie);
+    expect(upcoming.status).toBe(200);
+    expect(upcoming.body.data.serverNow).toBeTruthy();
+    expect(upcoming.body.data.assessments).toEqual(expect.arrayContaining([expect.objectContaining({ id: assessment.id })]));
+    expect(upcoming.body.data.assessments.every((item: Record<string, unknown>) => !('questions' in item))).toBe(true);
+    const finalUpcoming = await request(app).get(`/api/student/courses/${courseId}/assessments?type=final&state=upcoming`).set('Cookie', studentCookie);
+    expect(finalUpcoming.body.data.assessments).toEqual(expect.arrayContaining([expect.objectContaining({ id: finalReview.id })]));
+    expect(upcoming.body.data.assessments).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: finalReview.id })]));
+    expect((await request(app).get(`/api/student/assessments/${assessment.id}/review`).set('Cookie', studentCookie)).status).toBe(403);
+    expect((await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie)).status).toBe(403);
+
+    const notEnrolled = await makeUser(organization.id, Role.STUDENT, 'assessment-unenrolled');
+    const notEnrolledCookie = await login('students', organization.code!, notEnrolled);
+    expect((await request(app).get(`/api/student/courses/${courseId}/assessments?type=mock`).set('Cookie', notEnrolledCookie)).status).toBe(403);
+    expect((await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', notEnrolledCookie)).status).toBe(403);
+
+    await prisma.assessment.update({
+      where: { id: assessment.id },
+      data: { opensAt: new Date(Date.now() - 1_000), closesAt: new Date(Date.now() + 30 * 60_000) },
+    });
+    const rejectRescheduleAfterOpen = await request(app).put(`/api/tutor/assessments/${assessment.id}/schedule`)
+      .set('Cookie', instructorCookie)
+      .send({ opensAt: new Date(Date.now() + 60 * 60_000).toISOString(), closesAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(), durationMinutes: 20 });
+    expect(rejectRescheduleAfterOpen.status).toBe(409);
+    const extendedClose = new Date(Date.now() + 60 * 60_000);
+    const extendSchedule = await request(app).put(`/api/tutor/assessments/${assessment.id}/schedule`)
+      .set('Cookie', instructorCookie)
+      .send({ closesAt: extendedClose.toISOString() });
+    expect(extendSchedule.status).toBe(200);
+    expect((await request(app).get(`/api/student/courses/${courseId}/assessments?type=mock&state=open`).set('Cookie', studentCookie)).body.data.assessments)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ id: assessment.id })]));
+    const started = await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie);
+    expect(started.status).toBe(201);
+    const attemptId = started.body.data.attempt.id as string;
+    const questionId = started.body.data.attempt.questions[0].id as string;
+    await request(app).put(`/api/learning/student/attempts/${attemptId}/answers`).set('Cookie', studentCookie).send({ questionId, answer: 'A' }).expect(200);
+    await request(app).post(`/api/learning/student/attempts/${attemptId}/submit`).set('Cookie', studentCookie).expect(200);
+    const review = await request(app).get(`/api/student/assessments/${assessment.id}/review`).set('Cookie', studentCookie);
+    expect(review.status).toBe(200);
+    expect(review.body.data.questions[0]).toMatchObject({
+      studentAnswer: 'A',
+      correctAnswer: 'A',
+      isCorrect: true,
+      explanation: 'A is correct.',
+    });
+    expect((await request(app).get(`/api/student/courses/${courseId}/assessments?type=mock&state=completed`).set('Cookie', studentCookie)).body.data.assessments)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ id: assessment.id })]));
   });
 
   it('locks sequential mock tests, unlocks after pass or submission, and rejects direct locked starts', async () => {
@@ -686,6 +999,8 @@ describe('SP1 practice and assessment workflows', () => {
     const closed = await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/close`).set('Cookie', instructorCookie);
     expect(closed.status).toBe(200);
     expect(closed.body.data.assessment.status).toBe('CLOSED');
+    const closedStudentList = await request(app).get('/api/learning/student/assessments').set('Cookie', studentCookie);
+    expect(closedStudentList.body.data.assessments.map((item: { id: string }) => item.id)).not.toContain(assessment.id);
     expect((await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie)).status).toBe(404);
     expect((await request(app).put(`/api/learning/student/attempts/${attemptId}/answers`).set('Cookie', studentCookie).send({ questionId, answer: 'A' })).status).toBe(200);
     expect((await request(app).post(`/api/learning/student/attempts/${attemptId}/submit`).set('Cookie', studentCookie)).status).toBe(200);
@@ -694,6 +1009,8 @@ describe('SP1 practice and assessment workflows', () => {
     const reopened = await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/reopen`).set('Cookie', instructorCookie);
     expect(reopened.status).toBe(200);
     expect(reopened.body.data.assessment.status).toBe('PUBLISHED');
+    const reopenedStudentList = await request(app).get('/api/learning/student/assessments').set('Cookie', studentCookie);
+    expect(reopenedStudentList.body.data.assessments.map((item: { id: string }) => item.id)).toContain(assessment.id);
     expect(await prisma.auditLog.count({ where: { organizationId: organization.id, targetId: assessment.id, action: 'ASSESSMENT_REOPENED' } })).toBe(1);
     const reopenedAttempt = await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie);
     expect(reopenedAttempt.status).toBe(201);

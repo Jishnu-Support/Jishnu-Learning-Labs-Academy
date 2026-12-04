@@ -8,6 +8,8 @@ import {
   updateQuestionImportSchema,
   assessmentProgressListSchema, assessmentProgressOverrideSchema,
   attemptQuestionDocumentPageParamsSchema, questionImportPageParamsSchema,
+  assessmentScheduleSchema, publishAssessmentSchema, studentAssessmentListSchema,
+  createAssessmentFromImportSchema, teacherAssessmentListSchema,
 } from './learning.schemas.js';
 
 function actor(req: Request) {
@@ -144,7 +146,7 @@ export const importQuestions: RequestHandler = async (req, res) => {
 };
 
 export const listAssessments: RequestHandler = async (req, res) => {
-  res.json({ data: { assessments: await service.listAssessments(actor(req)) } });
+  res.json({ data: { assessments: await service.listAssessments(actor(req), teacherAssessmentListSchema.parse(req.query)) } });
 };
 
 export const listAssessmentProgress: RequestHandler = async (req, res) => {
@@ -165,6 +167,11 @@ export const createAssessment: RequestHandler = async (req, res) => {
   res.status(201).json({ data: { assessment: await service.createAssessment(actor(req), req.body) } });
 };
 
+export const createAssessmentFromQuestionImport: RequestHandler = async (req, res) => {
+  const input = createAssessmentFromImportSchema.parse(req.body);
+  res.status(201).json({ data: { assessment: await service.createAssessmentFromQuestionImport(actor(req), input) } });
+};
+
 export const generateAssessmentQuestions: RequestHandler = async (req, res) => {
   const input = generateAssessmentQuestionsSchema.parse(req.body);
   res.json({ data: await service.generateAssessmentQuestions(actor(req), input) });
@@ -176,6 +183,10 @@ export const updateAssessment: RequestHandler = async (req, res) => {
 
 export const addAssessmentQuestion: RequestHandler = async (req, res) => {
   res.status(201).json({ data: { question: await service.addAssessmentQuestion(actor(req), param(req, 'assessmentId'), req.body) } });
+};
+
+export const addQuestionImportToAssessment: RequestHandler = async (req, res) => {
+  res.json({ data: { assessment: await service.addQuestionImportToAssessment(actor(req), param(req, 'assessmentId'), req.body.questionImportId) } });
 };
 
 export const updateAssessmentQuestion: RequestHandler = async (req, res) => {
@@ -201,7 +212,17 @@ export const reopenAssessment: RequestHandler = async (req, res) => {
 };
 
 export const publishAssessment: RequestHandler = async (req, res) => {
-  res.json({ data: { assessment: await service.publishAssessment(actor(req), param(req, 'assessmentId')) } });
+  const input = publishAssessmentSchema.parse(req.body ?? {});
+  res.json({ data: { assessment: await service.publishAssessment(actor(req), param(req, 'assessmentId'), input) } });
+};
+
+export const updateAssessmentSchedule: RequestHandler = async (req, res) => {
+  const input = assessmentScheduleSchema.parse(req.body);
+  res.json({ data: { assessment: await service.updateAssessmentSchedule(actor(req), param(req, 'assessmentId'), input) } });
+};
+
+export const unpublishAssessment: RequestHandler = async (req, res) => {
+  res.json({ data: { assessment: await service.unpublishAssessment(actor(req), param(req, 'assessmentId')) } });
 };
 
 export const duplicateAssessment: RequestHandler = async (req, res) => {
@@ -228,7 +249,17 @@ export const exportResults: RequestHandler = async (req, res) => {
 
 export const studentAssessments: RequestHandler = async (req, res) => {
   const filters = practiceSetListQuerySchema.parse(req.query);
-  res.json({ data: { assessments: await service.studentAssessments(actor(req), filters.courseId) } });
+  res.json({ data: { serverNow: new Date().toISOString(), assessments: await service.studentAssessments(actor(req), filters.courseId) } });
+};
+
+export const studentCourseAssessments: RequestHandler = async (req, res) => {
+  const filters = studentAssessmentListSchema.parse(req.query);
+  res.json({ data: await service.studentCourseAssessments(actor(req), param(req, 'courseId'), filters) });
+};
+
+export const studentAssessmentReview: RequestHandler = async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+  res.json({ data: await service.studentAssessmentReview(actor(req), param(req, 'assessmentId')) });
 };
 
 export const startAttempt: RequestHandler = async (req, res) => {

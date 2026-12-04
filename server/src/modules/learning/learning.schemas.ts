@@ -95,6 +95,56 @@ export const createQuestionImportSchema = z.object({
 });
 export const questionImportListQuerySchema = z.object({ courseId: z.string().cuid().optional() });
 export const assessmentIdSchema = z.object({ assessmentId: z.string().cuid() });
+export const teacherAssessmentListSchema = z.object({
+  courseId: z.string().cuid().optional(),
+  kind: z.enum(['MOCK_TEST', 'FINAL_REVIEW']).optional(),
+  status: z.enum(['DRAFT', 'PUBLISHED', 'CLOSED']).optional(),
+});
+export const createAssessmentFromImportSchema = z.object({
+  courseId: z.string().cuid(),
+  title: z.string().trim().min(2).max(200),
+  kind: z.enum(['MOCK_TEST', 'FINAL_REVIEW']),
+  questionImportId: z.string().min(1).max(64),
+});
+export const addQuestionImportToAssessmentSchema = z.object({
+  questionImportId: z.string().min(1).max(64),
+});
+export const studentAssessmentListSchema = z.object({
+  type: z.enum(['mock', 'final']).optional(),
+  state: z.enum(['upcoming', 'open', 'completed']).optional(),
+});
+export const studentAssessmentCourseParamsSchema = z.object({ courseId: z.string().cuid() });
+export const publishAssessmentSchema = z.object({
+  title: z.string().trim().min(2).max(200).optional(),
+  opensAt: z.iso.datetime().optional(),
+  closesAt: z.iso.datetime().optional(),
+  durationMinutes: z.number().int().min(1).max(1440).optional(),
+}).superRefine((value, context) => {
+  const hasSchedule = value.opensAt !== undefined || value.closesAt !== undefined || value.durationMinutes !== undefined;
+  if (hasSchedule && (!value.opensAt || !value.closesAt || value.durationMinutes === undefined)) {
+    context.addIssue({ code: 'custom', message: 'Opening time, closing time, and duration are required to publish a scheduled test' });
+  }
+  if (value.opensAt && value.closesAt && value.closesAt <= value.opensAt) {
+    context.addIssue({ code: 'custom', message: 'Closing time must be after opening time', path: ['closesAt'] });
+  }
+  if (value.opensAt && value.closesAt && value.durationMinutes !== undefined &&
+      value.durationMinutes * 60_000 > new Date(value.closesAt).getTime() - new Date(value.opensAt).getTime()) {
+    context.addIssue({ code: 'custom', message: 'Duration cannot exceed the opening window', path: ['durationMinutes'] });
+  }
+});
+export const assessmentScheduleSchema = z.object({
+  opensAt: z.iso.datetime().optional(),
+  closesAt: z.iso.datetime(),
+  durationMinutes: z.number().int().min(1).max(1440).optional(),
+}).superRefine((value, context) => {
+  if (value.opensAt && value.closesAt <= value.opensAt) {
+    context.addIssue({ code: 'custom', message: 'Closing time must be after opening time', path: ['closesAt'] });
+  }
+  if (value.opensAt && value.durationMinutes !== undefined &&
+      value.durationMinutes * 60_000 > new Date(value.closesAt).getTime() - new Date(value.opensAt).getTime()) {
+    context.addIssue({ code: 'custom', message: 'Duration cannot exceed the opening window', path: ['durationMinutes'] });
+  }
+});
 export const assessmentQuestionIdSchema = z.object({ assessmentId: z.string().cuid(), questionId: z.string().cuid() });
 export const attemptIdSchema = z.object({ attemptId: z.string().cuid() });
 export const questionImportPageParamsSchema = z.object({
@@ -171,9 +221,32 @@ const assessmentFields = {
 export const createAssessmentSchema = z.object(assessmentFields).superRefine((value, context) => {
   if (value.passMark > value.totalMarks) context.addIssue({ code: 'custom', message: 'Pass mark cannot exceed total marks', path: ['passMark'] });
   if (value.opensAt && value.closesAt && value.closesAt <= value.opensAt) context.addIssue({ code: 'custom', message: 'Closing time must be after opening time', path: ['closesAt'] });
+  if (value.closesAt && !value.opensAt) context.addIssue({ code: 'custom', message: 'An opening time is required when a closing time is set', path: ['opensAt'] });
 });
 
-export const updateAssessmentSchema = z.object(assessmentFields).partial().omit({ courseId: true, questions: true }).refine(
+export const updateAssessmentSchema = z.object({
+  title: z.string().trim().min(2).max(200).optional(),
+  instructions: z.string().trim().max(5000).optional(),
+  totalMarks: z.number().int().min(1).max(10000).optional(),
+  passMark: z.number().int().min(0).max(10000).optional(),
+  durationMinutes: z.number().int().min(1).max(1440).optional(),
+  questionImportId: z.string().min(1).max(64).nullable().optional(),
+  opensAt: z.iso.datetime().nullable().optional(),
+  closesAt: z.iso.datetime().nullable().optional(),
+  maxAttempts: z.number().int().min(1).max(20).optional(),
+  shuffleQuestions: z.boolean().optional(),
+  shuffleOptions: z.boolean().optional(),
+  resultReleaseMode: z.enum(['IMMEDIATE', 'MANUAL']).optional(),
+  answerReviewAllowed: z.boolean().optional(),
+  weight: z.number().positive().nullable().optional(),
+  kind: z.enum(['MOCK_TEST', 'FINAL_REVIEW']).optional(),
+  sequenceOrder: z.number().int().min(0).max(1000).optional(),
+  sequentialUnlock: z.boolean().optional(),
+  unlockMode: z.enum(['SUBMIT', 'PASS']).optional(),
+  passingPercentage: z.number().int().min(0).max(100).optional(),
+  manuallyLocked: z.boolean().optional(),
+  finalUnlockMode: z.enum(['ALL_MOCKS_COMPLETED', 'ALL_MOCKS_PASSED', 'MANUAL_APPROVAL']).optional(),
+}).refine(
   (value) => Object.keys(value).length > 0,
   'Provide at least one field to update',
 );

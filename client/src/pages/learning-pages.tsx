@@ -8,6 +8,7 @@ import { PracticeAnswerInput } from '../components/practice-answer-input';
 import { DurationFields } from '../components/duration-fields';
 import { AssessmentQuestionDocumentField, type AssessmentQuestionDocument } from '../components/assessment-question-document';
 import { ProtectedDocumentViewer } from '../components/protected-document-viewer';
+import { Toast } from '../components/feedback';
 import { Button } from '../components/ui/button';
 import { ApiError, api } from '../lib/api';
 
@@ -20,7 +21,8 @@ type Question = {
 };
 type Assessment = {
   id: string; title: string; instructions: string; totalMarks: number; passMark: number; durationMinutes: number;
-  status: string; opensAt: string | null; closesAt: string | null; maxAttempts: number;
+  status: string; opensAt: string | null; closesAt: string | null; publishedAt?: string | null; maxAttempts: number;
+  _count?: { questions: number; attempts: number };
   kind?: 'MOCK_TEST' | 'FINAL_REVIEW';
   sequenceOrder?: number;
   sequentialUnlock?: boolean;
@@ -32,11 +34,79 @@ type Assessment = {
   resultReleaseMode: 'IMMEDIATE' | 'MANUAL'; answerReviewAllowed: boolean; course: Course;
   shuffleQuestions: boolean; shuffleOptions: boolean; weight: number | null;
   locked?: boolean;
-  attempts?: Array<{ id: string; status: string; score: number | null; submittedAt: string | null; passed?: boolean | null }>;
+  attempts?: Array<{ id: string; status: string; startedAt?: string; score: number | null; percentage?: number | null; submittedAt: string | null; passed?: boolean | null }>;
   availability?: 'UPCOMING' | 'OPEN' | 'CLOSED';
   questionDocument?: { id: string; originalName: string; mimeType?: string | null; questionOnlyConfirmed: boolean } | null;
 };
 type AssessmentDetail = Assessment & { questions: Array<Record<string, unknown> & { id: string }> };
+type AssessmentReview = {
+  serverNow: string;
+  assessment: { id: string; title: string; kind: 'MOCK_TEST' | 'FINAL_REVIEW'; totalMarks: number; opensAt: string | null; closesAt: string | null };
+  attempt: { id: string; status: string; score: number; percentage: number; startedAt: string; submittedAt: string | null; passed: boolean | null } | null;
+  missed: boolean;
+  questions: Array<{
+    id: string; type: string; prompt: string; options: unknown; marks: number; topic: string; difficulty: string;
+    studentAnswer: unknown; correctAnswer: unknown; explanation: string | null; score: number; isCorrect: boolean | null;
+  }>;
+};
+
+function istDateTimeInputToUtc(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
+  if (!match) throw new Error('Enter a valid date and time in IST.');
+  const [, year, month, day, hour, minute] = match;
+  return new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute)) - 330 * 60_000).toISOString();
+}
+
+function utcDateTimeToIstInput(value: string | null) {
+  if (!value) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(value));
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? '';
+  return `${part('year')}-${part('month')}-${part('day')}T${part('hour')}:${part('minute')}`;
+}
+
+function formatAssessmentTime(value: string) {
+  if (!value) return '—';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(new Date(value));
+}
+
+function availabilityAt(assessment: Assessment, now: number): 'UPCOMING' | 'OPEN' | 'CLOSED' {
+  if (!assessment.opensAt && !assessment.closesAt) return assessment.availability ?? 'OPEN';
+  if (assessment.closesAt && new Date(assessment.closesAt).getTime() < now) return 'CLOSED';
+  if (assessment.opensAt && new Date(assessment.opensAt).getTime() > now) return 'UPCOMING';
+  return 'OPEN';
+}
+
+function tutorAssessmentStatusAt(assessment: Assessment, now: number): 'DRAFT' | 'SCHEDULED' | 'OPEN' | 'CLOSED' {
+  if (assessment.status === 'DRAFT') return 'DRAFT';
+  if (assessment.status === 'CLOSED') return 'CLOSED';
+  const availability = availabilityAt(assessment, now);
+  return availability === 'UPCOMING' ? 'SCHEDULED' : availability;
+}
+
+function assessmentCountdown(value: string, now: number) {
+  const totalSeconds = Math.max(0, Math.ceil((new Date(value).getTime() - now) / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function formatReviewAnswer(value: unknown) {
+  if (value === null || value === undefined || value === '') return 'Not answered';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
 type LearningQuestion = {
   id: string; type: QuestionType | 'FILL_IN_BLANK'; prompt: string; options: unknown; answer?: unknown; correctAnswer?: unknown;
   explanation?: string | null; marks: number; topic: string; difficulty: string;
@@ -559,6 +629,17 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
   const [questionDocument, setQuestionDocument] = useState<AssessmentQuestionDocument | null>(null);
   const [selectedBankQuestions, setSelectedBankQuestions] = useState<string[]>([]);
   const [editingAssessmentId, setEditingAssessmentId] = useState('');
+  const [editingScheduleId, setEditingScheduleId] = useState('');
+  const [scheduleOpensAt, setScheduleOpensAt] = useState('');
+  const [scheduleClosesAt, setScheduleClosesAt] = useState('');
+  const [scheduleDuration, setScheduleDuration] = useState('30');
+  const [publishDraftId, setPublishDraftId] = useState('');
+  const [publishDialogId, setPublishDialogId] = useState('');
+  const [publishTitle, setPublishTitle] = useState('');
+  const [publishDuration, setPublishDuration] = useState('30');
+  const [publishOpensAt, setPublishOpensAt] = useState('');
+  const [publishClosesAt, setPublishClosesAt] = useState('');
+  const [clockNow, setClockNow] = useState(Date.now());
   const [originalQuestionIds, setOriginalQuestionIds] = useState<string[]>([]);
   const [previewAssessmentId, setPreviewAssessmentId] = useState('');
   const [selectedId, setSelectedId] = useState('');
@@ -575,7 +656,21 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
   const [finalUnlockMode, setFinalUnlockMode] = useState<'ALL_MOCKS_COMPLETED' | 'ALL_MOCKS_PASSED' | 'MANUAL_APPROVAL'>('ALL_MOCKS_COMPLETED');
   const [progressStudentId, setProgressStudentId] = useState('');
   const [progressReason, setProgressReason] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   const assessments = useQuery({ queryKey: ['learning', 'assessments', apiPrefix], queryFn: () => api<{ assessments: Assessment[] }>(`${teacherBase}/assessments`) });
+  const draftAssessmentsQuery = useQuery({
+    queryKey: ['learning', 'assessment-drafts', apiPrefix, courseId, assessmentTab],
+    queryFn: () => api<{ assessments: Assessment[] }>(`${teacherBase}/assessments?${new URLSearchParams({
+      courseId,
+      kind: assessmentTab,
+      status: 'DRAFT',
+    })}`),
+    enabled: Boolean(courseId),
+  });
   const bankQuestions = useQuery({
     queryKey: ['learning', 'assessment-bank', apiPrefix, courseId],
     queryFn: () => api<{ questions: Question[] }>(`${teacherBase}/questions?courseId=${encodeURIComponent(courseId)}`),
@@ -604,7 +699,7 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       const config = {
         courseId, title, instructions, totalMarks: Number(totalMarks), passMark: Number(passMark), durationMinutes: Number(durationMinutes),
         questionImportId: questionDocument?.id ?? null,
-        opensAt: opensAt ? new Date(opensAt).toISOString() : null, closesAt: closesAt ? new Date(closesAt).toISOString() : null,
+        opensAt: opensAt ? istDateTimeInputToUtc(opensAt) : null, closesAt: closesAt ? istDateTimeInputToUtc(closesAt) : null,
         maxAttempts: Number(maxAttempts), shuffleQuestions, shuffleOptions, resultReleaseMode, answerReviewAllowed,
         kind,
         sequenceOrder: Number(sequenceOrder),
@@ -650,8 +745,11 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       return undefined;
     },
     onSuccess: async () => {
-      setTitle(''); setEditingAssessmentId(''); setOriginalQuestionIds([]); setQuestionDocument(null); setError('');
-      await client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] });
+      setTitle(''); setEditingAssessmentId(''); setOriginalQuestionIds([]); setQuestionDocument(null); setOpensAt(''); setClosesAt(''); setError('');
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }),
+        client.invalidateQueries({ queryKey: ['learning', 'assessment-drafts', apiPrefix] }),
+      ]);
     },
     onError: (reason) => setError(formatError(reason)),
   });
@@ -662,7 +760,7 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       setOriginalQuestionIds(assessment.questions.map(({ id: questionId }) => questionId));
       setCourseId(assessment.course.id); setTitle(assessment.title); setInstructions(assessment.instructions);
       setTotalMarks(String(assessment.totalMarks)); setPassMark(String(assessment.passMark)); setDurationMinutes(String(assessment.durationMinutes));
-      setMaxAttempts(String(assessment.maxAttempts)); setOpensAt(assessment.opensAt?.slice(0, 16) ?? ''); setClosesAt(assessment.closesAt?.slice(0, 16) ?? '');
+      setMaxAttempts(String(assessment.maxAttempts)); setOpensAt(utcDateTimeToIstInput(assessment.opensAt)); setClosesAt(utcDateTimeToIstInput(assessment.closesAt));
       setResultReleaseMode(assessment.resultReleaseMode); setShuffleQuestions(assessment.shuffleQuestions); setShuffleOptions(assessment.shuffleOptions);
       setAnswerReviewAllowed(assessment.answerReviewAllowed); setQuestionsJson(JSON.stringify(assessment.questions, null, 2));
       setKind(assessment.kind ?? 'MOCK_TEST');
@@ -698,8 +796,58 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
     }
   }
   const action = useMutation({
-    mutationFn: ({ id, operation }: { id: string; operation: 'publish' | 'duplicate' | 'release' | 'close' | 'reopen' }) => api(`${teacherBase}/assessments/${id}/${operation === 'release' ? 'results/release' : operation}`, { method: 'POST' }),
-    onSuccess: async () => { await client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }); if (selectedId) await client.invalidateQueries({ queryKey: ['learning', 'assessment-results', apiPrefix, selectedId] }); },
+    mutationFn: ({ id, operation }: { id: string; operation: 'unpublish' | 'duplicate' | 'release' | 'close' | 'reopen' }) => api(
+      operation === 'unpublish'
+        ? `/tutor/assessments/${id}/unpublish`
+        : `${teacherBase}/assessments/${id}/${operation === 'release' ? 'results/release' : operation}`,
+      { method: 'POST' },
+    ),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }),
+        client.invalidateQueries({ queryKey: ['learning', 'assessment-drafts', apiPrefix] }),
+      ]);
+      if (selectedId) await client.invalidateQueries({ queryKey: ['learning', 'assessment-results', apiPrefix, selectedId] });
+    },
+    onError: (reason) => setError(formatError(reason)),
+  });
+  const publishSchedule = useMutation({
+    mutationFn: ({ id, title: testTitle, opensAt: nextOpensAt, closesAt: nextClosesAt, durationMinutes: minutes }: {
+      id: string; title: string; opensAt: string; closesAt: string; durationMinutes: number;
+    }) => api(`/tutor/assessments/${id}/publish`, {
+      method: 'POST',
+      body: JSON.stringify({
+        title: testTitle,
+        opensAt: istDateTimeInputToUtc(nextOpensAt),
+        closesAt: istDateTimeInputToUtc(nextClosesAt),
+        durationMinutes: minutes,
+      }),
+    }),
+    onSuccess: async () => {
+      setPublishDialogId('');
+      setError('');
+      setSuccessMessage('Test published successfully.');
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }),
+        client.invalidateQueries({ queryKey: ['learning', 'assessment-drafts', apiPrefix] }),
+      ]);
+    },
+    onError: (reason) => setError(formatError(reason)),
+  });
+  const scheduleUpdate = useMutation({
+    mutationFn: ({ id, opensAt: nextOpensAt, closesAt: nextClosesAt, durationMinutes: minutes }: { id: string; opensAt?: string | null; closesAt?: string | null; durationMinutes?: number }) => api(`/tutor/assessments/${id}/schedule`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        ...(nextOpensAt !== undefined ? { opensAt: nextOpensAt ? istDateTimeInputToUtc(nextOpensAt) : null } : {}),
+        ...(nextClosesAt !== undefined ? { closesAt: nextClosesAt ? istDateTimeInputToUtc(nextClosesAt) : null } : {}),
+        ...(minutes !== undefined ? { durationMinutes: minutes } : {}),
+      }),
+    }),
+    onSuccess: async () => {
+      setEditingScheduleId('');
+      setError('');
+      await client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] });
+    },
     onError: (reason) => setError(formatError(reason)),
   });
   const overrideProgress = useMutation({
@@ -720,6 +868,78 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
   });
   const visibleAssessments = (assessments.data?.assessments ?? []).filter((assessment) => !embeddedCourseId || assessment.course.id === embeddedCourseId);
   const visibleByTab = visibleAssessments.filter((assessment) => (assessment.kind ?? 'MOCK_TEST') === assessmentTab);
+  const draftAssessmentRecords = draftAssessmentsQuery.data?.assessments ?? [];
+  const draftAssessments = draftAssessmentRecords.map((assessment) => ({
+    id: assessment.id,
+    title: assessment.title,
+    questionCount: assessment._count?.questions ?? 0,
+  }));
+  const topPublishDraft = draftAssessmentRecords.find((assessment) => assessment.id === publishDraftId) ?? draftAssessmentRecords[0];
+  const createDraftFromImport = async (testTitle: string, document: AssessmentQuestionDocument) => {
+    const result = await api<{ assessment: AssessmentDetail }>(`${teacherBase}/assessments/from-import`, {
+      method: 'POST',
+      body: JSON.stringify({
+        courseId,
+        title: testTitle,
+        kind: assessmentTab,
+        questionImportId: document.id,
+      }),
+    });
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }),
+      client.invalidateQueries({ queryKey: ['learning', 'assessment-drafts', apiPrefix, courseId, assessmentTab] }),
+    ]);
+    return result.assessment.questions.length;
+  };
+  const addImportToDraft = async (assessmentId: string, document: AssessmentQuestionDocument) => {
+    const result = await api<{ assessment: AssessmentDetail }>(`${teacherBase}/assessments/${encodeURIComponent(assessmentId)}/questions/import`, {
+      method: 'POST',
+      body: JSON.stringify({ questionImportId: document.id }),
+    });
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }),
+      client.invalidateQueries({ queryKey: ['learning', 'assessment-drafts', apiPrefix, courseId, assessmentTab] }),
+    ]);
+    return result.assessment.questions.length;
+  };
+  const openPublishDialog = (assessment: Assessment) => {
+    if (!assessment._count?.questions) {
+      setError('Add at least one question before publishing this test.');
+      return;
+    }
+    setError('');
+    setPublishDialogId(assessment.id);
+    setPublishTitle(assessment.title);
+    setPublishDuration(String(assessment.durationMinutes));
+    setPublishOpensAt(utcDateTimeToIstInput(assessment.opensAt));
+    setPublishClosesAt(utcDateTimeToIstInput(assessment.closesAt));
+  };
+  const publishDialogAssessment = visibleAssessments.find((assessment) => assessment.id === publishDialogId);
+  const submitPublishSchedule = () => {
+    try {
+      const duration = Number(publishDuration);
+      if (!publishDialogAssessment?._count?.questions) throw new Error('Add at least one question before publishing this test.');
+      if (!publishTitle.trim()) throw new Error('Test title is required.');
+      if (!publishOpensAt || !publishClosesAt) throw new Error('Enter both the opening and closing times.');
+      if (!Number.isInteger(duration) || duration < 1 || duration > 1440) throw new Error('Duration must be between 1 and 1440 minutes.');
+      const nextOpensAt = istDateTimeInputToUtc(publishOpensAt);
+      const nextClosesAt = istDateTimeInputToUtc(publishClosesAt);
+      const openTime = new Date(nextOpensAt).getTime();
+      const closeTime = new Date(nextClosesAt).getTime();
+      if (openTime <= clockNow) throw new Error('Opens at must be in the future.');
+      if (closeTime <= openTime) throw new Error('Closes at must be after Opens at.');
+      if (duration * 60_000 > closeTime - openTime) throw new Error('Duration cannot exceed the opening window.');
+      publishSchedule.mutate({
+        id: publishDialogAssessment.id,
+        title: publishTitle.trim(),
+        opensAt: publishOpensAt,
+        closesAt: publishClosesAt,
+        durationMinutes: duration,
+      });
+    } catch (reason) {
+      setError(formatError(reason));
+    }
+  };
   return <div className={embeddedCourseId ? 'course-embedded-content' : 'portal-layout'}>{!embeddedCourseId && <PortalSidebar role={role} />}<section className="portal-content">
     {!embeddedCourseId && <PageHeader title="Assessments" backTo={dashboardPath(role)} breadcrumbs={['Learning', 'Assessments']} />}
     {!embeddedCourseId && <p className="muted">Create draft assessments, publish an immutable question snapshot, and review student results.</p>}
@@ -727,6 +947,17 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
     <div className="assessment-progression-tabs" role="tablist" aria-label="Assessment type">
       <Button type="button" variant={assessmentTab === 'MOCK_TEST' ? 'primary' : 'secondary'} onClick={() => { setAssessmentTab('MOCK_TEST'); setKind('MOCK_TEST'); }}>Mock Tests</Button>
       <Button type="button" variant={assessmentTab === 'FINAL_REVIEW' ? 'primary' : 'secondary'} onClick={() => { setAssessmentTab('FINAL_REVIEW'); setKind('FINAL_REVIEW'); }}>Final Review Assessment</Button>
+    </div>
+    <div className="card assessment-publish-toolbar">
+      <Field label={`Draft ${assessmentTab === 'MOCK_TEST' ? 'Mock Test' : 'Final Review'} to publish`}>
+        <select className="input" value={topPublishDraft?.id ?? ''} onChange={(event) => setPublishDraftId(event.target.value)} disabled={!courseId || !draftAssessments.length}>
+          {!courseId && <option value="">Select a course first</option>}
+          {courseId && !draftAssessments.length && <option value="">{draftAssessmentsQuery.isPending ? 'Loading draft tests…' : 'No draft tests available'}</option>}
+          {draftAssessments.map((assessment) => <option key={assessment.id} value={assessment.id}>{assessment.title} · {assessment.questionCount} questions</option>)}
+        </select>
+      </Field>
+      <Button type="button" disabled={!topPublishDraft} onClick={() => topPublishDraft && openPublishDialog(topPublishDraft)}>Publish Test</Button>
+      {draftAssessmentsQuery.isError && <p className="notice notice-error" role="alert">{formatError(draftAssessmentsQuery.error)}</p>}
     </div>
     <div className="assessment-progress-monitor card">
       <div className="assessment-progress-monitor-heading"><div><p className="eyebrow">Student progression</p><h2>Lock / unlock monitoring</h2></div></div>
@@ -748,8 +979,8 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       <Field label="Pass mark"><input className="input" type="number" value={passMark} onChange={(event) => setPassMark(event.target.value)} /></Field>
       <DurationFields value={durationMinutes} onChange={setDurationMinutes} label="Assessment duration" />
       <Field label="Maximum attempts"><input className="input" type="number" min="1" max="20" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)} /></Field>
-      <Field label="Opens at"><input className="input" type="datetime-local" value={opensAt} onChange={(event) => setOpensAt(event.target.value)} /></Field>
-      <Field label="Closes at"><input className="input" type="datetime-local" value={closesAt} onChange={(event) => setClosesAt(event.target.value)} /></Field>
+      <Field label="Opens at (IST)"><input className="input" type="datetime-local" value={opensAt} onChange={(event) => setOpensAt(event.target.value)} /></Field>
+      <Field label="Closes at (IST)"><input className="input" type="datetime-local" value={closesAt} onChange={(event) => setClosesAt(event.target.value)} /></Field>
       <Field label="Result release"><select className="input" value={resultReleaseMode} onChange={(event) => setResultReleaseMode(event.target.value as 'IMMEDIATE' | 'MANUAL')}><option value="IMMEDIATE">Immediate</option><option value="MANUAL">Manual</option></select></Field>
       <Field label="Assessment type"><select className="input" value={kind} onChange={(event) => setKind(event.target.value as 'MOCK_TEST' | 'FINAL_REVIEW')}><option value="MOCK_TEST">Mock Test</option><option value="FINAL_REVIEW">Final Review Assessment</option></select></Field>
       {kind === 'MOCK_TEST' && <><Field label="Mock sequence number"><input className="input" type="number" min="0" value={sequenceOrder} onChange={(event) => setSequenceOrder(event.target.value)} /></Field><Field label="Unlock after previous test"><select className="input" value={unlockMode} onChange={(event) => setUnlockMode(event.target.value as 'SUBMIT' | 'PASS')}><option value="SUBMIT">Submitted — unlock immediately</option><option value="PASS">Passed minimum percentage</option></select></Field><Field label="Required passing percentage"><input className="input" type="number" min="0" max="100" value={passingPercentage} onChange={(event) => setPassingPercentage(event.target.value)} /></Field><label className="checkbox-field"><input type="checkbox" checked={sequentialUnlock} onChange={(event) => setSequentialUnlock(event.target.checked)} /> Enable sequential unlocking</label></>}
@@ -758,6 +989,10 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       <AssessmentQuestionDocumentField
         teacherBase={teacherBase}
         courseId={courseId}
+        testKind={assessmentTab}
+        draftAssessments={draftAssessments}
+        onCreateDraft={createDraftFromImport}
+        onAddToDraft={addImportToDraft}
         assessmentId={editingAssessmentId || undefined}
         document={questionDocument}
         onChange={setQuestionDocument}
@@ -772,16 +1007,36 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       <Button disabled={!title || !courseId || create.isPending || !Number.isInteger(Number(durationMinutes)) || Number(durationMinutes) < 1 || Number(durationMinutes) > 1440} onClick={() => create.mutate()}>{create.isPending ? 'Saving…' : editingAssessmentId ? 'Save draft changes' : 'Create Your Own Assessment'}</Button>
       {editingAssessmentId && <Button variant="secondary" onClick={() => { setEditingAssessmentId(''); setOriginalQuestionIds([]); setQuestionDocument(null); }}>Cancel edit</Button>}
     </div>
-    {visibleByTab.map((assessment) => <article className="card assessment-progression-card" key={assessment.id}>
-      <p className="eyebrow">{assessment.course.code} · {assessment.status}</p><h2>{assessment.title}</h2><p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes</p>
+    {visibleByTab.map((assessment) => {
+      const publishStatus = tutorAssessmentStatusAt(assessment, clockNow);
+      return <article className="card assessment-progression-card" key={assessment.id}>
+      <p className="eyebrow">{assessment.course.code} · {(assessment.kind ?? 'MOCK_TEST') === 'MOCK_TEST' ? 'Mock Test' : 'Final Review'}</p><h2>{assessment.title}</h2>
+      <p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes · {assessment._count?.questions ?? 0} question(s)</p>
+      <span className={`assessment-state ${publishStatus === 'DRAFT' ? 'locked' : publishStatus === 'CLOSED' ? 'completed' : 'unlocked'}`}>{publishStatus}</span>
+      {assessment.opensAt && <p className="muted">Opens on {formatAssessmentTime(assessment.opensAt)} IST{assessment.closesAt ? ` · Closes on ${formatAssessmentTime(assessment.closesAt)} IST` : ''}</p>}
       <div className="assessment-progression-meta">
         <span className="status-pill">{(assessment.kind ?? 'MOCK_TEST') === 'MOCK_TEST' ? `Mock Test ${String((assessment.sequenceOrder ?? 0) + 1).padStart(2, '0')}` : 'Final Review'}</span>
         {(assessment.kind ?? 'MOCK_TEST') === 'MOCK_TEST' && <span className="muted">{assessment.sequentialUnlock === false ? 'Sequential unlocking disabled' : assessment.unlockMode === 'PASS' ? `Unlock on ${assessment.passingPercentage ?? 60}% pass` : 'Unlock on submission'}</span>}
         {(assessment.kind ?? 'MOCK_TEST') === 'FINAL_REVIEW' && <span className="muted">{assessment.finalUnlockMode === 'ALL_MOCKS_PASSED' ? 'Requires passing all mock tests' : assessment.finalUnlockMode === 'MANUAL_APPROVAL' ? 'Requires manual Tutor approval' : 'Requires completing all mock tests'}</span>}
         {assessment.manuallyLocked && <span className="notice notice-error">Manually locked</span>}
       </div>
-      <div className="button-row">{assessment.status === 'DRAFT' && <Button onClick={() => action.mutate({ id: assessment.id, operation: 'publish' })}>Publish</Button>}
+      <div className="button-row">{assessment.status === 'DRAFT' && <Button onClick={() => openPublishDialog(assessment)}>Publish Test</Button>}
         {assessment.status === 'DRAFT' && <Button variant="secondary" onClick={() => void editDraft(assessment.id)}>Edit draft</Button>}
+        {assessment.status === 'PUBLISHED' && availabilityAt(assessment, clockNow) === 'UPCOMING' && <>
+          <Button type="button" variant="secondary" onClick={() => {
+            setEditingScheduleId(assessment.id);
+            setScheduleOpensAt(utcDateTimeToIstInput(assessment.opensAt));
+            setScheduleClosesAt(utcDateTimeToIstInput(assessment.closesAt));
+            setScheduleDuration(String(assessment.durationMinutes));
+          }}>Edit schedule</Button>
+          <Button type="button" variant="secondary" disabled={action.isPending} onClick={() => action.mutate({ id: assessment.id, operation: 'unpublish' })}>Unpublish</Button>
+        </>}
+        {assessment.status === 'PUBLISHED' && availabilityAt(assessment, clockNow) === 'OPEN' && assessment.closesAt && <Button type="button" variant="secondary" onClick={() => {
+          setEditingScheduleId(assessment.id);
+          setScheduleOpensAt(utcDateTimeToIstInput(assessment.opensAt));
+          setScheduleClosesAt(utcDateTimeToIstInput(assessment.closesAt));
+          setScheduleDuration(String(assessment.durationMinutes));
+        }}>Extend close time</Button>}
         {assessment.status === 'PUBLISHED' && <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'close' })}>Close assessment</Button>}
         {assessment.status === 'CLOSED' && <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'reopen' })}>Reopen assessment</Button>}
         <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'duplicate' })}>Duplicate as new draft</Button>
@@ -789,12 +1044,62 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
         <Button variant="secondary" onClick={() => setSelectedId(assessment.id)}>View results</Button>
         {assessment.resultReleaseMode === 'MANUAL' && <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'release' })}>Release results</Button>}
       </div>
+      {editingScheduleId === assessment.id && <div className="card assessment-schedule-editor">
+        <h3>{availabilityAt(assessment, clockNow) === 'UPCOMING' ? 'Edit test schedule' : 'Extend test close time'}</h3>
+        <p className="muted">All schedule times are entered and displayed in IST (Asia/Kolkata).</p>
+        {availabilityAt(assessment, clockNow) === 'UPCOMING' && <Field label="Opens at (IST)"><input className="input" type="datetime-local" value={scheduleOpensAt} onChange={(event) => setScheduleOpensAt(event.target.value)} /></Field>}
+        {availabilityAt(assessment, clockNow) === 'UPCOMING' && <Field label="Duration (minutes)"><input className="input" type="number" min="1" max="1440" value={scheduleDuration} onChange={(event) => setScheduleDuration(event.target.value)} /></Field>}
+        <Field label="Closes at (IST)"><input className="input" type="datetime-local" value={scheduleClosesAt} onChange={(event) => setScheduleClosesAt(event.target.value)} /></Field>
+        <div className="button-row">
+          <Button type="button" disabled={scheduleUpdate.isPending} onClick={() => {
+            try {
+              const nextClose = istDateTimeInputToUtc(scheduleClosesAt);
+              if (availabilityAt(assessment, clockNow) === 'UPCOMING') {
+                if (!scheduleOpensAt) throw new Error('Enter the new Opens at time.');
+                const nextOpen = istDateTimeInputToUtc(scheduleOpensAt);
+                if (new Date(nextOpen).getTime() <= clockNow) throw new Error('Opens at must be in the future.');
+                if (new Date(nextClose) <= new Date(nextOpen)) throw new Error('Closes at must be after Opens at.');
+                const minutes = Number(scheduleDuration);
+                if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) throw new Error('Duration must be between 1 and 1440 minutes.');
+                if (minutes * 60_000 > new Date(nextClose).getTime() - new Date(nextOpen).getTime()) throw new Error('Duration cannot exceed the opening window.');
+                scheduleUpdate.mutate({ id: assessment.id, opensAt: scheduleOpensAt, closesAt: scheduleClosesAt, durationMinutes: minutes });
+              } else {
+                if (!assessment.closesAt || new Date(nextClose) <= new Date(assessment.closesAt)) {
+                  throw new Error('The close time must be later than the current close time.');
+                }
+                scheduleUpdate.mutate({ id: assessment.id, closesAt: scheduleClosesAt });
+              }
+            } catch (reason) {
+              setError(formatError(reason));
+            }
+          }}>{scheduleUpdate.isPending ? 'Saving…' : 'Save schedule'}</Button>
+          <Button type="button" variant="secondary" onClick={() => setEditingScheduleId('')}>Cancel</Button>
+        </div>
+      </div>}
       {progressStudentId && <div className="assessment-progression-actions">
         <Button type="button" variant="secondary" disabled={overrideProgress.isPending} onClick={() => overrideProgress.mutate({ assessmentId: assessment.id, unlocked: true })}>Unlock for student</Button>
         <Button type="button" variant="secondary" disabled={overrideProgress.isPending} onClick={() => overrideProgress.mutate({ assessmentId: assessment.id, unlocked: false })}>Lock for student</Button>
         {(assessment.kind ?? 'MOCK_TEST') === 'MOCK_TEST' && <Button type="button" variant="secondary" disabled={overrideProgress.isPending} onClick={() => overrideProgress.mutate({ assessmentId: assessment.id, unlocked: true, restoreSequence: true })}>Restore sequence</Button>}
       </div>}
-    </article>)}
+    </article>;
+    })}
+    {publishDialogAssessment && <div className="viewer-backdrop" role="presentation"><section className="card assessment-publish-dialog" role="dialog" aria-modal="true" aria-labelledby="publish-test-title">
+      <div className="assessment-publish-dialog-heading"><h2 id="publish-test-title">Publish Test</h2><p>Choose the schedule; all times use IST (Asia/Kolkata).</p></div>
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      <div className="form-grid">
+        <Field label="Test title"><input className="input" value={publishTitle} onChange={(event) => setPublishTitle(event.target.value)} /></Field>
+        <Field label="Course"><input className="input" value={`${publishDialogAssessment.course.code} — ${publishDialogAssessment.course.title}`} readOnly /></Field>
+        <Field label="Test type"><input className="input" value={publishDialogAssessment.kind === 'FINAL_REVIEW' ? 'Final Review' : 'Mock Test'} readOnly /></Field>
+        <Field label="Duration (minutes)"><input className="input" type="number" min="1" max="1440" value={publishDuration} onChange={(event) => setPublishDuration(event.target.value)} /></Field>
+        <Field label="Opens at (IST)"><input className="input" type="datetime-local" value={publishOpensAt} onChange={(event) => setPublishOpensAt(event.target.value)} /></Field>
+        <Field label="Closes at (IST)"><input className="input" type="datetime-local" value={publishClosesAt} onChange={(event) => setPublishClosesAt(event.target.value)} /></Field>
+      </div>
+      <div className="button-row">
+        <Button type="button" disabled={publishSchedule.isPending} onClick={submitPublishSchedule}>{publishSchedule.isPending ? 'Publishing…' : 'Publish'}</Button>
+        <Button type="button" variant="secondary" disabled={publishSchedule.isPending} onClick={() => setPublishDialogId('')}>Cancel</Button>
+      </div>
+    </section></div>}
+    {successMessage && <Toast message={successMessage} onDismiss={() => setSuccessMessage('')} />}
     {preview.data && <div className="card"><h2>Preview mode: {preview.data.assessment.title}</h2><p>This is a read-only student preview. No attempt is created or saved.</p>
       {preview.data.assessment.questions.map((question, index) => <article className="card" key={question.id}><h3>{index + 1}. {String(question.prompt)}</h3><p>{String(question.type)} · {String(question.marks)} marks</p>
         {Array.isArray(question.options) && <ul>{question.options.map((option, optionIndex) => <li key={optionIndex}>{typeof option === 'string' ? option : JSON.stringify(option)}</li>)}</ul>}
@@ -1032,20 +1337,53 @@ export function StudentPracticePage({ embeddedCourseId }: { embeddedCourseId?: s
 export function StudentAssessmentsPage({ embeddedCourseId }: { embeddedCourseId?: string } = {}) {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<'UPCOMING' | 'OPEN' | 'COMPLETED'>('OPEN');
+  const [tab, setTab] = useState<'UPCOMING' | 'OPEN' | 'COMPLETED'>('UPCOMING');
   const [assessmentKindTab, setAssessmentKindTab] = useState<'MOCK_TEST' | 'FINAL_REVIEW'>('MOCK_TEST');
-  const query = useQuery({ queryKey: ['learning', 'student-assessments', embeddedCourseId], queryFn: () => api<{ assessments: Assessment[] }>(`/learning/student/assessments${embeddedCourseId ? `?courseId=${encodeURIComponent(embeddedCourseId)}` : ''}`) });
+  const [clockNow, setClockNow] = useState(Date.now());
+  const [reviewAssessmentId, setReviewAssessmentId] = useState('');
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const query = useQuery({
+    queryKey: ['learning', 'student-assessments', embeddedCourseId, assessmentKindTab],
+    queryFn: async () => {
+      const queryString = new URLSearchParams({ type: assessmentKindTab === 'MOCK_TEST' ? 'mock' : 'final' });
+      const result = await api<{ assessments: Assessment[]; serverNow: string }>(
+        embeddedCourseId
+          ? `/student/courses/${embeddedCourseId}/assessments?${queryString}`
+          : '/learning/student/assessments',
+      );
+      return { ...result, clientReceivedAt: Date.now() };
+    },
+  });
+  const review = useQuery({
+    queryKey: ['learning', 'student-assessment-review', reviewAssessmentId],
+    queryFn: () => api<AssessmentReview>(`/student/assessments/${reviewAssessmentId}/review`),
+    enabled: Boolean(reviewAssessmentId),
+  });
   const start = useMutation({
     mutationFn: (id: string) => api<{ attempt: Attempt }>(`/learning/student/assessments/${id}/attempts`, { method: 'POST' }),
     onSuccess: ({ attempt }) => navigate(`/student/assessment/${attempt.id}`, {
       state: { returnTo: embeddedCourseId ? `/student/courses/${embeddedCourseId}/assessments` : '/student/courses' },
     }),
   });
-  const assessments = query.data?.assessments.filter((item) => {
+  const parsedServerTime = query.data ? Date.parse(query.data.serverNow) : Number.NaN;
+  const serverNow = query.data && Number.isFinite(parsedServerTime)
+    ? clockNow + (parsedServerTime - query.data.clientReceivedAt)
+    : clockNow;
+  const assessments = query.data?.assessments.map((item) => ({
+    ...item,
+    availability: availabilityAt(item, serverNow),
+  })).filter((item) => {
     if ((item.kind ?? 'MOCK_TEST') !== assessmentKindTab) return false;
-    if (tab === 'UPCOMING') return item.availability === 'UPCOMING';
-    if (tab === 'OPEN') return item.availability === 'OPEN' && (item.attempts?.filter((attempt) => attempt.status !== 'IN_PROGRESS').length ?? 0) < item.maxAttempts;
-    return item.attempts?.some((attempt) => attempt.status !== 'IN_PROGRESS');
+    const hasSubmittedAttempt = item.attempts?.some((attempt) => attempt.status !== 'IN_PROGRESS') ?? false;
+    const state = hasSubmittedAttempt || item.availability === 'CLOSED'
+      ? 'COMPLETED'
+      : item.availability === 'UPCOMING'
+        ? 'UPCOMING'
+        : 'OPEN';
+    return state === tab;
   }) ?? [];
   const content = <section className="portal-content">
     {!embeddedCourseId && <PageHeader title="My Assessment" backTo="/student/courses" breadcrumbs={['My Course', 'Assessments']} />}
@@ -1055,28 +1393,59 @@ export function StudentAssessmentsPage({ embeddedCourseId }: { embeddedCourseId?
     </div>
     <div className="button-row">{(['UPCOMING', 'OPEN', 'COMPLETED'] as const).map((value) => <Button key={value} variant={tab === value ? 'primary' : 'secondary'} onClick={() => setTab(value)}>{value[0] + value.slice(1).toLowerCase()}</Button>)}</div>
     {query.error && <p className="notice notice-error" role="alert">{formatError(query.error)}</p>}
-    {assessmentKindTab === 'MOCK_TEST' && assessments.length > 0 && (
-      <div className="mock-progress-map" aria-label="Mock test progression">
-        {[...assessments].sort((a, b) => (a.sequenceOrder ?? 0) - (b.sequenceOrder ?? 0)).map((assessment, index) => {
-          const completed = assessment.attempts?.some((attempt) => attempt.status === 'SUBMITTED' || attempt.status === 'EXPIRED') && assessment.attempts?.some((attempt) => attempt.passed);
-          const locked = assessment.progressionLocked === true;
-          return <article key={assessment.id} className={`mock-level-card ${completed ? 'completed' : locked ? 'locked' : 'unlocked'}`}>
-            <span className="mock-level-index">{String(index + 1).padStart(2, '0')}</span>
-            <div className={`mock-level-lock ${completed ? 'is-completed' : locked ? 'is-locked' : 'is-unlocked'}`} aria-label={completed ? 'Completed' : locked ? 'Locked' : 'Unlocked'}>{completed ? '✓' : locked ? '🔒' : '◆'}</div>
-            <h2>{assessment.title}</h2>
-            <p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes</p>
-            {completed ? <span className="mock-level-state">Completed</span> : locked ? <span className="mock-level-state">Locked</span> : <span className="mock-level-state">Unlocked</span>}
-            {!locked && !completed && <Button disabled={start.isPending} onClick={() => start.mutate(assessment.id)}>Start Mock Test</Button>}
-          </article>;
-        })}
-      </div>
-    )}
-    {assessmentKindTab === 'FINAL_REVIEW' && assessments.map((assessment) => <article className="card final-review-card" key={assessment.id}><p className="eyebrow">{assessment.course.code} · {assessment.availability}</p><h2>{assessment.title}</h2>
-      <p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes · Attempts {assessment.attempts?.length ?? 0}/{assessment.maxAttempts}</p>
-      {assessment.attempts?.filter((attempt) => attempt.status !== 'IN_PROGRESS').map((attempt) => <p key={attempt.id}>Score: {attempt.score ?? 'Results pending'} {attempt.submittedAt && <Link to={`/student/assessment/${attempt.id}/result`} state={{ returnTo: embeddedCourseId ? `/student/courses/${embeddedCourseId}/assessments` : '/student/courses' }}>View result</Link>} {attempt.passed && <Link className="button button-secondary" to="/student/certificates">Collect certificate</Link>}</p>)}
-      {assessment.locked ? <Link className="button" to="/student/payments">Pay My Fee</Link> : assessment.availability === 'OPEN' && <Button disabled={start.isPending} onClick={() => start.mutate(assessment.id)}>Start / resume assessment</Button>}
-    </article>)}
-    {assessments.length === 0 && query.data && <div className="card empty-state"><h2>No assessments in this course</h2><p>Published assessments and results for this course will appear here.</p></div>}
+    {assessments.length > 0 && <div className={assessmentKindTab === 'MOCK_TEST' ? 'mock-progress-map' : 'assessment-student-list'}>
+      {[...assessments].sort((a, b) => (a.sequenceOrder ?? 0) - (b.sequenceOrder ?? 0)).map((assessment, index) => {
+        const completedAttempts = assessment.attempts?.filter((attempt) => attempt.status !== 'IN_PROGRESS') ?? [];
+        const activeAttempt = assessment.attempts?.some((attempt) => attempt.status === 'IN_PROGRESS') ?? false;
+        const completed = completedAttempts.length > 0;
+        const missed = !completed && !activeAttempt && assessment.availability === 'CLOSED';
+        const scheduleLocked = assessment.availability === 'UPCOMING';
+        const progressionLocked = assessment.progressionLocked === true;
+        const locked = progressionLocked || scheduleLocked || assessment.locked === true;
+        const canStart = assessment.availability === 'OPEN' && !locked && completedAttempts.length < assessment.maxAttempts;
+        const badge = missed ? 'Missed' : completed ? 'Completed' : scheduleLocked ? 'Locked' : assessment.availability === 'CLOSED' ? 'Closed' : 'Open';
+        return <article key={assessment.id} className={`mock-level-card ${completed ? 'completed' : locked ? 'locked' : 'unlocked'} ${scheduleLocked ? 'scheduled-locked' : ''}`}>
+          <span className="mock-level-index">{assessmentKindTab === 'MOCK_TEST' ? `Mock Test ${String((assessment.sequenceOrder ?? index) + 1).padStart(2, '0')}` : 'Final Review'}</span>
+          <div className={`mock-level-lock ${completed ? 'is-completed' : locked ? 'is-locked' : 'is-unlocked'}`} aria-label={badge}>{completed ? '✓' : locked ? '🔒' : '◆'}</div>
+          <h2>{assessment.title}</h2>
+          <p>{assessment.course.code} · {assessment.totalMarks} marks · {assessment.durationMinutes} minutes · {assessment.attempts?.length ?? 0}/{assessment.maxAttempts} attempts</p>
+          {assessment.opensAt && scheduleLocked && <p className="assessment-countdown">🔒 Locked · Opens on {formatAssessmentTime(assessment.opensAt)} IST · <span>Opens in {assessmentCountdown(assessment.opensAt, serverNow)}</span></p>}
+          {assessment.closesAt && assessment.availability === 'OPEN' && <p className="muted">Closes on {formatAssessmentTime(assessment.closesAt)} IST</p>}
+          <span className={`mock-level-state ${missed ? 'is-missed' : ''}`}>{badge}</span>
+          {assessment.locked && <Link className="button" to="/student/payments">Pay My Fee</Link>}
+          {!completed && !missed && <Button disabled={start.isPending || !canStart} onClick={() => start.mutate(assessment.id)}>{activeAttempt ? 'Resume Test' : 'Start Test'}</Button>}
+          {missed && <p className="muted">This test closed before you started an attempt.</p>}
+          {completedAttempts.map((attempt) => <div className="assessment-attempt-summary" key={attempt.id}>
+            <p><strong>{attempt.score ?? '—'}/{assessment.totalMarks}</strong> · {attempt.percentage == null ? 'Score pending' : `${attempt.percentage}%`} · Attempted {formatAssessmentTime(attempt.submittedAt ?? attempt.startedAt ?? '')} IST</p>
+            <div className="button-row">
+              <Button type="button" variant="secondary" onClick={() => setReviewAssessmentId(assessment.id)}>View Answers</Button>
+              {attempt.submittedAt && <Link className="button button-secondary" to={`/student/assessment/${attempt.id}/result`} state={{ returnTo: embeddedCourseId ? `/student/courses/${embeddedCourseId}/assessments` : '/student/courses' }}>View result</Link>}
+              {attempt.passed && assessmentKindTab === 'FINAL_REVIEW' && <Link className="button button-secondary" to="/student/certificates">Collect certificate</Link>}
+            </div>
+          </div>)}
+          {missed && <Button type="button" variant="secondary" onClick={() => setReviewAssessmentId(assessment.id)}>View Answers</Button>}
+          {completed && canStart && <Button disabled={start.isPending} onClick={() => start.mutate(assessment.id)}>Start another attempt</Button>}
+        </article>;
+      })}
+    </div>}
+    {assessments.length === 0 && query.data && <div className="card empty-state"><h2>{tab === 'UPCOMING' ? 'No upcoming tests' : tab === 'OPEN' ? 'No open tests' : 'No completed tests yet'}</h2><p>Published tests for this course will appear here when they match this status.</p></div>}
+    {reviewAssessmentId && <div className="viewer-backdrop" role="presentation"><section className="card assessment-review-dialog" role="dialog" aria-modal="true" aria-labelledby="assessment-review-title">
+      <PageHeader title="View Answers" backTo={embeddedCourseId ? `/student/courses/${embeddedCourseId}/assessments` : '/student/courses'} breadcrumbs={['My Assessment', 'Review']} onBack={() => setReviewAssessmentId('')} />
+      {review.isPending && <p className="loading" role="status">Loading answer review…</p>}
+      {review.isError && <p className="notice notice-error" role="alert">{formatError(review.error)}</p>}
+      {review.data && <div>
+        <h2 id="assessment-review-title">{review.data.assessment.title}</h2>
+        {review.data.missed ? <p className="notice notice-info">Missed test — answers are available because the test has closed.</p> : <p>{review.data.attempt?.score}/{review.data.assessment.totalMarks} · {review.data.attempt?.percentage}% · Attempted {formatAssessmentTime(review.data.attempt?.submittedAt ?? review.data.attempt?.startedAt ?? '')} IST</p>}
+        {review.data.questions.map((question, index) => <article className="card assessment-review-question" key={question.id}>
+          <h3>{index + 1}. {question.prompt}</h3>
+          <p>Your answer: {formatReviewAnswer(question.studentAnswer)}</p>
+          <p>Correct answer: {formatReviewAnswer(question.correctAnswer)}</p>
+          <p className={question.isCorrect === true ? 'assessment-answer-correct' : question.isCorrect === false ? 'assessment-answer-incorrect' : 'muted'}>{question.isCorrect === null ? 'Not answered' : question.isCorrect ? '✓ Correct' : '✗ Incorrect'} · {question.score}/{question.marks} marks</p>
+          <p>{question.explanation || 'No explanation provided.'}</p>
+        </article>)}
+      </div>}
+      <Button type="button" variant="secondary" onClick={() => setReviewAssessmentId('')}>Back to assessments</Button>
+    </section></div>}
   </section>;
   return embeddedCourseId ? content : <div className="portal-layout"><PortalSidebar role={user?.role ?? 'STUDENT'} />{content}</div>;
 }
