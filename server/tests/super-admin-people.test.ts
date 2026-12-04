@@ -186,6 +186,11 @@ describe('Super Admin people management', () => {
     selfOrganizationId = selfOrganization.id;
     const selfCourse = await createCourse(`${prefix}-self-tamil`, 'Tamil', selfOrganization.id);
     selfCourseIds.push(selfCourse.id);
+    const baseOptions = await request(app).get('/api/super-admin/people/options').set('Cookie', superAdminCookie);
+    expect(baseOptions.status).toBe(200);
+    expect(baseOptions.body.data.courses).toEqual([]);
+    expect(baseOptions.body.data.tutors).toEqual([]);
+    expect(baseOptions.body.data.organizations.map((item: { id: string }) => item.id)).not.toContain(selfOrganization.id);
     const selfTutor = await request(app).post('/api/super-admin/tutors')
       .set('Cookie', superAdminCookie)
       .field({

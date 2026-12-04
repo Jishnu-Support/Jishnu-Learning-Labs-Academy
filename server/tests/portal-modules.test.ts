@@ -867,6 +867,8 @@ describe('PF-2 student portal APIs', () => {
     expect(studentSessions.body.data.sessions.find((session: { id: string }) => session.id === secondTutorSession.body.data.session.id))
       .toMatchObject({ locked: true, joinAvailable: false });
     expect(studentSessions.body.data.sessions.find((session: { id: string }) => session.id === adminScheduled.body.data.session.id).joinAvailable).toBe(false);
+    expect(studentSessions.body.data.sessions.find((session: { id: string }) => session.id === jitsiSession.body.data.session.id))
+      .toMatchObject({ status: 'SCHEDULED', joinAvailable: true });
     await prisma.expertSession.update({
       where: { id: draftSession.body.data.session.id },
       data: { status: 'CANCELLED' },
@@ -888,7 +890,8 @@ describe('PF-2 student portal APIs', () => {
       moderator: true,
     });
     const earlyStudentRoom = await request(app).post(`/api/portal/student/sessions/${jitsiSession.body.data.session.id}/join`).set('Cookie', studentCookie);
-    expect(earlyStudentRoom.status).toBe(409);
+    expect(earlyStudentRoom.status).toBe(200);
+    expect(earlyStudentRoom.body.data.room).toMatchObject({ platform: 'PLATFORM_ROOM', moderator: false });
     const hostJoined = await request(app).post(`/api/portal/manage/sessions/${jitsiSession.body.data.session.id}/host-joined`).set('Cookie', tutorCookie);
     expect(hostJoined.status).toBe(200);
     const studentRoom = await request(app).post(`/api/portal/student/sessions/${jitsiSession.body.data.session.id}/join`).set('Cookie', studentCookie);
@@ -1733,6 +1736,7 @@ describe('Live Expert Session signaling', () => {
         durationMinutes: 30,
         roomName: `live-signaling-${prefix}-room`,
         status: 'LIVE',
+        freePreview: true,
       },
     });
     await prisma.attendanceRecord.create({

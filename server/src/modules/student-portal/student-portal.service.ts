@@ -169,7 +169,6 @@ export async function listSessions(
     select: {
       id: true, title: true, description: true, startsAt: true, durationMinutes: true, status: true, courseId: true, freePreview: true, meetingUrl: true,
       meetingPlatform: true, meetingLink: true, meetingId: true, passcode: true, recordingUrl: true, audienceType: true, batchId: true,
-      hostJoinedAt: true,
       course: { select: { id: true, code: true, title: true } },
       host: { select: { id: true, name: true, role: true } },
       attendances: actor.role === Role.STUDENT ? {
@@ -261,8 +260,6 @@ export async function listSessions(
       ...(tab === 'PAST' || actor.role !== Role.STUDENT ? { recordingUrl: session.recordingUrl } : { recordingUrl: null }),
       joinAvailable: session.status !== ExpertSessionStatus.CANCELLED &&
         !locked &&
-        (session.meetingPlatform !== SessionMeetingPlatform.PLATFORM_ROOM || session.status === ExpertSessionStatus.LIVE) &&
-        (session.meetingPlatform !== SessionMeetingPlatform.PLATFORM_ROOM || Boolean(session.hostJoinedAt)) &&
         now >= new Date(session.startsAt.getTime() - 10 * 60_000) &&
         now < new Date(session.startsAt.getTime() + session.durationMinutes * 60_000),
     };
@@ -400,12 +397,12 @@ export async function authorizeLiveSessionConnection(actor: Actor, sessionId: st
     },
     select: {
       id: true, courseId: true, batchId: true, hostId: true, startsAt: true, durationMinutes: true, freePreview: true,
-      audienceType: true, meetingPlatform: true, hostJoinedAt: true,
+      audienceType: true, meetingPlatform: true,
     },
   });
   if (!session) throw new HttpError(404, 'Expert Session not found');
   if (now < session.startsAt.getTime() - 10 * 60_000 ||
-    now > session.startsAt.getTime() + session.durationMinutes * 60_000) {
+    now >= session.startsAt.getTime() + session.durationMinutes * 60_000) {
     throw new HttpError(409, 'The live room is unavailable outside its scheduled time window');
   }
   if (session.courseId) {
@@ -425,9 +422,6 @@ export async function authorizeLiveSessionConnection(actor: Actor, sessionId: st
     select: { studentId: true },
   })) {
     throw new HttpError(404, 'Expert Session not found in your batch');
-  }
-  if (session.meetingPlatform === SessionMeetingPlatform.PLATFORM_ROOM && !session.hostJoinedAt) {
-    throw new HttpError(409, 'The tutor must join the platform room before students');
   }
   const attendance = await prisma.attendanceRecord.findFirst({
     where: {
@@ -578,12 +572,6 @@ export async function joinSession(actor: Actor, sessionId: string) {
   if (now < new Date(session.startsAt.getTime() - 10 * 60_000) ||
       now >= new Date(session.startsAt.getTime() + session.durationMinutes * 60_000)) {
     throw new HttpError(409, 'Joining is available from 10 minutes before the class until it ends');
-  }
-  if (session.meetingPlatform === SessionMeetingPlatform.PLATFORM_ROOM && session.status !== ExpertSessionStatus.LIVE) {
-    throw new HttpError(409, 'The tutor has not opened the platform room yet');
-  }
-  if (session.meetingPlatform === SessionMeetingPlatform.PLATFORM_ROOM && !session.hostJoinedAt) {
-    throw new HttpError(409, 'The tutor must join the platform room before students');
   }
   const status = now.getTime() > session.startsAt.getTime() ? AttendanceMark.LATE : AttendanceMark.PRESENT;
   const attendance = await prisma.attendanceRecord.upsert({

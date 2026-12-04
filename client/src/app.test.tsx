@@ -25,15 +25,15 @@ describe('Phase 1 portal shell', () => {
     expect(screen.getByRole('link', { name: /register as student/i })).toHaveAttribute('href', '/student/register');
   });
 
-  it('shows Tutor registration without an Instructor compatibility route', async () => {
+  it('shows Tutor registration without an organization-code field or Instructor compatibility route', async () => {
     window.history.pushState({}, '', '/tutor/register');
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><AuthProvider><BrowserRouter><App /></BrowserRouter></AuthProvider></QueryClientProvider>);
     expect(await screen.findByRole('heading', { name: 'Create your account' })).toBeInTheDocument();
     expect(screen.getByText(/an org admin must still approve/i)).toBeInTheDocument();
-    expect(screen.getByLabelText('Organization Code')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Organization Code')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Full name')).toBeInTheDocument();
-    expect(screen.getByLabelText('Tutor ID')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Tutor ID')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Student ID')).not.toBeInTheDocument();
   });
 

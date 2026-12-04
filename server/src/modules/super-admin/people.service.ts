@@ -74,33 +74,10 @@ export async function getPeopleOptions(input: PeopleOptionsInput) {
     systemOrganization(),
   ]);
   if (!input.type) {
-    const allCourses = await prisma.course.findMany({
-      where: {
-        status: CourseStatus.PUBLISHED,
-        ...(input.category ? { eligibleLearnerCategories: { has: input.category } } : {}),
-        ...(input.category === LearnerCategory.SCHOOL
-          ? { title: { in: schoolCourseTitles, mode: 'insensitive' as const } }
-          : {}),
-      },
-      select: {
-        id: true,
-        organizationId: true,
-        code: true,
-        title: true,
-        category: true,
-        learnerCategory: true,
-        eligibleLearnerCategories: true,
-        organization: { select: { name: true, isSystem: true } },
-      },
-      orderBy: { title: 'asc' },
-    });
     return {
       organizations,
       selfOrganizationId: selfOrganization.id,
-      courses: allCourses.map(({ organization, ...course }) => ({
-        ...course,
-        organizationName: organization.isSystem ? 'Independent' : organization.name,
-      })),
+      courses: [],
       tutors: [],
     };
   }
