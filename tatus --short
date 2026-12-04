@@ -1,0 +1,2236 @@
+[1mdiff --git a/client/src/components/assessment-question-document.test.tsx b/client/src/components/assessment-question-document.test.tsx[m
+[1mnew file mode 100644[m
+[1mindex 0000000..6919fd8[m
+[1m--- /dev/null[m
+[1m+++ b/client/src/components/assessment-question-document.test.tsx[m
+[36m@@ -0,0 +1,95 @@[m
+[32m+[m[32mimport { QueryClient, QueryClientProvider } from '@tanstack/react-query';[m
+[32m+[m[32mimport { fireEvent, render, screen, waitFor } from '@testing-library/react';[m
+[32m+[m[32mimport { describe, expect, it, vi } from 'vitest';[m
+[32m+[m[32mimport { api } from '../lib/api';[m
+[32m+[m[32mimport { AssessmentQuestionDocumentField, type AssessmentQuestionDocument } from './assessment-question-document';[m
+[32m+[m
+[32m+[m[32mvi.mock('../lib/api', () => ({[m
+[32m+[m[32m  api: vi.fn(),[m
+[32m+[m[32m  ApiError: class ApiError extends Error {[m
+[32m+[m[32m    constructor(message: string, public readonly status: number) { super(message); }[m
+[32m+[m[32m  },[m
+[32m+[m[32m}));[m
+[32m+[m
+[32m+[m[32mconst importedDocument: AssessmentQuestionDocument = {[m
+[32m+[m[32m  id: 'import-1',[m
+[32m+[m[32m  originalName: 'questions.pdf',[m
+[32m+[m[32m  questionOnlyConfirmed: true,[m
+[32m+[m[32m  questions: [{[m
+[32m+[m[32m    type: 'MCQ_SINGLE',[m
+[32m+[m[32m    prompt: 'Choose A?',[m
+[32m+[m[32m    options: ['A', 'B'],[m
+[32m+[m[32m    correctAnswer: 'A',[m
+[32m+[m[32m    topic: 'Uploaded Questions',[m
+[32m+[m[32m    difficulty: 'BEGINNER',[m
+[32m+[m[32m    marks: 1,[m
+[32m+[m[32m  }],[m
+[32m+[m[32m};[m
+[32m+[m
+[32m+[m[32mfunction renderField(props: Partial<React.ComponentProps<typeof AssessmentQuestionDocumentField>> = {}) {[m
+[32m+[m[32m  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });[m
+[32m+[m[32m  return render([m
+[32m+[m[32m    <QueryClientProvider client={client}>[m
+[32m+[m[32m      <AssessmentQuestionDocumentField[m
+[32m+[m[32m        teacherBase="/learning/teacher"[m
+[32m+[m[32m        courseId="course-1"[m
+[32m+[m[32m        testKind="MOCK_TEST"[m
+[32m+[m[32m        draftAssessments={[]}[m
+[32m+[m[32m        document={null}[m
+[32m+[m[32m        onChange={vi.fn()}[m
+[32m+[m[32m        onCreateDraft={vi.fn().mockResolvedValue(1)}[m
+[32m+[m[32m        onAddToDraft={vi.fn().mockResolvedValue(2)}[m
+[32m+[m[32m        {...props}[m
+[32m+[m[32m      />[m
+[32m+[m[32m    </QueryClientProvider>,[m
+[32m+[m[32m  );[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mdescribe('AssessmentQuestionDocumentField', () => {[m
+[32m+[m[32m  it('creates a course draft from a question upload and reports the imported question count', async () => {[m
+[32m+[m[32m    vi.mocked(api).mockResolvedValueOnce({ import: importedDocument });[m
+[32m+[m[32m    const onCreateDraft = vi.fn().mockResolvedValue(1);[m
+[32m+[m[32m    const onChange = vi.fn();[m
+[32m+[m[32m    renderField({ onCreateDraft, onChange });[m
+[32m+[m
+[32m+[m[32m    expect(screen.getByLabelText('Test type')).toHaveValue('Mock Test');[m
+[32m+[m[32m    fireEvent.change(screen.getByLabelText('Test title'), { target: { value: 'Mock Test One' } });[m
+[32m+[m[32m    fireEvent.change(screen.getByLabelText('Question document'), {[m
+[32m+[m[32m      target: { files: [new File(['questions'], 'questions.pdf', { type: 'application/pdf' })] },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    fireEvent.click(screen.getByLabelText(/I confirm the student-visible document contains questions only/));[m
+[32m+[m[32m    fireEvent.click(screen.getByRole('button', { name: 'Upload and create draft' }));[m
+[32m+[m
+[32m+[m[32m    expect(await screen.findByRole('status')).toHaveTextContent('Draft test created with 1 question');[m
+[32m+[m[32m    expect(onCreateDraft).toHaveBeenCalledWith('Mock Test One', importedDocument);[m
+[32m+[m[32m    expect(onChange).not.toHaveBeenCalled();[m
+[32m+[m[32m    expect(api).toHaveBeenCalledWith('/learning/teacher/questions/imports', expect.objectContaining({ method: 'POST' }));[m
+[32m+[m[32m  });[m
+[32m+[m
+[32m+[m[32m  it('adds an upload to a selected draft and requires a title before upload', async () => {[m
+[32m+[m[32m    const onAddToDraft = vi.fn().mockResolvedValue(3);[m
+[32m+[m[32m    renderField({[m
+[32m+[m[32m      testKind: 'FINAL_REVIEW',[m
+[32m+[m[32m      draftAssessments: [{ id: 'draft-1', title: 'Existing final', questionCount: 2 }],[m
+[32m+[m[32m      onAddToDraft,[m
+[32m+[m[32m    });[m
+[32m+[m
+[32m+[m[32m    fireEvent.change(screen.getByLabelText('Draft option'), { target: { value: 'existing' } });[m
+[32m+[m[32m    expect(screen.getByLabelText('Test type')).toHaveValue('Final Review');[m
+[32m+[m[32m    fireEvent.change(screen.getByLabelText('Existing draft test'), { target: { value: 'draft-1' } });[m
+[32m+[m[32m    fireEvent.change(screen.getByLabelText('Question document'), {[m
+[32m+[m[32m      target: { files: [new File(['questions'], 'questions.pdf', { type: 'application/pdf' })] },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    fireEvent.click(screen.getByLabelText(/I confirm the student-visible document contains questions only/));[m
+[32m+[m[32m    fireEvent.click(screen.getByRole('button', { name: 'Upload and add questions' }));[m
+[32m+[m[32m    expect(await screen.findByRole('alert')).toHaveTextContent('Enter a test title');[m
+[32m+[m[32m    expect(api).not.toHaveBeenCalled();[m
+[32m+[m
+[32m+[m[32m    fireEvent.change(screen.getByLabelText('Test title'), { target: { value: 'Final Review One' } });[m
+[32m+[m[32m    vi.mocked(api).mockResolvedValueOnce({ import: importedDocument });[m
+[32m+[m[32m    fireEvent.click(screen.getByRole('button', { name: 'Upload and add questions' }));[m
+[32m+[m
+[32m+[m[32m    await waitFor(() => expect(onAddToDraft).toHaveBeenCalledWith('draft-1', importedDocument));[m
+[32m+[m[32m    expect(screen.getByText('Draft test updated with 3 questions')).toBeInTheDocument();[m
+[32m+[m[32m  });[m
+[32m+[m[32m});[m
+[1mdiff --git a/client/src/components/assessment-question-document.tsx b/client/src/components/assessment-question-document.tsx[m
+[1mindex 902a45b..d7b2f98 100644[m
+[1m--- a/client/src/components/assessment-question-document.tsx[m
+[1m+++ b/client/src/components/assessment-question-document.tsx[m
+[36m@@ -26,6 +26,10 @@[m [mexport type AssessmentQuestionDocument = {[m
+ type Props = {[m
+   teacherBase: string;[m
+   courseId: string;[m
+[32m+[m[32m  testKind?: 'MOCK_TEST' | 'FINAL_REVIEW';[m
+[32m+[m[32m  draftAssessments?: Array<{ id: string; title: string; questionCount: number }>;[m
+[32m+[m[32m  onCreateDraft?: (title: string, document: AssessmentQuestionDocument) => Promise<number>;[m
+[32m+[m[32m  onAddToDraft?: (assessmentId: string, document: AssessmentQuestionDocument) => Promise<number>;[m
+   assessmentId?: string;[m
+   document: AssessmentQuestionDocument | null;[m
+   onChange: (document: AssessmentQuestionDocument | null) => void;[m
+[36m@@ -41,6 +45,10 @@[m [mfunction errorText(error: unknown) {[m
+ export function AssessmentQuestionDocumentField({[m
+   teacherBase,[m
+   courseId,[m
+[32m+[m[32m  testKind,[m
+[32m+[m[32m  draftAssessments = [],[m
+[32m+[m[32m  onCreateDraft,[m
+[32m+[m[32m  onAddToDraft,[m
+   assessmentId,[m
+   document,[m
+   onChange,[m
+[36m@@ -52,6 +60,16 @@[m [mexport function AssessmentQuestionDocumentField({[m
+   const [message, setMessage] = useState('');[m
+   const [busy, setBusy] = useState(false);[m
+   const [showPreview, setShowPreview] = useState(false);[m
+[32m+[m[32m  const [testTitle, setTestTitle] = useState('');[m
+[32m+[m[32m  const [uploadMode, setUploadMode] = useState<'new' | 'existing'>('new');[m
+[32m+[m[32m  const [selectedDraftId, setSelectedDraftId] = useState('');[m
+[32m+[m[32m  const createsDraftFromUpload = Boolean(!assessmentId && testKind && onCreateDraft && onAddToDraft);[m
+[32m+[m[32m  const selectedDraft = draftAssessments.find((assessment) => assessment.id === selectedDraftId);[m
+[32m+[m[32m  const uploadButtonLabel = busy[m
+[32m+[m[32m    ? 'Uploading…'[m
+[32m+[m[32m    : createsDraftFromUpload[m
+[32m+[m[32m      ? uploadMode === 'existing' ? 'Upload and add questions' : 'Upload and create draft'[m
+[32m+[m[32m      : 'Upload question document';[m
+   const viewer = useQuery({[m
+     queryKey: ['assessment-question-document', teacherBase, document?.id],[m
+     queryFn: () => api<{ viewer: { pageCount: number } }>(`${teacherBase}/questions/imports/${encodeURIComponent(document!.id)}/viewer`),[m
+[36m@@ -63,6 +81,14 @@[m [mexport function AssessmentQuestionDocumentField({[m
+       setError('Choose a course and file, then confirm that it contains questions only.');[m
+       return;[m
+     }[m
+[32m+[m[32m    if (createsDraftFromUpload && testTitle.trim().length < 2) {[m
+[32m+[m[32m      setError('Enter a test title with at least 2 characters before uploading.');[m
+[32m+[m[32m      return;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    if (createsDraftFromUpload && uploadMode === 'existing' && !selectedDraft) {[m
+[32m+[m[32m      setError('Select a draft test in this course before uploading.');[m
+[32m+[m[32m      return;[m
+[32m+[m[32m    }[m
+     setError('');[m
+     setMessage('');[m
+     const body = new FormData();[m
+[36m@@ -82,6 +108,15 @@[m [mexport function AssessmentQuestionDocumentField({[m
+       return;[m
+     }[m
+     try {[m
+[32m+[m[32m      if (createsDraftFromUpload && onCreateDraft && onAddToDraft) {[m
+[32m+[m[32m        const questionCount = uploadMode === 'new'[m
+[32m+[m[32m          ? await onCreateDraft(testTitle.trim(), imported)[m
+[32m+[m[32m          : await onAddToDraft(selectedDraftId, imported);[m
+[32m+[m[32m        setFile(null);[m
+[32m+[m[32m        setConfirmed(false);[m
+[32m+[m[32m        setMessage(`${uploadMode === 'new' ? 'Draft test created' : 'Draft test updated'} with ${questionCount} ${questionCount === 1 ? 'question' : 'questions'}`);[m
+[32m+[m[32m        return;[m
+[32m+[m[32m      }[m
+       if (assessmentId) {[m
+         await api(`${teacherBase}/assessments/${encodeURIComponent(assessmentId)}`, {[m
+           method: 'PATCH',[m
+[36m@@ -94,10 +129,20 @@[m [mexport function AssessmentQuestionDocumentField({[m
+       setFile(null);[m
+       setMessage(`Uploaded ${imported.originalName}.`);[m
+     } catch (reason) {[m
+[31m-      onChange(imported);[m
+[31m-      setFile(null);[m
+[31m-      setMessage(`Uploaded ${imported.originalName}, but it is not attached yet. Save the draft to retry.`);[m
+[31m-      setError(errorText(reason));[m
+[32m+[m[32m      if (createsDraftFromUpload) {[m
+[32m+[m[32m        let failure = errorText(reason);[m
+[32m+[m[32m        try {[m
+[32m+[m[32m          await api(`${teacherBase}/questions/imports/${encodeURIComponent(imported.id)}`, { method: 'DELETE' });[m
+[32m+[m[32m        } catch (cleanupError) {[m
+[32m+[m[32m          failure += ` The unused upload could not be removed: ${errorText(cleanupError)}`;[m
+[32m+[m[32m        }[m
+[32m+[m[32m        setError(failure);[m
+[32m+[m[32m      } else {[m
+[32m+[m[32m        onChange(imported);[m
+[32m+[m[32m        setFile(null);[m
+[32m+[m[32m        setMessage(`Uploaded ${imported.originalName}, but it is not attached yet. Save the draft to retry.`);[m
+[32m+[m[32m        setError(errorText(reason));[m
+[32m+[m[32m      }[m
+     } finally {[m
+       setBusy(false);[m
+     }[m
+[36m@@ -130,6 +175,30 @@[m [mexport function AssessmentQuestionDocumentField({[m
+   return <section className="card assessment-question-document">[m
+     <h3>Upload assessment questions</h3>[m
+     <p className="muted">PDF, JPG/JPEG, DOC, or DOCX · 20 MB maximum. Put answer keys in the structured assessment questions for grading. Student access uses a protected, watermarked page viewer; original files are never sent to the browser. Browser controls cannot prevent operating-system screenshots or external recording.</p>[m
+[32m+[m[32m    {createsDraftFromUpload && <>[m
+[32m+[m[32m      <label className="field">[m
+[32m+[m[32m        <span>Test title</span>[m
+[32m+[m[32m        <input className="input" value={testTitle} onChange={(event) => setTestTitle(event.target.value)} required minLength={2} maxLength={200} />[m
+[32m+[m[32m      </label>[m
+[32m+[m[32m      <label className="field">[m
+[32m+[m[32m        <span>Test type</span>[m
+[32m+[m[32m        <input className="input" value={testKind === 'FINAL_REVIEW' ? 'Final Review' : 'Mock Test'} readOnly />[m
+[32m+[m[32m      </label>[m
+[32m+[m[32m      <label className="field">[m
+[32m+[m[32m        <span>Draft option</span>[m
+[32m+[m[32m        <select className="input" value={uploadMode} onChange={(event) => setUploadMode(event.target.value as 'new' | 'existing')}>[m
+[32m+[m[32m          <option value="new">Create new test</option>[m
+[32m+[m[32m          <option value="existing">Add to existing draft</option>[m
+[32m+[m[32m        </select>[m
+[32m+[m[32m      </label>[m
+[32m+[m[32m      {uploadMode === 'existing' && <label className="field">[m
+[32m+[m[32m        <span>Existing draft test</span>[m
+[32m+[m[32m        <select className="input" value={selectedDraft?.id ?? ''} onChange={(event) => setSelectedDraftId(event.target.value)} disabled={!draftAssessments.length}>[m
+[32m+[m[32m          <option value="">{draftAssessments.length ? 'Select a draft test' : 'No draft tests available'}</option>[m
+[32m+[m[32m          {draftAssessments.map((assessment) => <option key={assessment.id} value={assessment.id}>{assessment.title} · {assessment.questionCount} questions</option>)}[m
+[32m+[m[32m        </select>[m
+[32m+[m[32m      </label>}[m
+[32m+[m[32m    </>}[m
+     <label className="field">[m
+       <span>Question document</span>[m
+       <input[m
+[36m@@ -144,7 +213,7 @@[m [mexport function AssessmentQuestionDocumentField({[m
+       I confirm the student-visible document contains questions only, with no answer key or tutor-only solutions.[m
+     </label>[m
+     <div className="button-row">[m
+[31m-      <Button type="button" disabled={busy || !file || !courseId || !confirmed} onClick={() => void upload()}>{busy ? 'Uploading…' : 'Upload question document'}</Button>[m
+[32m+[m[32m      <Button type="button" disabled={busy || !file || !courseId || !confirmed || (createsDraftFromUpload && uploadMode === 'existing' && !selectedDraft)} onClick={() => void upload()}>{uploadButtonLabel}</Button>[m
+       {document && <Button type="button" variant="secondary" disabled={busy} onClick={() => setShowPreview((current) => !current)}>{showPreview ? 'Hide preview' : 'Preview document'}</Button>}[m
+       {document && <Button type="button" variant="secondary" disabled={busy} onClick={() => void remove()}>Remove document</Button>}[m
+     </div>[m
+[1mdiff --git a/client/src/pages/learning-pages.tsx b/client/src/pages/learning-pages.tsx[m
+[1mindex de99f5c..7fff611 100644[m
+[1m--- a/client/src/pages/learning-pages.tsx[m
+[1m+++ b/client/src/pages/learning-pages.tsx[m
+[36m@@ -8,6 +8,7 @@[m [mimport { PracticeAnswerInput } from '../components/practice-answer-input';[m
+ import { DurationFields } from '../components/duration-fields';[m
+ import { AssessmentQuestionDocumentField, type AssessmentQuestionDocument } from '../components/assessment-question-document';[m
+ import { ProtectedDocumentViewer } from '../components/protected-document-viewer';[m
+[32m+[m[32mimport { Toast } from '../components/feedback';[m
+ import { Button } from '../components/ui/button';[m
+ import { ApiError, api } from '../lib/api';[m
+ [m
+[36m@@ -20,7 +21,8 @@[m [mtype Question = {[m
+ };[m
+ type Assessment = {[m
+   id: string; title: string; instructions: string; totalMarks: number; passMark: number; durationMinutes: number;[m
+[31m-  status: string; opensAt: string | null; closesAt: string | null; maxAttempts: number;[m
+[32m+[m[32m  status: string; opensAt: string | null; closesAt: string | null; publishedAt?: string | null; maxAttempts: number;[m
+[32m+[m[32m  _count?: { questions: number; attempts: number };[m
+   kind?: 'MOCK_TEST' | 'FINAL_REVIEW';[m
+   sequenceOrder?: number;[m
+   sequentialUnlock?: boolean;[m
+[36m@@ -32,11 +34,79 @@[m [mtype Assessment = {[m
+   resultReleaseMode: 'IMMEDIATE' | 'MANUAL'; answerReviewAllowed: boolean; course: Course;[m
+   shuffleQuestions: boolean; shuffleOptions: boolean; weight: number | null;[m
+   locked?: boolean;[m
+[31m-  attempts?: Array<{ id: string; status: string; score: number | null; submittedAt: string | null; passed?: boolean | null }>;[m
+[32m+[m[32m  attempts?: Array<{ id: string; status: string; startedAt?: string; score: number | null; percentage?: number | null; submittedAt: string | null; passed?: boolean | null }>;[m
+   availability?: 'UPCOMING' | 'OPEN' | 'CLOSED';[m
+   questionDocument?: { id: string; originalName: string; mimeType?: string | null; questionOnlyConfirmed: boolean } | null;[m
+ };[m
+ type AssessmentDetail = Assessment & { questions: Array<Record<string, unknown> & { id: string }> };[m
+[32m+[m[32mtype AssessmentReview = {[m
+[32m+[m[32m  serverNow: string;[m
+[32m+[m[32m  assessment: { id: string; title: string; kind: 'MOCK_TEST' | 'FINAL_REVIEW'; totalMarks: number; opensAt: string | null; closesAt: string | null };[m
+[32m+[m[32m  attempt: { id: string; status: string; score: number; percentage: number; startedAt: string; submittedAt: string | null; passed: boolean | null } | null;[m
+[32m+[m[32m  missed: boolean;[m
+[32m+[m[32m  questions: Array<{[m
+[32m+[m[32m    id: string; type: string; prompt: string; options: unknown; marks: number; topic: string; difficulty: string;[m
+[32m+[m[32m    studentAnswer: unknown; correctAnswer: unknown; explanation: string | null; score: number; isCorrect: boolean | null;[m
+[32m+[m[32m  }>;[m
+[32m+[m[32m};[m
+[32m+[m
+[32m+[m[32mfunction istDateTimeInputToUtc(value: string) {[m
+[32m+[m[32m  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);[m
+[32m+[m[32m  if (!match) throw new Error('Enter a valid date and time in IST.');[m
+[32m+[m[32m  const [, year, month, day, hour, minute] = match;[m
+[32m+[m[32m  return new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute)) - 330 * 60_000).toISOString();[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction utcDateTimeToIstInput(value: string | null) {[m
+[32m+[m[32m  if (!value) return '';[m
+[32m+[m[32m  const parts = new Intl.DateTimeFormat('en-CA', {[m
+[32m+[m[32m    timeZone: 'Asia/Kolkata',[m
+[32m+[m[32m    year: 'numeric',[m
+[32m+[m[32m    month: '2-digit',[m
+[32m+[m[32m    day: '2-digit',[m
+[32m+[m[32m    hour: '2-digit',[m
+[32m+[m[32m    minute: '2-digit',[m
+[32m+[m[32m    hourCycle: 'h23',[m
+[32m+[m[32m  }).formatToParts(new Date(value));[m
+[32m+[m[32m  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? '';[m
+[32m+[m[32m  return `${part('year')}-${part('month')}-${part('day')}T${part('hour')}:${part('minute')}`;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction formatAssessmentTime(value: string) {[m
+[32m+[m[32m  if (!value) return '—';[m
+[32m+[m[32m  return new Intl.DateTimeFormat('en-IN', {[m
+[32m+[m[32m    timeZone: 'Asia/Kolkata',[m
+[32m+[m[32m    dateStyle: 'medium',[m
+[32m+[m[32m    timeStyle: 'short',[m
+[32m+[m[32m  }).format(new Date(value));[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction availabilityAt(assessment: Assessment, now: number): 'UPCOMING' | 'OPEN' | 'CLOSED' {[m
+[32m+[m[32m  if (!assessment.opensAt && !assessment.closesAt) return assessment.availability ?? 'OPEN';[m
+[32m+[m[32m  if (assessment.closesAt && new Date(assessment.closesAt).getTime() < now) return 'CLOSED';[m
+[32m+[m[32m  if (assessment.opensAt && new Date(assessment.opensAt).getTime() > now) return 'UPCOMING';[m
+[32m+[m[32m  return 'OPEN';[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction tutorAssessmentStatusAt(assessment: Assessment, now: number): 'DRAFT' | 'SCHEDULED' | 'OPEN' | 'CLOSED' {[m
+[32m+[m[32m  if (assessment.status === 'DRAFT') return 'DRAFT';[m
+[32m+[m[32m  if (assessment.status === 'CLOSED') return 'CLOSED';[m
+[32m+[m[32m  const availability = availabilityAt(assessment, now);[m
+[32m+[m[32m  return availability === 'UPCOMING' ? 'SCHEDULED' : availability;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction assessmentCountdown(value: string, now: number) {[m
+[32m+[m[32m  const totalSeconds = Math.max(0, Math.ceil((new Date(value).getTime() - now) / 1000));[m
+[32m+[m[32m  const hours = Math.floor(totalSeconds / 3600);[m
+[32m+[m[32m  const minutes = Math.floor((totalSeconds % 3600) / 60);[m
+[32m+[m[32m  const seconds = totalSeconds % 60;[m
+[32m+[m[32m  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction formatReviewAnswer(value: unknown) {[m
+[32m+[m[32m  if (value === null || value === undefined || value === '') return 'Not answered';[m
+[32m+[m[32m  return typeof value === 'string' ? value : JSON.stringify(value);[m
+[32m+[m[32m}[m
+ type LearningQuestion = {[m
+   id: string; type: QuestionType | 'FILL_IN_BLANK'; prompt: string; options: unknown; answer?: unknown; correctAnswer?: unknown;[m
+   explanation?: string | null; marks: number; topic: string; difficulty: string;[m
+[36m@@ -559,6 +629,17 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+   const [questionDocument, setQuestionDocument] = useState<AssessmentQuestionDocument | null>(null);[m
+   const [selectedBankQuestions, setSelectedBankQuestions] = useState<string[]>([]);[m
+   const [editingAssessmentId, setEditingAssessmentId] = useState('');[m
+[32m+[m[32m  const [editingScheduleId, setEditingScheduleId] = useState('');[m
+[32m+[m[32m  const [scheduleOpensAt, setScheduleOpensAt] = useState('');[m
+[32m+[m[32m  const [scheduleClosesAt, setScheduleClosesAt] = useState('');[m
+[32m+[m[32m  const [scheduleDuration, setScheduleDuration] = useState('30');[m
+[32m+[m[32m  const [publishDraftId, setPublishDraftId] = useState('');[m
+[32m+[m[32m  const [publishDialogId, setPublishDialogId] = useState('');[m
+[32m+[m[32m  const [publishTitle, setPublishTitle] = useState('');[m
+[32m+[m[32m  const [publishDuration, setPublishDuration] = useState('30');[m
+[32m+[m[32m  const [publishOpensAt, setPublishOpensAt] = useState('');[m
+[32m+[m[32m  const [publishClosesAt, setPublishClosesAt] = useState('');[m
+[32m+[m[32m  const [clockNow, setClockNow] = useState(Date.now());[m
+   const [originalQuestionIds, setOriginalQuestionIds] = useState<string[]>([]);[m
+   const [previewAssessmentId, setPreviewAssessmentId] = useState('');[m
+   const [selectedId, setSelectedId] = useState('');[m
+[36m@@ -575,7 +656,21 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+   const [finalUnlockMode, setFinalUnlockMode] = useState<'ALL_MOCKS_COMPLETED' | 'ALL_MOCKS_PASSED' | 'MANUAL_APPROVAL'>('ALL_MOCKS_COMPLETED');[m
+   const [progressStudentId, setProgressStudentId] = useState('');[m
+   const [progressReason, setProgressReason] = useState('');[m
+[32m+[m[32m  const [successMessage, setSuccessMessage] = useState('');[m
+[32m+[m[32m  useEffect(() => {[m
+[32m+[m[32m    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);[m
+[32m+[m[32m    return () => window.clearInterval(timer);[m
+[32m+[m[32m  }, []);[m
+   const assessments = useQuery({ queryKey: ['learning', 'assessments', apiPrefix], queryFn: () => api<{ assessments: Assessment[] }>(`${teacherBase}/assessments`) });[m
+[32m+[m[32m  const draftAssessmentsQuery = useQuery({[m
+[32m+[m[32m    queryKey: ['learning', 'assessment-drafts', apiPrefix, courseId, assessmentTab],[m
+[32m+[m[32m    queryFn: () => api<{ assessments: Assessment[] }>(`${teacherBase}/assessments?${new URLSearchParams({[m
+[32m+[m[32m      courseId,[m
+[32m+[m[32m      kind: assessmentTab,[m
+[32m+[m[32m      status: 'DRAFT',[m
+[32m+[m[32m    })}`),[m
+[32m+[m[32m    enabled: Boolean(courseId),[m
+[32m+[m[32m  });[m
+   const bankQuestions = useQuery({[m
+     queryKey: ['learning', 'assessment-bank', apiPrefix, courseId],[m
+     queryFn: () => api<{ questions: Question[] }>(`${teacherBase}/questions?courseId=${encodeURIComponent(courseId)}`),[m
+[36m@@ -604,7 +699,7 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+       const config = {[m
+         courseId, title, instructions, totalMarks: Number(totalMarks), passMark: Number(passMark), durationMinutes: Number(durationMinutes),[m
+         questionImportId: questionDocument?.id ?? null,[m
+[31m-        opensAt: opensAt ? new Date(opensAt).toISOString() : null, closesAt: closesAt ? new Date(closesAt).toISOString() : null,[m
+[32m+[m[32m        opensAt: opensAt ? istDateTimeInputToUtc(opensAt) : null, closesAt: closesAt ? istDateTimeInputToUtc(closesAt) : null,[m
+         maxAttempts: Number(maxAttempts), shuffleQuestions, shuffleOptions, resultReleaseMode, answerReviewAllowed,[m
+         kind,[m
+         sequenceOrder: Number(sequenceOrder),[m
+[36m@@ -650,8 +745,11 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+       return undefined;[m
+     },[m
+     onSuccess: async () => {[m
+[31m-      setTitle(''); setEditingAssessmentId(''); setOriginalQuestionIds([]); setQuestionDocument(null); setError('');[m
+[31m-      await client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] });[m
+[32m+[m[32m      setTitle(''); setEditingAssessmentId(''); setOriginalQuestionIds([]); setQuestionDocument(null); setOpensAt(''); setClosesAt(''); setError('');[m
+[32m+[m[32m      await Promise.all([[m
+[32m+[m[32m        client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }),[m
+[32m+[m[32m        client.invalidateQueries({ queryKey: ['learning', 'assessment-drafts', apiPrefix] }),[m
+[32m+[m[32m      ]);[m
+     },[m
+     onError: (reason) => setError(formatError(reason)),[m
+   });[m
+[36m@@ -662,7 +760,7 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+       setOriginalQuestionIds(assessment.questions.map(({ id: questionId }) => questionId));[m
+       setCourseId(assessment.course.id); setTitle(assessment.title); setInstructions(assessment.instructions);[m
+       setTotalMarks(String(assessment.totalMarks)); setPassMark(String(assessment.passMark)); setDurationMinutes(String(assessment.durationMinutes));[m
+[31m-      setMaxAttempts(String(assessment.maxAttempts)); setOpensAt(assessment.opensAt?.slice(0, 16) ?? ''); setClosesAt(assessment.closesAt?.slice(0, 16) ?? '');[m
+[32m+[m[32m      setMaxAttempts(String(assessment.maxAttempts)); setOpensAt(utcDateTimeToIstInput(assessment.opensAt)); setClosesAt(utcDateTimeToIstInput(assessment.closesAt));[m
+       setResultReleaseMode(assessment.resultReleaseMode); setShuffleQuestions(assessment.shuffleQuestions); setShuffleOptions(assessment.shuffleOptions);[m
+       setAnswerReviewAllowed(assessment.answerReviewAllowed); setQuestionsJson(JSON.stringify(assessment.questions, null, 2));[m
+       setKind(assessment.kind ?? 'MOCK_TEST');[m
+[36m@@ -698,8 +796,58 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+     }[m
+   }[m
+   const action = useMutation({[m
+[31m-    mutationFn: ({ id, operation }: { id: string; operation: 'publish' | 'duplicate' | 'release' | 'close' | 'reopen' }) => api(`${teacherBase}/assessments/${id}/${operation === 'release' ? 'results/release' : operation}`, { method: 'POST' }),[m
+[31m-    onSuccess: async () => { await client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }); if (selectedId) await client.invalidateQueries({ queryKey: ['learning', 'assessment-results', apiPrefix, selectedId] }); },[m
+[32m+[m[32m    mutationFn: ({ id, operation }: { id: string; operation: 'unpublish' | 'duplicate' | 'release' | 'close' | 'reopen' }) => api([m
+[32m+[m[32m      operation === 'unpublish'[m
+[32m+[m[32m        ? `/tutor/assessments/${id}/unpublish`[m
+[32m+[m[32m        : `${teacherBase}/assessments/${id}/${operation === 'release' ? 'results/release' : operation}`,[m
+[32m+[m[32m      { method: 'POST' },[m
+[32m+[m[32m    ),[m
+[32m+[m[32m    onSuccess: async () => {[m
+[32m+[m[32m      await Promise.all([[m
+[32m+[m[32m        client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }),[m
+[32m+[m[32m        client.invalidateQueries({ queryKey: ['learning', 'assessment-drafts', apiPrefix] }),[m
+[32m+[m[32m      ]);[m
+[32m+[m[32m      if (selectedId) await client.invalidateQueries({ queryKey: ['learning', 'assessment-results', apiPrefix, selectedId] });[m
+[32m+[m[32m    },[m
+[32m+[m[32m    onError: (reason) => setError(formatError(reason)),[m
+[32m+[m[32m  });[m
+[32m+[m[32m  const publishSchedule = useMutation({[m
+[32m+[m[32m    mutationFn: ({ id, title: testTitle, opensAt: nextOpensAt, closesAt: nextClosesAt, durationMinutes: minutes }: {[m
+[32m+[m[32m      id: string; title: string; opensAt: string; closesAt: string; durationMinutes: number;[m
+[32m+[m[32m    }) => api(`/tutor/assessments/${id}/publish`, {[m
+[32m+[m[32m      method: 'POST',[m
+[32m+[m[32m      body: JSON.stringify({[m
+[32m+[m[32m        title: testTitle,[m
+[32m+[m[32m        opensAt: istDateTimeInputToUtc(nextOpensAt),[m
+[32m+[m[32m        closesAt: istDateTimeInputToUtc(nextClosesAt),[m
+[32m+[m[32m        durationMinutes: minutes,[m
+[32m+[m[32m      }),[m
+[32m+[m[32m    }),[m
+[32m+[m[32m    onSuccess: async () => {[m
+[32m+[m[32m      setPublishDialogId('');[m
+[32m+[m[32m      setError('');[m
+[32m+[m[32m      setSuccessMessage('Test published successfully.');[m
+[32m+[m[32m      await Promise.all([[m
+[32m+[m[32m        client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }),[m
+[32m+[m[32m        client.invalidateQueries({ queryKey: ['learning', 'assessment-drafts', apiPrefix] }),[m
+[32m+[m[32m      ]);[m
+[32m+[m[32m    },[m
+[32m+[m[32m    onError: (reason) => setError(formatError(reason)),[m
+[32m+[m[32m  });[m
+[32m+[m[32m  const scheduleUpdate = useMutation({[m
+[32m+[m[32m    mutationFn: ({ id, opensAt: nextOpensAt, closesAt: nextClosesAt, durationMinutes: minutes }: { id: string; opensAt?: string | null; closesAt?: string | null; durationMinutes?: number }) => api(`/tutor/assessments/${id}/schedule`, {[m
+[32m+[m[32m      method: 'PUT',[m
+[32m+[m[32m      body: JSON.stringify({[m
+[32m+[m[32m        ...(nextOpensAt !== undefined ? { opensAt: nextOpensAt ? istDateTimeInputToUtc(nextOpensAt) : null } : {}),[m
+[32m+[m[32m        ...(nextClosesAt !== undefined ? { closesAt: nextClosesAt ? istDateTimeInputToUtc(nextClosesAt) : null } : {}),[m
+[32m+[m[32m        ...(minutes !== undefined ? { durationMinutes: minutes } : {}),[m
+[32m+[m[32m      }),[m
+[32m+[m[32m    }),[m
+[32m+[m[32m    onSuccess: async () => {[m
+[32m+[m[32m      setEditingScheduleId('');[m
+[32m+[m[32m      setError('');[m
+[32m+[m[32m      await client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] });[m
+[32m+[m[32m    },[m
+     onError: (reason) => setError(formatError(reason)),[m
+   });[m
+   const overrideProgress = useMutation({[m
+[36m@@ -720,6 +868,78 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+   });[m
+   const visibleAssessments = (assessments.data?.assessments ?? []).filter((assessment) => !embeddedCourseId || assessment.course.id === embeddedCourseId);[m
+   const visibleByTab = visibleAssessments.filter((assessment) => (assessment.kind ?? 'MOCK_TEST') === assessmentTab);[m
+[32m+[m[32m  const draftAssessmentRecords = draftAssessmentsQuery.data?.assessments ?? [];[m
+[32m+[m[32m  const draftAssessments = draftAssessmentRecords.map((assessment) => ({[m
+[32m+[m[32m    id: assessment.id,[m
+[32m+[m[32m    title: assessment.title,[m
+[32m+[m[32m    questionCount: assessment._count?.questions ?? 0,[m
+[32m+[m[32m  }));[m
+[32m+[m[32m  const topPublishDraft = draftAssessmentRecords.find((assessment) => assessment.id === publishDraftId) ?? draftAssessmentRecords[0];[m
+[32m+[m[32m  const createDraftFromImport = async (testTitle: string, document: AssessmentQuestionDocument) => {[m
+[32m+[m[32m    const result = await api<{ assessment: AssessmentDetail }>(`${teacherBase}/assessments/from-import`, {[m
+[32m+[m[32m      method: 'POST',[m
+[32m+[m[32m      body: JSON.stringify({[m
+[32m+[m[32m        courseId,[m
+[32m+[m[32m        title: testTitle,[m
+[32m+[m[32m        kind: assessmentTab,[m
+[32m+[m[32m        questionImportId: document.id,[m
+[32m+[m[32m      }),[m
+[32m+[m[32m    });[m
+[32m+[m[32m    await Promise.all([[m
+[32m+[m[32m      client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }),[m
+[32m+[m[32m      client.invalidateQueries({ queryKey: ['learning', 'assessment-drafts', apiPrefix, courseId, assessmentTab] }),[m
+[32m+[m[32m    ]);[m
+[32m+[m[32m    return result.assessment.questions.length;[m
+[32m+[m[32m  };[m
+[32m+[m[32m  const addImportToDraft = async (assessmentId: string, document: AssessmentQuestionDocument) => {[m
+[32m+[m[32m    const result = await api<{ assessment: AssessmentDetail }>(`${teacherBase}/assessments/${encodeURIComponent(assessmentId)}/questions/import`, {[m
+[32m+[m[32m      method: 'POST',[m
+[32m+[m[32m      body: JSON.stringify({ questionImportId: document.id }),[m
+[32m+[m[32m    });[m
+[32m+[m[32m    await Promise.all([[m
+[32m+[m[32m      client.invalidateQueries({ queryKey: ['learning', 'assessments', apiPrefix] }),[m
+[32m+[m[32m      client.invalidateQueries({ queryKey: ['learning', 'assessment-drafts', apiPrefix, courseId, assessmentTab] }),[m
+[32m+[m[32m    ]);[m
+[32m+[m[32m    return result.assessment.questions.length;[m
+[32m+[m[32m  };[m
+[32m+[m[32m  const openPublishDialog = (assessment: Assessment) => {[m
+[32m+[m[32m    if (!assessment._count?.questions) {[m
+[32m+[m[32m      setError('Add at least one question before publishing this test.');[m
+[32m+[m[32m      return;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    setError('');[m
+[32m+[m[32m    setPublishDialogId(assessment.id);[m
+[32m+[m[32m    setPublishTitle(assessment.title);[m
+[32m+[m[32m    setPublishDuration(String(assessment.durationMinutes));[m
+[32m+[m[32m    setPublishOpensAt(utcDateTimeToIstInput(assessment.opensAt));[m
+[32m+[m[32m    setPublishClosesAt(utcDateTimeToIstInput(assessment.closesAt));[m
+[32m+[m[32m  };[m
+[32m+[m[32m  const publishDialogAssessment = visibleAssessments.find((assessment) => assessment.id === publishDialogId);[m
+[32m+[m[32m  const submitPublishSchedule = () => {[m
+[32m+[m[32m    try {[m
+[32m+[m[32m      const duration = Number(publishDuration);[m
+[32m+[m[32m      if (!publishDialogAssessment?._count?.questions) throw new Error('Add at least one question before publishing this test.');[m
+[32m+[m[32m      if (!publishTitle.trim()) throw new Error('Test title is required.');[m
+[32m+[m[32m      if (!publishOpensAt || !publishClosesAt) throw new Error('Enter both the opening and closing times.');[m
+[32m+[m[32m      if (!Number.isInteger(duration) || duration < 1 || duration > 1440) throw new Error('Duration must be between 1 and 1440 minutes.');[m
+[32m+[m[32m      const nextOpensAt = istDateTimeInputToUtc(publishOpensAt);[m
+[32m+[m[32m      const nextClosesAt = istDateTimeInputToUtc(publishClosesAt);[m
+[32m+[m[32m      const openTime = new Date(nextOpensAt).getTime();[m
+[32m+[m[32m      const closeTime = new Date(nextClosesAt).getTime();[m
+[32m+[m[32m      if (openTime <= clockNow) throw new Error('Opens at must be in the future.');[m
+[32m+[m[32m      if (closeTime <= openTime) throw new Error('Closes at must be after Opens at.');[m
+[32m+[m[32m      if (duration * 60_000 > closeTime - openTime) throw new Error('Duration cannot exceed the opening window.');[m
+[32m+[m[32m      publishSchedule.mutate({[m
+[32m+[m[32m        id: publishDialogAssessment.id,[m
+[32m+[m[32m        title: publishTitle.trim(),[m
+[32m+[m[32m        opensAt: publishOpensAt,[m
+[32m+[m[32m        closesAt: publishClosesAt,[m
+[32m+[m[32m        durationMinutes: duration,[m
+[32m+[m[32m      });[m
+[32m+[m[32m    } catch (reason) {[m
+[32m+[m[32m      setError(formatError(reason));[m
+[32m+[m[32m    }[m
+[32m+[m[32m  };[m
+   return <div className={embeddedCourseId ? 'course-embedded-content' : 'portal-layout'}>{!embeddedCourseId && <PortalSidebar role={role} />}<section className="portal-content">[m
+     {!embeddedCourseId && <PageHeader title="Assessments" backTo={dashboardPath(role)} breadcrumbs={['Learning', 'Assessments']} />}[m
+     {!embeddedCourseId && <p className="muted">Create draft assessments, publish an immutable question snapshot, and review student results.</p>}[m
+[36m@@ -728,6 +948,17 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+       <Button type="button" variant={assessmentTab === 'MOCK_TEST' ? 'primary' : 'secondary'} onClick={() => { setAssessmentTab('MOCK_TEST'); setKind('MOCK_TEST'); }}>Mock Tests</Button>[m
+       <Button type="button" variant={assessmentTab === 'FINAL_REVIEW' ? 'primary' : 'secondary'} onClick={() => { setAssessmentTab('FINAL_REVIEW'); setKind('FINAL_REVIEW'); }}>Final Review Assessment</Button>[m
+     </div>[m
+[32m+[m[32m    <div className="card assessment-publish-toolbar">[m
+[32m+[m[32m      <Field label={`Draft ${assessmentTab === 'MOCK_TEST' ? 'Mock Test' : 'Final Review'} to publish`}>[m
+[32m+[m[32m        <select className="input" value={topPublishDraft?.id ?? ''} onChange={(event) => setPublishDraftId(event.target.value)} disabled={!courseId || !draftAssessments.length}>[m
+[32m+[m[32m          {!courseId && <option value="">Select a course first</option>}[m
+[32m+[m[32m          {courseId && !draftAssessments.length && <option value="">{draftAssessmentsQuery.isPending ? 'Loading draft tests…' : 'No draft tests available'}</option>}[m
+[32m+[m[32m          {draftAssessments.map((assessment) => <option key={assessment.id} value={assessment.id}>{assessment.title} · {assessment.questionCount} questions</option>)}[m
+[32m+[m[32m        </select>[m
+[32m+[m[32m      </Field>[m
+[32m+[m[32m      <Button type="button" disabled={!topPublishDraft} onClick={() => topPublishDraft && openPublishDialog(topPublishDraft)}>Publish Test</Button>[m
+[32m+[m[32m      {draftAssessmentsQuery.isError && <p className="notice notice-error" role="alert">{formatError(draftAssessmentsQuery.error)}</p>}[m
+[32m+[m[32m    </div>[m
+     <div className="assessment-progress-monitor card">[m
+       <div className="assessment-progress-monitor-heading"><div><p className="eyebrow">Student progression</p><h2>Lock / unlock monitoring</h2></div></div>[m
+       <div className="form-grid">[m
+[36m@@ -748,8 +979,8 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+       <Field label="Pass mark"><input className="input" type="number" value={passMark} onChange={(event) => setPassMark(event.target.value)} /></Field>[m
+       <DurationFields value={durationMinutes} onChange={setDurationMinutes} label="Assessment duration" />[m
+       <Field label="Maximum attempts"><input className="input" type="number" min="1" max="20" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)} /></Field>[m
+[31m-      <Field label="Opens at"><input className="input" type="datetime-local" value={opensAt} onChange={(event) => setOpensAt(event.target.value)} /></Field>[m
+[31m-      <Field label="Closes at"><input className="input" type="datetime-local" value={closesAt} onChange={(event) => setClosesAt(event.target.value)} /></Field>[m
+[32m+[m[32m      <Field label="Opens at (IST)"><input className="input" type="datetime-local" value={opensAt} onChange={(event) => setOpensAt(event.target.value)} /></Field>[m
+[32m+[m[32m      <Field label="Closes at (IST)"><input className="input" type="datetime-local" value={closesAt} onChange={(event) => setClosesAt(event.target.value)} /></Field>[m
+       <Field label="Result release"><select className="input" value={resultReleaseMode} onChange={(event) => setResultReleaseMode(event.target.value as 'IMMEDIATE' | 'MANUAL')}><option value="IMMEDIATE">Immediate</option><option value="MANUAL">Manual</option></select></Field>[m
+       <Field label="Assessment type"><select className="input" value={kind} onChange={(event) => setKind(event.target.value as 'MOCK_TEST' | 'FINAL_REVIEW')}><option value="MOCK_TEST">Mock Test</option><option value="FINAL_REVIEW">Final Review Assessment</option></select></Field>[m
+       {kind === 'MOCK_TEST' && <><Field label="Mock sequence number"><input className="input" type="number" min="0" value={sequenceOrder} onChange={(event) => setSequenceOrder(event.target.value)} /></Field><Field label="Unlock after previous test"><select className="input" value={unlockMode} onChange={(event) => setUnlockMode(event.target.value as 'SUBMIT' | 'PASS')}><option value="SUBMIT">Submitted — unlock immediately</option><option value="PASS">Passed minimum percentage</option></select></Field><Field label="Required passing percentage"><input className="input" type="number" min="0" max="100" value={passingPercentage} onChange={(event) => setPassingPercentage(event.target.value)} /></Field><label className="checkbox-field"><input type="checkbox" checked={sequentialUnlock} onChange={(event) => setSequentialUnlock(event.target.checked)} /> Enable sequential unlocking</label></>}[m
+[36m@@ -758,6 +989,10 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+       <AssessmentQuestionDocumentField[m
+         teacherBase={teacherBase}[m
+         courseId={courseId}[m
+[32m+[m[32m        testKind={assessmentTab}[m
+[32m+[m[32m        draftAssessments={draftAssessments}[m
+[32m+[m[32m        onCreateDraft={createDraftFromImport}[m
+[32m+[m[32m        onAddToDraft={addImportToDraft}[m
+         assessmentId={editingAssessmentId || undefined}[m
+         document={questionDocument}[m
+         onChange={setQuestionDocument}[m
+[36m@@ -772,16 +1007,36 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+       <Button disabled={!title || !courseId || create.isPending || !Number.isInteger(Number(durationMinutes)) || Number(durationMinutes) < 1 || Number(durationMinutes) > 1440} onClick={() => create.mutate()}>{create.isPending ? 'Saving…' : editingAssessmentId ? 'Save draft changes' : 'Create Your Own Assessment'}</Button>[m
+       {editingAssessmentId && <Button variant="secondary" onClick={() => { setEditingAssessmentId(''); setOriginalQuestionIds([]); setQuestionDocument(null); }}>Cancel edit</Button>}[m
+     </div>[m
+[31m-    {visibleByTab.map((assessment) => <article className="card assessment-progression-card" key={assessment.id}>[m
+[31m-      <p className="eyebrow">{assessment.course.code} · {assessment.status}</p><h2>{assessment.title}</h2><p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes</p>[m
+[32m+[m[32m    {visibleByTab.map((assessment) => {[m
+[32m+[m[32m      const publishStatus = tutorAssessmentStatusAt(assessment, clockNow);[m
+[32m+[m[32m      return <article className="card assessment-progression-card" key={assessment.id}>[m
+[32m+[m[32m      <p className="eyebrow">{assessment.course.code} · {(assessment.kind ?? 'MOCK_TEST') === 'MOCK_TEST' ? 'Mock Test' : 'Final Review'}</p><h2>{assessment.title}</h2>[m
+[32m+[m[32m      <p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes · {assessment._count?.questions ?? 0} question(s)</p>[m
+[32m+[m[32m      <span className={`assessment-state ${publishStatus === 'DRAFT' ? 'locked' : publishStatus === 'CLOSED' ? 'completed' : 'unlocked'}`}>{publishStatus}</span>[m
+[32m+[m[32m      {assessment.opensAt && <p className="muted">Opens on {formatAssessmentTime(assessment.opensAt)} IST{assessment.closesAt ? ` · Closes on ${formatAssessmentTime(assessment.closesAt)} IST` : ''}</p>}[m
+       <div className="assessment-progression-meta">[m
+         <span className="status-pill">{(assessment.kind ?? 'MOCK_TEST') === 'MOCK_TEST' ? `Mock Test ${String((assessment.sequenceOrder ?? 0) + 1).padStart(2, '0')}` : 'Final Review'}</span>[m
+         {(assessment.kind ?? 'MOCK_TEST') === 'MOCK_TEST' && <span className="muted">{assessment.sequentialUnlock === false ? 'Sequential unlocking disabled' : assessment.unlockMode === 'PASS' ? `Unlock on ${assessment.passingPercentage ?? 60}% pass` : 'Unlock on submission'}</span>}[m
+         {(assessment.kind ?? 'MOCK_TEST') === 'FINAL_REVIEW' && <span className="muted">{assessment.finalUnlockMode === 'ALL_MOCKS_PASSED' ? 'Requires passing all mock tests' : assessment.finalUnlockMode === 'MANUAL_APPROVAL' ? 'Requires manual Tutor approval' : 'Requires completing all mock tests'}</span>}[m
+         {assessment.manuallyLocked && <span className="notice notice-error">Manually locked</span>}[m
+       </div>[m
+[31m-      <div className="button-row">{assessment.status === 'DRAFT' && <Button onClick={() => action.mutate({ id: assessment.id, operation: 'publish' })}>Publish</Button>}[m
+[32m+[m[32m      <div className="button-row">{assessment.status === 'DRAFT' && <Button onClick={() => openPublishDialog(assessment)}>Publish Test</Button>}[m
+         {assessment.status === 'DRAFT' && <Button variant="secondary" onClick={() => void editDraft(assessment.id)}>Edit draft</Button>}[m
+[32m+[m[32m        {assessment.status === 'PUBLISHED' && availabilityAt(assessment, clockNow) === 'UPCOMING' && <>[m
+[32m+[m[32m          <Button type="button" variant="secondary" onClick={() => {[m
+[32m+[m[32m            setEditingScheduleId(assessment.id);[m
+[32m+[m[32m            setScheduleOpensAt(utcDateTimeToIstInput(assessment.opensAt));[m
+[32m+[m[32m            setScheduleClosesAt(utcDateTimeToIstInput(assessment.closesAt));[m
+[32m+[m[32m            setScheduleDuration(String(assessment.durationMinutes));[m
+[32m+[m[32m          }}>Edit schedule</Button>[m
+[32m+[m[32m          <Button type="button" variant="secondary" disabled={action.isPending} onClick={() => action.mutate({ id: assessment.id, operation: 'unpublish' })}>Unpublish</Button>[m
+[32m+[m[32m        </>}[m
+[32m+[m[32m        {assessment.status === 'PUBLISHED' && availabilityAt(assessment, clockNow) === 'OPEN' && assessment.closesAt && <Button type="button" variant="secondary" onClick={() => {[m
+[32m+[m[32m          setEditingScheduleId(assessment.id);[m
+[32m+[m[32m          setScheduleOpensAt(utcDateTimeToIstInput(assessment.opensAt));[m
+[32m+[m[32m          setScheduleClosesAt(utcDateTimeToIstInput(assessment.closesAt));[m
+[32m+[m[32m          setScheduleDuration(String(assessment.durationMinutes));[m
+[32m+[m[32m        }}>Extend close time</Button>}[m
+         {assessment.status === 'PUBLISHED' && <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'close' })}>Close assessment</Button>}[m
+         {assessment.status === 'CLOSED' && <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'reopen' })}>Reopen assessment</Button>}[m
+         <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'duplicate' })}>Duplicate as new draft</Button>[m
+[36m@@ -789,12 +1044,62 @@[m [mexport function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e[m
+         <Button variant="secondary" onClick={() => setSelectedId(assessment.id)}>View results</Button>[m
+         {assessment.resultReleaseMode === 'MANUAL' && <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'release' })}>Release results</Button>}[m
+       </div>[m
+[32m+[m[32m      {editingScheduleId === assessment.id && <div className="card assessment-schedule-editor">[m
+[32m+[m[32m        <h3>{availabilityAt(assessment, clockNow) === 'UPCOMING' ? 'Edit test schedule' : 'Extend test close time'}</h3>[m
+[32m+[m[32m        <p className="muted">All schedule times are entered and displayed in IST (Asia/Kolkata).</p>[m
+[32m+[m[32m        {availabilityAt(assessment, clockNow) === 'UPCOMING' && <Field label="Opens at (IST)"><input className="input" type="datetime-local" value={scheduleOpensAt} onChange={(event) => setScheduleOpensAt(event.target.value)} /></Field>}[m
+[32m+[m[32m        {availabilityAt(assessment, clockNow) === 'UPCOMING' && <Field label="Duration (minutes)"><input className="input" type="number" min="1" max="1440" value={scheduleDuration} onChange={(event) => setScheduleDuration(event.target.value)} /></Field>}[m
+[32m+[m[32m        <Field label="Closes at (IST)"><input className="input" type="datetime-local" value={scheduleClosesAt} onChange={(event) => setScheduleClosesAt(event.target.value)} /></Field>[m
+[32m+[m[32m        <div className="button-row">[m
+[32m+[m[32m          <Button type="button" disabled={scheduleUpdate.isPending} onClick={() => {[m
+[32m+[m[32m            try {[m
+[32m+[m[32m              const nextClose = istDateTimeInputToUtc(scheduleClosesAt);[m
+[32m+[m[32m              if (availabilityAt(assessment, clockNow) === 'UPCOMING') {[m
+[32m+[m[32m                if (!scheduleOpensAt) throw new Error('Enter the new Opens at time.');[m
+[32m+[m[32m                const nextOpen = istDateTimeInputToUtc(scheduleOpensAt);[m
+[32m+[m[32m                if (new Date(nextOpen).getTime() <= clockNow) throw new Error('Opens at must be in the future.');[m
+[32m+[m[32m                if (new Date(nextClose) <= new Date(nextOpen)) throw new Error('Closes at must be after Opens at.');[m
+[32m+[m[32m                const minutes = Number(scheduleDuration);[m
+[32m+[m[32m                if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) throw new Error('Duration must be between 1 and 1440 minutes.');[m
+[32m+[m[32m                if (minutes * 60_000 > new Date(nextClose).getTime() - new Date(nextOpen).getTime()) throw new Error('Duration cannot exceed the opening window.');[m
+[32m+[m[32m                scheduleUpdate.mutate({ id: assessment.id, opensAt: scheduleOpensAt, closesAt: scheduleClosesAt, durationMinutes: minutes });[m
+[32m+[m[32m              } else {[m
+[32m+[m[32m                if (!assessment.closesAt || new Date(nextClose) <= new Date(assessment.closesAt)) {[m
+[32m+[m[32m                  throw new Error('The close time must be later than the current close time.');[m
+[32m+[m[32m                }[m
+[32m+[m[32m                scheduleUpdate.mutate({ id: assessment.id, closesAt: scheduleClosesAt });[m
+[32m+[m[32m              }[m
+[32m+[m[32m            } catch (reason) {[m
+[32m+[m[32m              setError(formatError(reason));[m
+[32m+[m[32m            }[m
+[32m+[m[32m          }}>{scheduleUpdate.isPending ? 'Saving…' : 'Save schedule'}</Button>[m
+[32m+[m[32m          <Button type="button" variant="secondary" onClick={() => setEditingScheduleId('')}>Cancel</Button>[m
+[32m+[m[32m        </div>[m
+[32m+[m[32m      </div>}[m
+       {progressStudentId && <div className="assessment-progression-actions">[m
+         <Button type="button" variant="secondary" disabled={overrideProgress.isPending} onClick={() => overrideProgress.mutate({ assessmentId: assessment.id, unlocked: true })}>Unlock for student</Button>[m
+         <Button type="button" variant="secondary" disabled={overrideProgress.isPending} onClick={() => overrideProgress.mutate({ assessmentId: assessment.id, unlocked: false })}>Lock for student</Button>[m
+         {(assessment.kind ?? 'MOCK_TEST') === 'MOCK_TEST' && <Button type="button" variant="secondary" disabled={overrideProgress.isPending} onClick={() => overrideProgress.mutate({ assessmentId: assessment.id, unlocked: true, restoreSequence: true })}>Restore sequence</Button>}[m
+       </div>}[m
+[31m-    </article>)}[m
+[32m+[m[32m    </article>;[m
+[32m+[m[32m    })}[m
+[32m+[m[32m    {publishDialogAssessment && <div className="viewer-backdrop" role="presentation"><section className="card assessment-publish-dialog" role="dialog" aria-modal="true" aria-labelledby="publish-test-title">[m
+[32m+[m[32m      <div className="assessment-publish-dialog-heading"><h2 id="publish-test-title">Publish Test</h2><p>Choose the schedule; all times use IST (Asia/Kolkata).</p></div>[m
+[32m+[m[32m      {error && <p className="notice notice-error" role="alert">{error}</p>}[m
+[32m+[m[32m      <div className="form-grid">[m
+[32m+[m[32m        <Field label="Test title"><input className="input" value={publishTitle} onChange={(event) => setPublishTitle(event.target.value)} /></Field>[m
+[32m+[m[32m        <Field label="Course"><input className="input" value={`${publishDialogAssessment.course.code} — ${publishDialogAssessment.course.title}`} readOnly /></Field>[m
+[32m+[m[32m        <Field label="Test type"><input className="input" value={publishDialogAssessment.kind === 'FINAL_REVIEW' ? 'Final Review' : 'Mock Test'} readOnly /></Field>[m
+[32m+[m[32m        <Field label="Duration (minutes)"><input className="input" type="number" min="1" max="1440" value={publishDuration} onChange={(event) => setPublishDuration(event.target.value)} /></Field>[m
+[32m+[m[32m        <Field label="Opens at (IST)"><input className="input" type="datetime-local" value={publishOpensAt} onChange={(event) => setPublishOpensAt(event.target.value)} /></Field>[m
+[32m+[m[32m        <Field label="Closes at (IST)"><input className="input" type="datetime-local" value={publishClosesAt} onChange={(event) => setPublishClosesAt(event.target.value)} /></Field>[m
+[32m+[m[32m      </div>[m
+[32m+[m[32m      <div className="button-row">[m
+[32m+[m[32m        <Button type="button" disabled={publishSchedule.isPending} onClick={submitPublishSchedule}>{publishSchedule.isPending ? 'Publishing…' : 'Publish'}</Button>[m
+[32m+[m[32m        <Button type="button" variant="secondary" disabled={publishSchedule.isPending} onClick={() => setPublishDialogId('')}>Cancel</Button>[m
+[32m+[m[32m      </div>[m
+[32m+[m[32m    </section></div>}[m
+[32m+[m[32m    {successMessage && <Toast message={successMessage} onDismiss={() => setSuccessMessage('')} />}[m
+     {preview.data && <div className="card"><h2>Preview mode: {preview.data.assessment.title}</h2><p>This is a read-only student preview. No attempt is created or saved.</p>[m
+       {preview.data.assessment.questions.map((question, index) => <article className="card" key={question.id}><h3>{index + 1}. {String(question.prompt)}</h3><p>{String(question.type)} · {String(question.marks)} marks</p>[m
+         {Array.isArray(question.options) && <ul>{question.options.map((option, optionIndex) => <li key={optionIndex}>{typeof option === 'string' ? option : JSON.stringify(option)}</li>)}</ul>}[m
+[36m@@ -1032,20 +1337,53 @@[m [mexport function StudentPracticePage({ embeddedCourseId }: { embeddedCourseId?: s[m
+ export function StudentAssessmentsPage({ embeddedCourseId }: { embeddedCourseId?: string } = {}) {[m
+   const { user } = useAuth();[m
+   const navigate = useNavigate();[m
+[31m-  const [tab, setTab] = useState<'UPCOMING' | 'OPEN' | 'COMPLETED'>('OPEN');[m
+[32m+[m[32m  const [tab, setTab] = useState<'UPCOMING' | 'OPEN' | 'COMPLETED'>('UPCOMING');[m
+   const [assessmentKindTab, setAssessmentKindTab] = useState<'MOCK_TEST' | 'FINAL_REVIEW'>('MOCK_TEST');[m
+[31m-  const query = useQuery({ queryKey: ['learning', 'student-assessments', embeddedCourseId], queryFn: () => api<{ assessments: Assessment[] }>(`/learning/student/assessments${embeddedCourseId ? `?courseId=${encodeURIComponent(embeddedCourseId)}` : ''}`) });[m
+[32m+[m[32m  const [clockNow, setClockNow] = useState(Date.now());[m
+[32m+[m[32m  const [reviewAssessmentId, setReviewAssessmentId] = useState('');[m
+[32m+[m[32m  useEffect(() => {[m
+[32m+[m[32m    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);[m
+[32m+[m[32m    return () => window.clearInterval(timer);[m
+[32m+[m[32m  }, []);[m
+[32m+[m[32m  const query = useQuery({[m
+[32m+[m[32m    queryKey: ['learning', 'student-assessments', embeddedCourseId, assessmentKindTab],[m
+[32m+[m[32m    queryFn: async () => {[m
+[32m+[m[32m      const queryString = new URLSearchParams({ type: assessmentKindTab === 'MOCK_TEST' ? 'mock' : 'final' });[m
+[32m+[m[32m      const result = await api<{ assessments: Assessment[]; serverNow: string }>([m
+[32m+[m[32m        embeddedCourseId[m
+[32m+[m[32m          ? `/student/courses/${embeddedCourseId}/assessments?${queryString}`[m
+[32m+[m[32m          : '/learning/student/assessments',[m
+[32m+[m[32m      );[m
+[32m+[m[32m      return { ...result, clientReceivedAt: Date.now() };[m
+[32m+[m[32m    },[m
+[32m+[m[32m  });[m
+[32m+[m[32m  const review = useQuery({[m
+[32m+[m[32m    queryKey: ['learning', 'student-assessment-review', reviewAssessmentId],[m
+[32m+[m[32m    queryFn: () => api<AssessmentReview>(`/student/assessments/${reviewAssessmentId}/review`),[m
+[32m+[m[32m    enabled: Boolean(reviewAssessmentId),[m
+[32m+[m[32m  });[m
+   const start = useMutation({[m
+     mutationFn: (id: string) => api<{ attempt: Attempt }>(`/learning/student/assessments/${id}/attempts`, { method: 'POST' }),[m
+     onSuccess: ({ attempt }) => navigate(`/student/assessment/${attempt.id}`, {[m
+       state: { returnTo: embeddedCourseId ? `/student/courses/${embeddedCourseId}/assessments` : '/student/courses' },[m
+     }),[m
+   });[m
+[31m-  const assessments = query.data?.assessments.filter((item) => {[m
+[32m+[m[32m  const parsedServerTime = query.data ? Date.parse(query.data.serverNow) : Number.NaN;[m
+[32m+[m[32m  const serverNow = query.data && Number.isFinite(parsedServerTime)[m
+[32m+[m[32m    ? clockNow + (parsedServerTime - query.data.clientReceivedAt)[m
+[32m+[m[32m    : clockNow;[m
+[32m+[m[32m  const assessments = query.data?.assessments.map((item) => ({[m
+[32m+[m[32m    ...item,[m
+[32m+[m[32m    availability: availabilityAt(item, serverNow),[m
+[32m+[m[32m  })).filter((item) => {[m
+     if ((item.kind ?? 'MOCK_TEST') !== assessmentKindTab) return false;[m
+[31m-    if (tab === 'UPCOMING') return item.availability === 'UPCOMING';[m
+[31m-    if (tab === 'OPEN') return item.availability === 'OPEN' && (item.attempts?.filter((attempt) => attempt.status !== 'IN_PROGRESS').length ?? 0) < item.maxAttempts;[m
+[31m-    return item.attempts?.some((attempt) => attempt.status !== 'IN_PROGRESS');[m
+[32m+[m[32m    const hasSubmittedAttempt = item.attempts?.some((attempt) => attempt.status !== 'IN_PROGRESS') ?? false;[m
+[32m+[m[32m    const state = hasSubmittedAttempt || item.availability === 'CLOSED'[m
+[32m+[m[32m      ? 'COMPLETED'[m
+[32m+[m[32m      : item.availability === 'UPCOMING'[m
+[32m+[m[32m        ? 'UPCOMING'[m
+[32m+[m[32m        : 'OPEN';[m
+[32m+[m[32m    return state === tab;[m
+   }) ?? [];[m
+   const content = <section className="portal-content">[m
+     {!embeddedCourseId && <PageHeader title="My Assessment" backTo="/student/courses" breadcrumbs={['My Course', 'Assessments']} />}[m
+[36m@@ -1055,28 +1393,59 @@[m [mexport function StudentAssessmentsPage({ embeddedCourseId }: { embeddedCourseId?[m
+     </div>[m
+     <div className="button-row">{(['UPCOMING', 'OPEN', 'COMPLETED'] as const).map((value) => <Button key={value} variant={tab === value ? 'primary' : 'secondary'} onClick={() => setTab(value)}>{value[0] + value.slice(1).toLowerCase()}</Button>)}</div>[m
+     {query.error && <p className="notice notice-error" role="alert">{formatError(query.error)}</p>}[m
+[31m-    {assessmentKindTab === 'MOCK_TEST' && assessments.length > 0 && ([m
+[31m-      <div className="mock-progress-map" aria-label="Mock test progression">[m
+[31m-        {[...assessments].sort((a, b) => (a.sequenceOrder ?? 0) - (b.sequenceOrder ?? 0)).map((assessment, index) => {[m
+[31m-          const completed = assessment.attempts?.some((attempt) => attempt.status === 'SUBMITTED' || attempt.status === 'EXPIRED') && assessment.attempts?.some((attempt) => attempt.passed);[m
+[31m-          const locked = assessment.progressionLocked === true;[m
+[31m-          return <article key={assessment.id} className={`mock-level-card ${completed ? 'completed' : locked ? 'locked' : 'unlocked'}`}>[m
+[31m-            <span className="mock-level-index">{String(index + 1).padStart(2, '0')}</span>[m
+[31m-            <div className={`mock-level-lock ${completed ? 'is-completed' : locked ? 'is-locked' : 'is-unlocked'}`} aria-label={completed ? 'Completed' : locked ? 'Locked' : 'Unlocked'}>{completed ? '✓' : locked ? '🔒' : '◆'}</div>[m
+[31m-            <h2>{assessment.title}</h2>[m
+[31m-            <p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes</p>[m
+[31m-            {completed ? <span className="mock-level-state">Completed</span> : locked ? <span className="mock-level-state">Locked</span> : <span className="mock-level-state">Unlocked</span>}[m
+[31m-            {!locked && !completed && <Button disabled={start.isPending} onClick={() => start.mutate(assessment.id)}>Start Mock Test</Button>}[m
+[31m-          </article>;[m
+[31m-        })}[m
+[31m-      </div>[m
+[31m-    )}[m
+[31m-    {assessmentKindTab === 'FINAL_REVIEW' && assessments.map((assessment) => <article className="card final-review-card" key={assessment.id}><p className="eyebrow">{assessment.course.code} · {assessment.availability}</p><h2>{assessment.title}</h2>[m
+[31m-      <p>{assessment.totalMarks} marks · {assessment.durationMinutes} minutes · Attempts {assessment.attempts?.length ?? 0}/{assessment.maxAttempts}</p>[m
+[31m-      {assessment.attempts?.filter((attempt) => attempt.status !== 'IN_PROGRESS').map((attempt) => <p key={attempt.id}>Score: {attempt.score ?? 'Results pending'} {attempt.submittedAt && <Link to={`/student/assessment/${attempt.id}/result`} state={{ returnTo: embeddedCourseId ? `/student/courses/${embeddedCourseId}/assessments` : '/student/courses' }}>View result</Link>} {attempt.passed && <Link className="button button-secondary" to="/student/certificates">Collect certificate</Link>}</p>)}[m
+[31m-      {assessment.locked ? <Link className="button" to="/student/payments">Pay My Fee</Link> : assessment.availability === 'OPEN' && <Button disabled={start.isPending} onClick={() => start.mutate(assessment.id)}>Start / resume assessment</Button>}[m
+[31m-    </article>)}[m
+[31m-    {assessments.length === 0 && query.data && <div className="card empty-state"><h2>No assessments in this course</h2><p>Published assessments and results for this course will appear here.</p></div>}[m
+[32m+[m[32m    {assessments.length > 0 && <div className={assessmentKindTab === 'MOCK_TEST' ? 'mock-progress-map' : 'assessment-student-list'}>[m
+[32m+[m[32m      {[...assessments].sort((a, b) => (a.sequenceOrder ?? 0) - (b.sequenceOrder ?? 0)).map((assessment, index) => {[m
+[32m+[m[32m        const completedAttempts = assessment.attempts?.filter((attempt) => attempt.status !== 'IN_PROGRESS') ?? [];[m
+[32m+[m[32m        const activeAttempt = assessment.attempts?.some((attempt) => attempt.status === 'IN_PROGRESS') ?? false;[m
+[32m+[m[32m        const completed = completedAttempts.length > 0;[m
+[32m+[m[32m        const missed = !completed && !activeAttempt && assessment.availability === 'CLOSED';[m
+[32m+[m[32m        const scheduleLocked = assessment.availability === 'UPCOMING';[m
+[32m+[m[32m        const progressionLocked = assessment.progressionLocked === true;[m
+[32m+[m[32m        const locked = progressionLocked || scheduleLocked || assessment.locked === true;[m
+[32m+[m[32m        const canStart = assessment.availability === 'OPEN' && !locked && completedAttempts.length < assessment.maxAttempts;[m
+[32m+[m[32m        const badge = missed ? 'Missed' : completed ? 'Completed' : scheduleLocked ? 'Locked' : assessment.availability === 'CLOSED' ? 'Closed' : 'Open';[m
+[32m+[m[32m        return <article key={assessment.id} className={`mock-level-card ${completed ? 'completed' : locked ? 'locked' : 'unlocked'} ${scheduleLocked ? 'scheduled-locked' : ''}`}>[m
+[32m+[m[32m          <span className="mock-level-index">{assessmentKindTab === 'MOCK_TEST' ? `Mock Test ${String((assessment.sequenceOrder ?? index) + 1).padStart(2, '0')}` : 'Final Review'}</span>[m
+[32m+[m[32m          <div className={`mock-level-lock ${completed ? 'is-completed' : locked ? 'is-locked' : 'is-unlocked'}`} aria-label={badge}>{completed ? '✓' : locked ? '🔒' : '◆'}</div>[m
+[32m+[m[32m          <h2>{assessment.title}</h2>[m
+[32m+[m[32m          <p>{assessment.course.code} · {assessment.totalMarks} marks · {assessment.durationMinutes} minutes · {assessment.attempts?.length ?? 0}/{assessment.maxAttempts} attempts</p>[m
+[32m+[m[32m          {assessment.opensAt && scheduleLocked && <p className="assessment-countdown">🔒 Locked · Opens on {formatAssessmentTime(assessment.opensAt)} IST · <span>Opens in {assessmentCountdown(assessment.opensAt, serverNow)}</span></p>}[m
+[32m+[m[32m          {assessment.closesAt && assessment.availability === 'OPEN' && <p className="muted">Closes on {formatAssessmentTime(assessment.closesAt)} IST</p>}[m
+[32m+[m[32m          <span className={`mock-level-state ${missed ? 'is-missed' : ''}`}>{badge}</span>[m
+[32m+[m[32m          {assessment.locked && <Link className="button" to="/student/payments">Pay My Fee</Link>}[m
+[32m+[m[32m          {!completed && !missed && <Button disabled={start.isPending || !canStart} onClick={() => start.mutate(assessment.id)}>{activeAttempt ? 'Resume Test' : 'Start Test'}</Button>}[m
+[32m+[m[32m          {missed && <p className="muted">This test closed before you started an attempt.</p>}[m
+[32m+[m[32m          {completedAttempts.map((attempt) => <div className="assessment-attempt-summary" key={attempt.id}>[m
+[32m+[m[32m            <p><strong>{attempt.score ?? '—'}/{assessment.totalMarks}</strong> · {attempt.percentage == null ? 'Score pending' : `${attempt.percentage}%`} · Attempted {formatAssessmentTime(attempt.submittedAt ?? attempt.startedAt ?? '')} IST</p>[m
+[32m+[m[32m            <div className="button-row">[m
+[32m+[m[32m              <Button type="button" variant="secondary" onClick={() => setReviewAssessmentId(assessment.id)}>View Answers</Button>[m
+[32m+[m[32m              {attempt.submittedAt && <Link className="button button-secondary" to={`/student/assessment/${attempt.id}/result`} state={{ returnTo: embeddedCourseId ? `/student/courses/${embeddedCourseId}/assessments` : '/student/courses' }}>View result</Link>}[m
+[32m+[m[32m              {attempt.passed && assessmentKindTab === 'FINAL_REVIEW' && <Link className="button button-secondary" to="/student/certificates">Collect certificate</Link>}[m
+[32m+[m[32m            </div>[m
+[32m+[m[32m          </div>)}[m
+[32m+[m[32m          {missed && <Button type="button" variant="secondary" onClick={() => setReviewAssessmentId(assessment.id)}>View Answers</Button>}[m
+[32m+[m[32m          {completed && canStart && <Button disabled={start.isPending} onClick={() => start.mutate(assessment.id)}>Start another attempt</Button>}[m
+[32m+[m[32m        </article>;[m
+[32m+[m[32m      })}[m
+[32m+[m[32m    </div>}[m
+[32m+[m[32m    {assessments.length === 0 && query.data && <div className="card empty-state"><h2>{tab === 'UPCOMING' ? 'No upcoming tests' : tab === 'OPEN' ? 'No open tests' : 'No completed tests yet'}</h2><p>Published tests for this course will appear here when they match this status.</p></div>}[m
+[32m+[m[32m    {reviewAssessmentId && <div className="viewer-backdrop" role="presentation"><section className="card assessment-review-dialog" role="dialog" aria-modal="true" aria-labelledby="assessment-review-title">[m
+[32m+[m[32m      <PageHeader title="View Answers" backTo={embeddedCourseId ? `/student/courses/${embeddedCourseId}/assessments` : '/student/courses'} breadcrumbs={['My Assessment', 'Review']} onBack={() => setReviewAssessmentId('')} />[m
+[32m+[m[32m      {review.isPending && <p className="loading" role="status">Loading answer review…</p>}[m
+[32m+[m[32m      {review.isError && <p className="notice notice-error" role="alert">{formatError(review.error)}</p>}[m
+[32m+[m[32m      {review.data && <div>[m
+[32m+[m[32m        <h2 id="assessment-review-title">{review.data.assessment.title}</h2>[m
+[32m+[m[32m        {review.data.missed ? <p className="notice notice-info">Missed test — answers are available because the test has closed.</p> : <p>{review.data.attempt?.score}/{review.data.assessment.totalMarks} · {review.data.attempt?.percentage}% · Attempted {formatAssessmentTime(review.data.attempt?.submittedAt ?? review.data.attempt?.startedAt ?? '')} IST</p>}[m
+[32m+[m[32m        {review.data.questions.map((question, index) => <article className="card assessment-review-question" key={question.id}>[m
+[32m+[m[32m          <h3>{index + 1}. {question.prompt}</h3>[m
+[32m+[m[32m          <p>Your answer: {formatReviewAnswer(question.studentAnswer)}</p>[m
+[32m+[m[32m          <p>Correct answer: {formatReviewAnswer(question.correctAnswer)}</p>[m
+[32m+[m[32m          <p className={question.isCorrect === true ? 'assessment-answer-correct' : question.isCorrect === false ? 'assessment-answer-incorrect' : 'muted'}>{question.isCorrect === null ? 'Not answered' : question.isCorrect ? '✓ Correct' : '✗ Incorrect'} · {question.score}/{question.marks} marks</p>[m
+[32m+[m[32m          <p>{question.explanation || 'No explanation provided.'}</p>[m
+[32m+[m[32m        </article>)}[m
+[32m+[m[32m      </div>}[m
+[32m+[m[32m      <Button type="button" variant="secondary" onClick={() => setReviewAssessmentId('')}>Back to assessments</Button>[m
+[32m+[m[32m    </section></div>}[m
+   </section>;[m
+   return embeddedCourseId ? content : <div className="portal-layout"><PortalSidebar role={user?.role ?? 'STUDENT'} />{content}</div>;[m
+ }[m
+[1mdiff --git a/server/src/modules/learning/learning.controller.ts b/server/src/modules/learning/learning.controller.ts[m
+[1mindex 974316c..b72a438 100644[m
+[1m--- a/server/src/modules/learning/learning.controller.ts[m
+[1m+++ b/server/src/modules/learning/learning.controller.ts[m
+[36m@@ -8,6 +8,8 @@[m [mimport {[m
+   updateQuestionImportSchema,[m
+   assessmentProgressListSchema, assessmentProgressOverrideSchema,[m
+   attemptQuestionDocumentPageParamsSchema, questionImportPageParamsSchema,[m
+[32m+[m[32m  assessmentScheduleSchema, publishAssessmentSchema, studentAssessmentListSchema,[m
+[32m+[m[32m  createAssessmentFromImportSchema, teacherAssessmentListSchema,[m
+ } from './learning.schemas.js';[m
+ [m
+ function actor(req: Request) {[m
+[36m@@ -144,7 +146,7 @@[m [mexport const importQuestions: RequestHandler = async (req, res) => {[m
+ };[m
+ [m
+ export const listAssessments: RequestHandler = async (req, res) => {[m
+[31m-  res.json({ data: { assessments: await service.listAssessments(actor(req)) } });[m
+[32m+[m[32m  res.json({ data: { assessments: await service.listAssessments(actor(req), teacherAssessmentListSchema.parse(req.query)) } });[m
+ };[m
+ [m
+ export const listAssessmentProgress: RequestHandler = async (req, res) => {[m
+[36m@@ -165,6 +167,11 @@[m [mexport const createAssessment: RequestHandler = async (req, res) => {[m
+   res.status(201).json({ data: { assessment: await service.createAssessment(actor(req), req.body) } });[m
+ };[m
+ [m
+[32m+[m[32mexport const createAssessmentFromQuestionImport: RequestHandler = async (req, res) => {[m
+[32m+[m[32m  const input = createAssessmentFromImportSchema.parse(req.body);[m
+[32m+[m[32m  res.status(201).json({ data: { assessment: await service.createAssessmentFromQuestionImport(actor(req), input) } });[m
+[32m+[m[32m};[m
+[32m+[m
+ export const generateAssessmentQuestions: RequestHandler = async (req, res) => {[m
+   const input = generateAssessmentQuestionsSchema.parse(req.body);[m
+   res.json({ data: await service.generateAssessmentQuestions(actor(req), input) });[m
+[36m@@ -178,6 +185,10 @@[m [mexport const addAssessmentQuestion: RequestHandler = async (req, res) => {[m
+   res.status(201).json({ data: { question: await service.addAssessmentQuestion(actor(req), param(req, 'assessmentId'), req.body) } });[m
+ };[m
+ [m
+[32m+[m[32mexport const addQuestionImportToAssessment: RequestHandler = async (req, res) => {[m
+[32m+[m[32m  res.json({ data: { assessment: await service.addQuestionImportToAssessment(actor(req), param(req, 'assessmentId'), req.body.questionImportId) } });[m
+[32m+[m[32m};[m
+[32m+[m
+ export const updateAssessmentQuestion: RequestHandler = async (req, res) => {[m
+   res.json({ data: { question: await service.updateAssessmentQuestion(actor(req), param(req, 'assessmentId'), param(req, 'questionId'), req.body) } });[m
+ };[m
+[36m@@ -201,7 +212,17 @@[m [mexport const reopenAssessment: RequestHandler = async (req, res) => {[m
+ };[m
+ [m
+ export const publishAssessment: RequestHandler = async (req, res) => {[m
+[31m-  res.json({ data: { assessment: await service.publishAssessment(actor(req), param(req, 'assessmentId')) } });[m
+[32m+[m[32m  const input = publishAssessmentSchema.parse(req.body ?? {});[m
+[32m+[m[32m  res.json({ data: { assessment: await service.publishAssessment(actor(req), param(req, 'assessmentId'), input) } });[m
+[32m+[m[32m};[m
+[32m+[m
+[32m+[m[32mexport const updateAssessmentSchedule: RequestHandler = async (req, res) => {[m
+[32m+[m[32m  const input = assessmentScheduleSchema.parse(req.body);[m
+[32m+[m[32m  res.json({ data: { assessment: await service.updateAssessmentSchedule(actor(req), param(req, 'assessmentId'), input) } });[m
+[32m+[m[32m};[m
+[32m+[m
+[32m+[m[32mexport const unpublishAssessment: RequestHandler = async (req, res) => {[m
+[32m+[m[32m  res.json({ data: { assessment: await service.unpublishAssessment(actor(req), param(req, 'assessmentId')) } });[m
+ };[m
+ [m
+ export const duplicateAssessment: RequestHandler = async (req, res) => {[m
+[36m@@ -228,7 +249,17 @@[m [mexport const exportResults: RequestHandler = async (req, res) => {[m
+ [m
+ export const studentAssessments: RequestHandler = async (req, res) => {[m
+   const filters = practiceSetListQuerySchema.parse(req.query);[m
+[31m-  res.json({ data: { assessments: await service.studentAssessments(actor(req), filters.courseId) } });[m
+[32m+[m[32m  res.json({ data: { serverNow: new Date().toISOString(), assessments: await service.studentAssessments(actor(req), filters.courseId) } });[m
+[32m+[m[32m};[m
+[32m+[m
+[32m+[m[32mexport const studentCourseAssessments: RequestHandler = async (req, res) => {[m
+[32m+[m[32m  const filters = studentAssessmentListSchema.parse(req.query);[m
+[32m+[m[32m  res.json({ data: await service.studentCourseAssessments(actor(req), param(req, 'courseId'), filters) });[m
+[32m+[m[32m};[m
+[32m+[m
+[32m+[m[32mexport const studentAssessmentReview: RequestHandler = async (req, res) => {[m
+[32m+[m[32m  res.setHeader('Cache-Control', 'private, no-store, max-age=0');[m
+[32m+[m[32m  res.json({ data: await service.studentAssessmentReview(actor(req), param(req, 'assessmentId')) });[m
+ };[m
+ [m
+ export const startAttempt: RequestHandler = async (req, res) => {[m
+[1mdiff --git a/server/src/modules/learning/learning.routes.ts b/server/src/modules/learning/learning.routes.ts[m
+[1mindex fb42ebc..2383e85 100644[m
+[1m--- a/server/src/modules/learning/learning.routes.ts[m
+[1m+++ b/server/src/modules/learning/learning.routes.ts[m
+[36m@@ -17,6 +17,8 @@[m [mimport {[m
+   reorderAssessmentQuestionsSchema, updateAssessmentQuestionSchema, updateAssessmentSchema,[m
+   updatePracticeSetSchema, updateQuestionImportSchema, updateQuestionSchema,[m
+   assessmentProgressListSchema, assessmentProgressOverrideSchema,[m
+[32m+[m[32m  assessmentScheduleSchema, publishAssessmentSchema, studentAssessmentCourseParamsSchema, studentAssessmentListSchema,[m
+[32m+[m[32m  addQuestionImportToAssessmentSchema, createAssessmentFromImportSchema, teacherAssessmentListSchema,[m
+ } from './learning.schemas.js';[m
+ import { assessmentReportStudentParamsSchema } from './assessment-reports.schemas.js';[m
+ [m
+[36m@@ -57,18 +59,21 @@[m [mteacherRouter.post('/practice-sets', validateBody(createPracticeSetSchema), cont[m
+ teacherRouter.get('/practice-sets/:setId', validateParams(practiceSetIdSchema), controller.getPracticeSet);[m
+ teacherRouter.patch('/practice-sets/:setId', validateParams(practiceSetIdSchema), validateBody(updatePracticeSetSchema), controller.updatePracticeSet);[m
+ teacherRouter.delete('/practice-sets/:setId', validateParams(practiceSetIdSchema), controller.deletePracticeSet);[m
+[31m-teacherRouter.get('/assessments', controller.listAssessments);[m
+[32m+[m[32mteacherRouter.get('/assessments', validateQuery(teacherAssessmentListSchema), controller.listAssessments);[m
+ teacherRouter.get('/assessment-progress', validateQuery(assessmentProgressListSchema), controller.listAssessmentProgress);[m
+ teacherRouter.post('/assessments/:assessmentId/progress/override', validateParams(assessmentIdSchema), validateBody(assessmentProgressOverrideSchema), controller.overrideAssessmentProgress);[m
+ teacherRouter.post('/assessments/generate-questions', aiGenerationLimiter, validateBody(generateAssessmentQuestionsSchema), controller.generateAssessmentQuestions);[m
+[32m+[m[32mteacherRouter.post('/assessments/from-import', validateBody(createAssessmentFromImportSchema), controller.createAssessmentFromQuestionImport);[m
+ teacherRouter.post('/assessments', validateBody(createAssessmentSchema), controller.createAssessment);[m
+ teacherRouter.patch('/assessments/:assessmentId/questions/reorder', validateParams(assessmentIdSchema), validateBody(reorderAssessmentQuestionsSchema), controller.reorderAssessmentQuestions);[m
+ teacherRouter.get('/assessments/:assessmentId', validateParams(assessmentIdSchema), controller.getAssessment);[m
+ teacherRouter.patch('/assessments/:assessmentId', validateParams(assessmentIdSchema), validateBody(updateAssessmentSchema), controller.updateAssessment);[m
+ teacherRouter.post('/assessments/:assessmentId/questions', validateParams(assessmentIdSchema), validateBody(addAssessmentQuestionSchema), controller.addAssessmentQuestion);[m
+[32m+[m[32mteacherRouter.post('/assessments/:assessmentId/questions/import', validateParams(assessmentIdSchema), validateBody(addQuestionImportToAssessmentSchema), controller.addQuestionImportToAssessment);[m
+ teacherRouter.patch('/assessments/:assessmentId/questions/:questionId', validateParams(assessmentQuestionIdSchema), validateBody(updateAssessmentQuestionSchema), controller.updateAssessmentQuestion);[m
+ teacherRouter.delete('/assessments/:assessmentId/questions/:questionId', validateParams(assessmentQuestionIdSchema), controller.deleteAssessmentQuestion);[m
+ teacherRouter.post('/assessments/:assessmentId/publish', validateParams(assessmentIdSchema), controller.publishAssessment);[m
+[32m+[m[32mteacherRouter.post('/assessments/:assessmentId/unpublish', validateParams(assessmentIdSchema), controller.unpublishAssessment);[m
+ teacherRouter.post('/assessments/:assessmentId/close', validateParams(assessmentIdSchema), controller.closeAssessment);[m
+ teacherRouter.post('/assessments/:assessmentId/reopen', validateParams(assessmentIdSchema), controller.reopenAssessment);[m
+ teacherRouter.post('/assessments/:assessmentId/duplicate', validateParams(assessmentIdSchema), controller.duplicateAssessment);[m
+[36m@@ -86,6 +91,8 @@[m [mconst submissionLimiter = rateLimit({[m
+   legacyHeaders: false,[m
+ });[m
+ studentRouter.get('/assessments', controller.studentAssessments);[m
+[32m+[m[32mstudentRouter.get('/courses/:courseId/assessments', validateParams(studentAssessmentCourseParamsSchema), validateQuery(studentAssessmentListSchema), controller.studentCourseAssessments);[m
+[32m+[m[32mstudentRouter.get('/assessments/:assessmentId/review', validateParams(assessmentIdSchema), controller.studentAssessmentReview);[m
+ studentRouter.post('/assessments/:assessmentId/attempts', submissionLimiter, validateParams(assessmentIdSchema), controller.startAttempt);[m
+ studentRouter.get('/attempts/:attemptId', validateParams(attemptIdSchema), controller.getAttempt);[m
+ studentRouter.get('/attempts/:attemptId/question-document/viewer', validateParams(attemptIdSchema), controller.getStudentAttemptQuestionDocumentViewer);[m
+[36m@@ -113,6 +120,16 @@[m [mlearningRouter.use('/teacher', teacherRouter);[m
+ learningRouter.use('/student', studentRouter);[m
+ learningRouter.use('/reports', reportsRouter);[m
+ [m
+[32m+[m[32mexport const tutorAssessmentRouter = Router();[m
+[32m+[m[32mtutorAssessmentRouter.use(authenticate, requireOrganization, requireRoles(Role.ORG_ADMIN, Role.TUTOR));[m
+[32m+[m[32mtutorAssessmentRouter.post('/assessments/:assessmentId/publish', validateParams(assessmentIdSchema), validateBody(publishAssessmentSchema), controller.publishAssessment);[m
+[32m+[m[32mtutorAssessmentRouter.put('/assessments/:assessmentId/schedule', validateParams(assessmentIdSchema), validateBody(assessmentScheduleSchema), controller.updateAssessmentSchedule);[m
+[32m+[m[32mtutorAssessmentRouter.post('/assessments/:assessmentId/unpublish', validateParams(assessmentIdSchema), controller.unpublishAssessment);[m
+[32m+[m
+[32m+[m[32mexport const studentAssessmentReviewRouter = Router();[m
+[32m+[m[32mstudentAssessmentReviewRouter.use(authenticate, requireOrganization, requireRoles(Role.STUDENT));[m
+[32m+[m[32mstudentAssessmentReviewRouter.get('/:assessmentId/review', validateParams(assessmentIdSchema), controller.studentAssessmentReview);[m
+[32m+[m
+ export const superAdminLearningRouter = Router({ mergeParams: true });[m
+ superAdminLearningRouter.use([m
+   authenticate,[m
+[1mdiff --git a/server/src/modules/learning/learning.schemas.ts b/server/src/modules/learning/learning.schemas.ts[m
+[1mindex ce2615a..7302951 100644[m
+[1m--- a/server/src/modules/learning/learning.schemas.ts[m
+[1m+++ b/server/src/modules/learning/learning.schemas.ts[m
+[36m@@ -95,6 +95,56 @@[m [mexport const createQuestionImportSchema = z.object({[m
+ });[m
+ export const questionImportListQuerySchema = z.object({ courseId: z.string().cuid().optional() });[m
+ export const assessmentIdSchema = z.object({ assessmentId: z.string().cuid() });[m
+[32m+[m[32mexport const teacherAssessmentListSchema = z.object({[m
+[32m+[m[32m  courseId: z.string().cuid().optional(),[m
+[32m+[m[32m  kind: z.enum(['MOCK_TEST', 'FINAL_REVIEW']).optional(),[m
+[32m+[m[32m  status: z.enum(['DRAFT', 'PUBLISHED', 'CLOSED']).optional(),[m
+[32m+[m[32m});[m
+[32m+[m[32mexport const createAssessmentFromImportSchema = z.object({[m
+[32m+[m[32m  courseId: z.string().cuid(),[m
+[32m+[m[32m  title: z.string().trim().min(2).max(200),[m
+[32m+[m[32m  kind: z.enum(['MOCK_TEST', 'FINAL_REVIEW']),[m
+[32m+[m[32m  questionImportId: z.string().min(1).max(64),[m
+[32m+[m[32m});[m
+[32m+[m[32mexport const addQuestionImportToAssessmentSchema = z.object({[m
+[32m+[m[32m  questionImportId: z.string().min(1).max(64),[m
+[32m+[m[32m});[m
+[32m+[m[32mexport const studentAssessmentListSchema = z.object({[m
+[32m+[m[32m  type: z.enum(['mock', 'final']).optional(),[m
+[32m+[m[32m  state: z.enum(['upcoming', 'open', 'completed']).optional(),[m
+[32m+[m[32m});[m
+[32m+[m[32mexport const studentAssessmentCourseParamsSchema = z.object({ courseId: z.string().cuid() });[m
+[32m+[m[32mexport const publishAssessmentSchema = z.object({[m
+[32m+[m[32m  title: z.string().trim().min(2).max(200).optional(),[m
+[32m+[m[32m  opensAt: z.iso.datetime().optional(),[m
+[32m+[m[32m  closesAt: z.iso.datetime().optional(),[m
+[32m+[m[32m  durationMinutes: z.number().int().min(1).max(1440).optional(),[m
+[32m+[m[32m}).superRefine((value, context) => {[m
+[32m+[m[32m  const hasSchedule = value.opensAt !== undefined || value.closesAt !== undefined || value.durationMinutes !== undefined;[m
+[32m+[m[32m  if (hasSchedule && (!value.opensAt || !value.closesAt || value.durationMinutes === undefined)) {[m
+[32m+[m[32m    context.addIssue({ code: 'custom', message: 'Opening time, closing time, and duration are required to publish a scheduled test' });[m
+[32m+[m[32m  }[m
+[32m+[m[32m  if (value.opensAt && value.closesAt && value.closesAt <= value.opensAt) {[m
+[32m+[m[32m    context.addIssue({ code: 'custom', message: 'Closing time must be after opening time', path: ['closesAt'] });[m
+[32m+[m[32m  }[m
+[32m+[m[32m  if (value.opensAt && value.closesAt && value.durationMinutes !== undefined &&[m
+[32m+[m[32m      value.durationMinutes * 60_000 > new Date(value.closesAt).getTime() - new Date(value.opensAt).getTime()) {[m
+[32m+[m[32m    context.addIssue({ code: 'custom', message: 'Duration cannot exceed the opening window', path: ['durationMinutes'] });[m
+[32m+[m[32m  }[m
+[32m+[m[32m});[m
+[32m+[m[32mexport const assessmentScheduleSchema = z.object({[m
+[32m+[m[32m  opensAt: z.iso.datetime().optional(),[m
+[32m+[m[32m  closesAt: z.iso.datetime(),[m
+[32m+[m[32m  durationMinutes: z.number().int().min(1).max(1440).optional(),[m
+[32m+[m[32m}).superRefine((value, context) => {[m
+[32m+[m[32m  if (value.opensAt && value.closesAt <= value.opensAt) {[m
+[32m+[m[32m    context.addIssue({ code: 'custom', message: 'Closing time must be after opening time', path: ['closesAt'] });[m
+[32m+[m[32m  }[m
+[32m+[m[32m  if (value.opensAt && value.durationMinutes !== undefined &&[m
+[32m+[m[32m      value.durationMinutes * 60_000 > new Date(value.closesAt).getTime() - new Date(value.opensAt).getTime()) {[m
+[32m+[m[32m    context.addIssue({ code: 'custom', message: 'Duration cannot exceed the opening window', path: ['durationMinutes'] });[m
+[32m+[m[32m  }[m
+[32m+[m[32m});[m
+ export const assessmentQuestionIdSchema = z.object({ assessmentId: z.string().cuid(), questionId: z.string().cuid() });[m
+ export const attemptIdSchema = z.object({ attemptId: z.string().cuid() });[m
+ export const questionImportPageParamsSchema = z.object({[m
+[36m@@ -171,9 +221,32 @@[m [mconst assessmentFields = {[m
+ export const createAssessmentSchema = z.object(assessmentFields).superRefine((value, context) => {[m
+   if (value.passMark > value.totalMarks) context.addIssue({ code: 'custom', message: 'Pass mark cannot exceed total marks', path: ['passMark'] });[m
+   if (value.opensAt && value.closesAt && value.closesAt <= value.opensAt) context.addIssue({ code: 'custom', message: 'Closing time must be after opening time', path: ['closesAt'] });[m
+[32m+[m[32m  if (value.closesAt && !value.opensAt) context.addIssue({ code: 'custom', message: 'An opening time is required when a closing time is set', path: ['opensAt'] });[m
+ });[m
+ [m
+[31m-export const updateAssessmentSchema = z.object(assessmentFields).partial().omit({ courseId: true, questions: true }).refine([m
+[32m+[m[32mexport const updateAssessmentSchema = z.object({[m
+[32m+[m[32m  title: z.string().trim().min(2).max(200).optional(),[m
+[32m+[m[32m  instructions: z.string().trim().max(5000).optional(),[m
+[32m+[m[32m  totalMarks: z.number().int().min(1).max(10000).optional(),[m
+[32m+[m[32m  passMark: z.number().int().min(0).max(10000).optional(),[m
+[32m+[m[32m  durationMinutes: z.number().int().min(1).max(1440).optional(),[m
+[32m+[m[32m  questionImportId: z.string().min(1).max(64).nullable().optional(),[m
+[32m+[m[32m  opensAt: z.iso.datetime().nullable().optional(),[m
+[32m+[m[32m  closesAt: z.iso.datetime().nullable().optional(),[m
+[32m+[m[32m  maxAttempts: z.number().int().min(1).max(20).optional(),[m
+[32m+[m[32m  shuffleQuestions: z.boolean().optional(),[m
+[32m+[m[32m  shuffleOptions: z.boolean().optional(),[m
+[32m+[m[32m  resultReleaseMode: z.enum(['IMMEDIATE', 'MANUAL']).optional(),[m
+[32m+[m[32m  answerReviewAllowed: z.boolean().optional(),[m
+[32m+[m[32m  weight: z.number().positive().nullable().optional(),[m
+[32m+[m[32m  kind: z.enum(['MOCK_TEST', 'FINAL_REVIEW']).optional(),[m
+[32m+[m[32m  sequenceOrder: z.number().int().min(0).max(1000).optional(),[m
+[32m+[m[32m  sequentialUnlock: z.boolean().optional(),[m
+[32m+[m[32m  unlockMode: z.enum(['SUBMIT', 'PASS']).optional(),[m
+[32m+[m[32m  passingPercentage: z.number().int().min(0).max(100).optional(),[m
+[32m+[m[32m  manuallyLocked: z.boolean().optional(),[m
+[32m+[m[32m  finalUnlockMode: z.enum(['ALL_MOCKS_COMPLETED', 'ALL_MOCKS_PASSED', 'MANUAL_APPROVAL']).optional(),[m
+[32m+[m[32m}).refine([m
+   (value) => Object.keys(value).length > 0,[m
+   'Provide at least one field to update',[m
+ );[m
+[1mdiff --git a/server/src/modules/learning/learning.service.ts b/server/src/modules/learning/learning.service.ts[m
+[1mindex eb3fb83..61e0b0d 100644[m
+[1m--- a/server/src/modules/learning/learning.service.ts[m
+[1m+++ b/server/src/modules/learning/learning.service.ts[m
+[36m@@ -65,6 +65,12 @@[m [mfunction assertTeacher(actor: Actor) {[m
+   }[m
+ }[m
+ [m
+[32m+[m[32mfunction assertAssessmentPublisher(actor: Actor) {[m
+[32m+[m[32m  if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.TUTOR) {[m
+[32m+[m[32m    throw new HttpError(403, 'Only the owning Tutor or an organization admin can publish or schedule assessments');[m
+[32m+[m[32m  }[m
+[32m+[m[32m}[m
+[32m+[m
+ async function managedCourse(actor: Actor, courseId: string) {[m
+   assertTeacher(actor);[m
+   const course = await prisma.course.findFirst({[m
+[36m@@ -808,6 +814,8 @@[m [masync function studentAttemptQuestionDocument(actor: Actor, attemptId: string) {[m
+       expiresAt: true,[m
+       assessment: {[m
+         select: {[m
+[32m+[m[32m        opensAt: true,[m
+[32m+[m[32m        closesAt: true,[m
+           courseId: true,[m
+           questionDocument: {[m
+             select: { id: true, organizationId: true, originalName: true, storageKey: true, renderedStorageKey: true, questionOnlyConfirmed: true },[m
+[36m@@ -817,6 +825,7 @@[m [masync function studentAttemptQuestionDocument(actor: Actor, attemptId: string) {[m
+     },[m
+   });[m
+   if (!attempt) throw new HttpError(404, 'Assessment attempt not found');[m
+[32m+[m[32m  assertAssessmentInWindow(attempt.assessment);[m
+   await requireContentAccess({[m
+     organizationId: actor.organizationId,[m
+     userId: actor.userId,[m
+[36m@@ -825,7 +834,7 @@[m [masync function studentAttemptQuestionDocument(actor: Actor, attemptId: string) {[m
+     published: true,[m
+   });[m
+   await expireIfNeeded({ ...attempt, organizationId: actor.organizationId });[m
+[31m-  if (attempt.status !== AssessmentAttemptStatus.IN_PROGRESS || attempt.expiresAt <= new Date()) {[m
+[32m+[m[32m  if (attempt.status !== AssessmentAttemptStatus.IN_PROGRESS || attempt.expiresAt < new Date()) {[m
+     throw new HttpError(409, 'Assessment time has expired or the attempt is no longer active');[m
+   }[m
+   const document = attempt.assessment.questionDocument;[m
+[36m@@ -1034,6 +1043,22 @@[m [masync function managedAssessment(actor: Actor, assessmentId: string) {[m
+   return assessment;[m
+ }[m
+ [m
+[32m+[m[32mfunction assertAssessmentInWindow([m
+[32m+[m[32m  assessment: { opensAt: Date | null; closesAt: Date | null },[m
+[32m+[m[32m  now = new Date(),[m
+[32m+[m[32m) {[m
+[32m+[m[32m  if (assessment.opensAt && now < assessment.opensAt) throw new HttpError(403, 'Assessment has not opened yet');[m
+[32m+[m[32m  if (assessment.closesAt && now > assessment.closesAt) throw new HttpError(403, 'Assessment is closed');[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction formatAssessmentTimeInIst(value: Date) {[m
+[32m+[m[32m  return new Intl.DateTimeFormat('en-IN', {[m
+[32m+[m[32m    timeZone: 'Asia/Kolkata',[m
+[32m+[m[32m    dateStyle: 'medium',[m
+[32m+[m[32m    timeStyle: 'short',[m
+[32m+[m[32m  }).format(value);[m
+[32m+[m[32m}[m
+[32m+[m
+ async function getAssessmentProgress([m
+   organizationId: string,[m
+   courseId: string,[m
+[36m@@ -1079,7 +1104,7 @@[m [masync function isAssessmentUnlocked([m
+         organizationId,[m
+         courseId,[m
+         kind: AssessmentKind.MOCK_TEST,[m
+[31m-        status: AssessmentStatus.PUBLISHED,[m
+[32m+[m[32m        status: { in: [AssessmentStatus.PUBLISHED, AssessmentStatus.CLOSED] },[m
+         manuallyLocked: false,[m
+       },[m
+       select: { id: true, passMark: true, totalMarks: true },[m
+[36m@@ -1143,11 +1168,17 @@[m [masync function isAssessmentUnlocked([m
+   return true;[m
+ }[m
+ [m
+[31m-export async function listAssessments(actor: Actor) {[m
+[32m+[m[32mexport async function listAssessments([m
+[32m+[m[32m  actor: Actor,[m
+[32m+[m[32m  filters: { courseId?: string; kind?: AssessmentKind; status?: AssessmentStatus } = {},[m
+[32m+[m[32m) {[m
+   assertTeacher(actor);[m
+   const items = await prisma.assessment.findMany({[m
+     where: {[m
+       organizationId: actor.organizationId,[m
+[32m+[m[32m      ...(filters.courseId ? { courseId: filters.courseId } : {}),[m
+[32m+[m[32m      ...(filters.kind ? { kind: filters.kind } : {}),[m
+[32m+[m[32m      ...(filters.status ? { status: filters.status } : {}),[m
+       ...(actor.role === Role.TUTOR ? {[m
+         createdById: actor.userId,[m
+         course: { instructors: { some: { instructorId: actor.userId } } },[m
+[36m@@ -1163,6 +1194,166 @@[m [mexport async function listAssessments(actor: Actor) {[m
+   return items;[m
+ }[m
+ [m
+[32m+[m[32mfunction importedAssessmentQuestions(questions: Prisma.JsonValue): ImportedQuestionDraft[] {[m
+[32m+[m[32m  return z.array(importedQuestionDraftSchema).min(1).max(100).parse(questions);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction questionDataFromImport(question: ImportedQuestionDraft, index: number) {[m
+[32m+[m[32m  return {[m
+[32m+[m[32m    type: question.type,[m
+[32m+[m[32m    prompt: question.prompt,[m
+[32m+[m[32m    options: question.options ?? null,[m
+[32m+[m[32m    correctAnswer: question.correctAnswer ?? '',[m
+[32m+[m[32m    topic: question.topic,[m
+[32m+[m[32m    difficulty: question.difficulty,[m
+[32m+[m[32m    marks: question.marks,[m
+[32m+[m[32m    explanation: question.explanation ?? null,[m
+[32m+[m[32m    order: index,[m
+[32m+[m[32m  };[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mexport async function createAssessmentFromQuestionImport([m
+[32m+[m[32m  actor: Actor,[m
+[32m+[m[32m  input: { courseId: string; title: string; kind: AssessmentKind; questionImportId: string },[m
+[32m+[m[32m) {[m
+[32m+[m[32m  assertAssessmentPublisher(actor);[m
+[32m+[m[32m  await managedCourse(actor, input.courseId);[m
+[32m+[m[32m  const questionImport = await prisma.practiceQuestionImport.findFirst({[m
+[32m+[m[32m    where: {[m
+[32m+[m[32m      id: input.questionImportId,[m
+[32m+[m[32m      organizationId: actor.organizationId,[m
+[32m+[m[32m      courseId: input.courseId,[m
+[32m+[m[32m      assessmentId: null,[m
+[32m+[m[32m      status: PracticeQuestionImportStatus.DRAFT,[m
+[32m+[m[32m      questionOnlyConfirmed: true,[m
+[32m+[m[32m      ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),[m
+[32m+[m[32m    },[m
+[32m+[m[32m  });[m
+[32m+[m[32m  if (!questionImport) throw new HttpError(404, 'Confirmed question document not found for this course');[m
+[32m+[m[32m  const questions = importedAssessmentQuestions(questionImport.questions);[m
+[32m+[m[32m  const totalMarks = questions.reduce((sum, question) => sum + question.marks, 0);[m
+[32m+[m[32m  if (totalMarks > 10000) throw new HttpError(400, 'Imported questions exceed the assessment mark limit');[m
+[32m+[m
+[32m+[m[32m  return prisma.$transaction(async (tx) => {[m
+[32m+[m[32m    const assessment = await tx.assessment.create({[m
+[32m+[m[32m      data: {[m
+[32m+[m[32m        organizationId: actor.organizationId,[m
+[32m+[m[32m        courseId: input.courseId,[m
+[32m+[m[32m        createdById: actor.userId,[m
+[32m+[m[32m        title: input.title,[m
+[32m+[m[32m        instructions: '',[m
+[32m+[m[32m        totalMarks,[m
+[32m+[m[32m        passMark: Math.ceil(totalMarks / 2),[m
+[32m+[m[32m        durationMinutes: 30,[m
+[32m+[m[32m        kind: input.kind,[m
+[32m+[m[32m      },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    const claimedImport = await tx.practiceQuestionImport.updateMany({[m
+[32m+[m[32m      where: {[m
+[32m+[m[32m        id: questionImport.id,[m
+[32m+[m[32m        organizationId: actor.organizationId,[m
+[32m+[m[32m        courseId: input.courseId,[m
+[32m+[m[32m        assessmentId: null,[m
+[32m+[m[32m        status: PracticeQuestionImportStatus.DRAFT,[m
+[32m+[m[32m        questionOnlyConfirmed: true,[m
+[32m+[m[32m        ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),[m
+[32m+[m[32m      },[m
+[32m+[m[32m      data: { assessmentId: assessment.id },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    if (claimedImport.count !== 1) throw new HttpError(409, 'The question upload has already been attached to another test');[m
+[32m+[m[32m    await tx.assessmentQuestion.createMany({[m
+[32m+[m[32m      data: questions.map((question, index) => ({[m
+[32m+[m[32m        organizationId: actor.organizationId,[m
+[32m+[m[32m        assessmentId: assessment.id,[m
+[32m+[m[32m        ...questionDataFromImport(question, index),[m
+[32m+[m[32m        options: question.options == null ? Prisma.DbNull : json(question.options),[m
+[32m+[m[32m        correctAnswer: json(question.correctAnswer ?? ''),[m
+[32m+[m[32m      })),[m
+[32m+[m[32m    });[m
+[32m+[m[32m    await audit(tx, actor, 'ASSESSMENT_CREATED', 'Assessment', assessment.id, {[m
+[32m+[m[32m      courseId: input.courseId,[m
+[32m+[m[32m      questionCount: questions.length,[m
+[32m+[m[32m      questionImportId: questionImport.id,[m
+[32m+[m[32m    });[m
+[32m+[m[32m    return tx.assessment.findUniqueOrThrow({[m
+[32m+[m[32m      where: { id: assessment.id },[m
+[32m+[m[32m      include: {[m
+[32m+[m[32m        questions: { orderBy: { order: 'asc' } },[m
+[32m+[m[32m        course: { select: { id: true, code: true, title: true } },[m
+[32m+[m[32m        questionDocument: { select: { id: true, originalName: true, mimeType: true, questionOnlyConfirmed: true } },[m
+[32m+[m[32m        _count: { select: { questions: true, attempts: true } },[m
+[32m+[m[32m      },[m
+[32m+[m[32m    });[m
+[32m+[m[32m  });[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mexport async function addQuestionImportToAssessment(actor: Actor, assessmentId: string, questionImportId: string) {[m
+[32m+[m[32m  assertAssessmentPublisher(actor);[m
+[32m+[m[32m  const assessment = await managedAssessment(actor, assessmentId);[m
+[32m+[m[32m  if (assessment.status !== AssessmentStatus.DRAFT) throw new HttpError(409, 'Questions can only be added to a draft assessment');[m
+[32m+[m[32m  if (assessment.questionDocument && assessment.questionDocument.id !== questionImportId) {[m
+[32m+[m[32m    throw new HttpError(409, 'This assessment already has a question document attached');[m
+[32m+[m[32m  }[m
+[32m+[m[32m  const questionImport = await prisma.practiceQuestionImport.findFirst({[m
+[32m+[m[32m    where: {[m
+[32m+[m[32m      id: questionImportId,[m
+[32m+[m[32m      organizationId: actor.organizationId,[m
+[32m+[m[32m      courseId: assessment.courseId,[m
+[32m+[m[32m      assessmentId: null,[m
+[32m+[m[32m      status: PracticeQuestionImportStatus.DRAFT,[m
+[32m+[m[32m      questionOnlyConfirmed: true,[m
+[32m+[m[32m      ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),[m
+[32m+[m[32m    },[m
+[32m+[m[32m  });[m
+[32m+[m[32m  if (!questionImport) throw new HttpError(404, 'Confirmed question document not found for this course');[m
+[32m+[m[32m  const questions = importedAssessmentQuestions(questionImport.questions);[m
+[32m+[m[32m  const totalMarks = assessment.questions.reduce((sum, question) => sum + question.marks, 0) +[m
+[32m+[m[32m    questions.reduce((sum, question) => sum + question.marks, 0);[m
+[32m+[m[32m  if (totalMarks > 10000) throw new HttpError(400, 'Imported questions exceed the assessment mark limit');[m
+[32m+[m
+[32m+[m[32m  return prisma.$transaction(async (tx) => {[m
+[32m+[m[32m    const claimedImport = await tx.practiceQuestionImport.updateMany({[m
+[32m+[m[32m      where: {[m
+[32m+[m[32m        id: questionImport.id,[m
+[32m+[m[32m        organizationId: actor.organizationId,[m
+[32m+[m[32m        courseId: assessment.courseId,[m
+[32m+[m[32m        assessmentId: null,[m
+[32m+[m[32m        status: PracticeQuestionImportStatus.DRAFT,[m
+[32m+[m[32m        questionOnlyConfirmed: true,[m
+[32m+[m[32m        ...(actor.role === Role.TUTOR ? { createdById: actor.userId } : {}),[m
+[32m+[m[32m      },[m
+[32m+[m[32m      data: { assessmentId: assessment.id },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    if (claimedImport.count !== 1) throw new HttpError(409, 'The question upload has already been attached to another test');[m
+[32m+[m[32m    await tx.assessmentQuestion.createMany({[m
+[32m+[m[32m      data: questions.map((question, index) => ({[m
+[32m+[m[32m        organizationId: actor.organizationId,[m
+[32m+[m[32m        assessmentId: assessment.id,[m
+[32m+[m[32m        ...questionDataFromImport(question, assessment.questions.length + index),[m
+[32m+[m[32m        options: question.options == null ? Prisma.DbNull : json(question.options),[m
+[32m+[m[32m        correctAnswer: json(question.correctAnswer ?? ''),[m
+[32m+[m[32m      })),[m
+[32m+[m[32m    });[m
+[32m+[m[32m    await tx.assessment.update({[m
+[32m+[m[32m      where: { id: assessment.id },[m
+[32m+[m[32m      data: { totalMarks, passMark: Math.min(assessment.passMark, totalMarks) },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    await audit(tx, actor, 'ASSESSMENT_QUESTIONS_IMPORTED', 'Assessment', assessment.id, {[m
+[32m+[m[32m      questionCount: questions.length,[m
+[32m+[m[32m      questionImportId: questionImport.id,[m
+[32m+[m[32m    });[m
+[32m+[m[32m    return tx.assessment.findUniqueOrThrow({[m
+[32m+[m[32m      where: { id: assessment.id },[m
+[32m+[m[32m      include: {[m
+[32m+[m[32m        questions: { orderBy: { order: 'asc' } },[m
+[32m+[m[32m        course: { select: { id: true, code: true, title: true } },[m
+[32m+[m[32m        questionDocument: { select: { id: true, originalName: true, mimeType: true, questionOnlyConfirmed: true } },[m
+[32m+[m[32m        _count: { select: { questions: true, attempts: true } },[m
+[32m+[m[32m      },[m
+[32m+[m[32m    });[m
+[32m+[m[32m  });[m
+[32m+[m[32m}[m
+[32m+[m
+ export async function getAssessment(actor: Actor, assessmentId: string) {[m
+   return managedAssessment(actor, assessmentId);[m
+ }[m
+[36m@@ -1241,7 +1432,56 @@[m [mexport async function createAssessment(actor: Actor, input: AssessmentInput & {[m
+ [m
+ export async function updateAssessment(actor: Actor, assessmentId: string, input: AssessmentInput) {[m
+   const assessment = await managedAssessment(actor, assessmentId);[m
+[31m-  if (assessment.status !== AssessmentStatus.DRAFT) throw new HttpError(409, 'Only draft assessments can be changed');[m
+[32m+[m[32m  if (assessment.status !== AssessmentStatus.DRAFT) {[m
+[32m+[m[32m    assertAssessmentPublisher(actor);[m
+[32m+[m[32m    if (assessment.status !== AssessmentStatus.PUBLISHED) throw new HttpError(409, 'Only scheduled published assessments can be changed');[m
+[32m+[m[32m    const changedFields = Object.keys(input);[m
+[32m+[m[32m    if (!changedFields.length || changedFields.some((field) => field !== 'opensAt' && field !== 'closesAt')) {[m
+[32m+[m[32m      throw new HttpError(409, 'Published assessments can only have their schedule changed');[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    const now = new Date();[m
+[32m+[m[32m    const hasOpened = !assessment.opensAt || assessment.opensAt <= now;[m
+[32m+[m[32m    let data: Prisma.AssessmentUpdateInput;[m
+[32m+[m[32m    if (hasOpened) {[m
+[32m+[m[32m      if (changedFields.length !== 1 || input.closesAt === undefined) {[m
+[32m+[m[32m        throw new HttpError(409, 'After an assessment opens, only its closing time can be extended');[m
+[32m+[m[32m      }[m
+[32m+[m[32m      const nextClosesAt = input.closesAt ? new Date(input.closesAt) : null;[m
+[32m+[m[32m      if (!assessment.closesAt || !nextClosesAt || nextClosesAt <= assessment.closesAt) {[m
+[32m+[m[32m        throw new HttpError(400, 'The closing time can only be extended after the assessment opens');[m
+[32m+[m[32m      }[m
+[32m+[m[32m      data = { closesAt: nextClosesAt };[m
+[32m+[m[32m    } else {[m
+[32m+[m[32m      const nextOpensAt = input.opensAt === undefined[m
+[32m+[m[32m        ? assessment.opensAt[m
+[32m+[m[32m        : input.opensAt ? new Date(input.opensAt) : null;[m
+[32m+[m[32m      const nextClosesAt = input.closesAt === undefined[m
+[32m+[m[32m        ? assessment.closesAt[m
+[32m+[m[32m        : input.closesAt ? new Date(input.closesAt) : null;[m
+[32m+[m[32m      if (!nextOpensAt || nextOpensAt <= now) throw new HttpError(400, 'Opens at must be in the future');[m
+[32m+[m[32m      if (nextClosesAt && nextClosesAt <= nextOpensAt) throw new HttpError(400, 'Closes at must be after opens at');[m
+[32m+[m[32m      data = { opensAt: nextOpensAt, closesAt: nextClosesAt };[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    return prisma.$transaction(async (tx) => {[m
+[32m+[m[32m      const updated = await tx.assessment.update({[m
+[32m+[m[32m        where: { id: assessment.id },[m
+[32m+[m[32m        data,[m
+[32m+[m[32m        include: {[m
+[32m+[m[32m          questions: { orderBy: { order: 'asc' } },[m
+[32m+[m[32m          course: { select: { id: true, code: true, title: true } },[m
+[32m+[m[32m          questionDocument: { select: { id: true, originalName: true, mimeType: true, questionOnlyConfirmed: true } },[m
+[32m+[m[32m        },[m
+[32m+[m[32m      });[m
+[32m+[m[32m      await audit(tx, actor, 'ASSESSMENT_SCHEDULE_UPDATED', 'Assessment', assessment.id, {[m
+[32m+[m[32m        changedFields,[m
+[32m+[m[32m        opensAt: updated.opensAt,[m
+[32m+[m[32m        closesAt: updated.closesAt,[m
+[32m+[m[32m      });[m
+[32m+[m[32m      return updated;[m
+[32m+[m[32m    });[m
+[32m+[m[32m  }[m
+   const data = assessmentData(input);[m
+   const totalMarks = input.totalMarks ?? assessment.totalMarks;[m
+   if (input.passMark !== undefined && input.passMark > totalMarks) throw new HttpError(400, 'Pass mark cannot exceed total marks');[m
+[36m@@ -1404,17 +1644,53 @@[m [mexport async function reopenAssessment(actor: Actor, assessmentId: string) {[m
+     return tx.assessment.findUniqueOrThrow({ where: { id: assessmentId } });[m
+   });[m
+ }[m
+[31m-export async function publishAssessment(actor: Actor, assessmentId: string) {[m
+[32m+[m[32mexport async function publishAssessment([m
+[32m+[m[32m  actor: Actor,[m
+[32m+[m[32m  assessmentId: string,[m
+[32m+[m[32m  input: { title?: string; opensAt?: string; closesAt?: string; durationMinutes?: number } = {},[m
+[32m+[m[32m) {[m
+[32m+[m[32m  assertAssessmentPublisher(actor);[m
+   const assessment = await managedAssessment(actor, assessmentId);[m
+   if (assessment.status !== AssessmentStatus.DRAFT) throw new HttpError(409, 'Only drafts can be published');[m
+   if (!assessment.questions.length) throw new HttpError(400, 'Add at least one question before publishing');[m
+[32m+[m[32m  const opensAt = input.opensAt ? new Date(input.opensAt) : assessment.opensAt;[m
+[32m+[m[32m  const closesAt = input.closesAt ? new Date(input.closesAt) : assessment.closesAt;[m
+[32m+[m[32m  const durationMinutes = input.durationMinutes ?? assessment.durationMinutes;[m
+[32m+[m[32m  const title = input.title ?? assessment.title;[m
+[32m+[m[32m  for (const [index, question] of assessment.questions.entries()) {[m
+[32m+[m[32m    const validated = questionSchema.safeParse({ ...question, courseId: assessment.courseId });[m
+[32m+[m[32m    if (!validated.success) {[m
+[32m+[m[32m      const detail = validated.error.issues[0]?.message ?? 'Question data is incomplete';[m
+[32m+[m[32m      throw new HttpError(400, `Question ${index + 1} is incomplete: ${detail}`);[m
+[32m+[m[32m    }[m
+[32m+[m[32m  }[m
+[32m+[m[32m  if (input.opensAt || input.closesAt || input.durationMinutes !== undefined) {[m
+[32m+[m[32m    if (!opensAt || !closesAt || input.durationMinutes === undefined) {[m
+[32m+[m[32m      throw new HttpError(400, 'Opening time, closing time, and duration are required to publish a scheduled test');[m
+[32m+[m[32m    }[m
+[32m+[m[32m  }[m
+[32m+[m[32m  if (opensAt && opensAt <= new Date()) throw new HttpError(400, 'Opens at must be in the future');[m
+[32m+[m[32m  if (closesAt && (!opensAt || closesAt <= opensAt)) {[m
+[32m+[m[32m    throw new HttpError(400, 'Closes at must be after opens at');[m
+[32m+[m[32m  }[m
+[32m+[m[32m  if (opensAt && closesAt && durationMinutes * 60_000 > closesAt.getTime() - opensAt.getTime()) {[m
+[32m+[m[32m    throw new HttpError(400, 'Duration cannot exceed the opening window');[m
+[32m+[m[32m  }[m
+   const total = assessment.questions.reduce((sum, question) => sum + question.marks, 0);[m
+   if (total !== assessment.totalMarks || assessment.passMark > total) throw new HttpError(400, 'Question marks must equal total marks and include the pass mark');[m
+   const snapshot = assessment.questions.map(questionSnapshot);[m
+   const result = await prisma.$transaction(async (tx) => {[m
+     const result = await tx.assessment.update({[m
+       where: { id: assessment.id },[m
+[31m-      data: { status: AssessmentStatus.PUBLISHED, publishedSnapshot: json(snapshot) },[m
+[32m+[m[32m      data: {[m
+[32m+[m[32m        title,[m
+[32m+[m[32m        durationMinutes,[m
+[32m+[m[32m        opensAt,[m
+[32m+[m[32m        closesAt,[m
+[32m+[m[32m        status: AssessmentStatus.PUBLISHED,[m
+[32m+[m[32m        publishedSnapshot: json(snapshot),[m
+[32m+[m[32m        publishedAt: new Date(),[m
+[32m+[m[32m      },[m
+     });[m
+     if (assessment.kind === AssessmentKind.MOCK_TEST && assessment.sequenceOrder <= 0) {[m
+       const students = await tx.enrollment.findMany({[m
+[36m@@ -1451,14 +1727,79 @@[m [mexport async function publishAssessment(actor: Actor, assessmentId: string) {[m
+   });[m
+   await notifyAfterCommit(() => notifyCourseStudents(actor.organizationId, assessment.courseId, {[m
+     type: NotificationType.ASSESSMENT_PUBLISHED,[m
+[31m-    title: 'New assessment available',[m
+[31m-    body: `${assessment.title} is ready for you.`,[m
+[32m+[m[32m    title: opensAt[m
+[32m+[m[32m      ? `${title} scheduled on ${formatAssessmentTimeInIst(opensAt)}`[m
+[32m+[m[32m      : 'New assessment available',[m
+[32m+[m[32m    body: opensAt[m
+[32m+[m[32m      ? `${title} opens at ${formatAssessmentTimeInIst(opensAt)}.`[m
+[32m+[m[32m      : `${title} is ready for you.`,[m
+     link: `/student/courses/${assessment.courseId}/assessments`,[m
+[31m-    dedupeKey: `assessment:${assessment.id}:published`,[m
+[32m+[m[32m    dedupeKey: `assessment:${assessment.id}:published:${result.publishedAt?.toISOString() ?? 'legacy'}`,[m
+   }), 'assessment publication');[m
+   return result;[m
+ }[m
+ [m
+[32m+[m[32mexport async function updateAssessmentSchedule([m
+[32m+[m[32m  actor: Actor,[m
+[32m+[m[32m  assessmentId: string,[m
+[32m+[m[32m  input: { opensAt?: string; closesAt: string; durationMinutes?: number },[m
+[32m+[m[32m) {[m
+[32m+[m[32m  assertAssessmentPublisher(actor);[m
+[32m+[m[32m  const assessment = await managedAssessment(actor, assessmentId);[m
+[32m+[m[32m  if (assessment.status !== AssessmentStatus.PUBLISHED || !assessment.opensAt) {[m
+[32m+[m[32m    throw new HttpError(409, 'Only a published, scheduled test can be rescheduled');[m
+[32m+[m[32m  }[m
+[32m+[m[32m  const now = new Date();[m
+[32m+[m[32m  const closesAt = new Date(input.closesAt);[m
+[32m+[m[32m  const hasOpened = now >= assessment.opensAt;[m
+[32m+[m[32m  let data: { opensAt?: Date; closesAt: Date; durationMinutes?: number };[m
+[32m+[m[32m  if (hasOpened) {[m
+[32m+[m[32m    if (input.opensAt !== undefined || input.durationMinutes !== undefined) {[m
+[32m+[m[32m      throw new HttpError(409, 'After a test opens, only its closing time can be extended');[m
+[32m+[m[32m    }[m
+[32m+[m[32m    if (!assessment.closesAt || closesAt <= assessment.closesAt || closesAt <= now) {[m
+[32m+[m[32m      throw new HttpError(400, 'The close time must be extended to a future time');[m
+[32m+[m[32m    }[m
+[32m+[m[32m    data = { closesAt };[m
+[32m+[m[32m  } else {[m
+[32m+[m[32m    if (!input.opensAt || input.durationMinutes === undefined) {[m
+[32m+[m[32m      throw new HttpError(400, 'Opening time, closing time, and duration are required before the test opens');[m
+[32m+[m[32m    }[m
+[32m+[m[32m    const opensAt = new Date(input.opensAt);[m
+[32m+[m[32m    if (opensAt <= now) throw new HttpError(400, 'Opens at must be in the future');[m
+[32m+[m[32m    if (closesAt <= opensAt) throw new HttpError(400, 'Closes at must be after opens at');[m
+[32m+[m[32m    if (input.durationMinutes * 60_000 > closesAt.getTime() - opensAt.getTime()) {[m
+[32m+[m[32m      throw new HttpError(400, 'Duration cannot exceed the opening window');[m
+[32m+[m[32m    }[m
+[32m+[m[32m    data = { opensAt, closesAt, durationMinutes: input.durationMinutes };[m
+[32m+[m[32m  }[m
+[32m+[m[32m  return prisma.$transaction(async (tx) => {[m
+[32m+[m[32m    const updated = await tx.assessment.update({ where: { id: assessment.id }, data });[m
+[32m+[m[32m    await audit(tx, actor, 'ASSESSMENT_SCHEDULE_UPDATED', 'Assessment', assessment.id, {[m
+[32m+[m[32m      opensAt: updated.opensAt?.toISOString() ?? null,[m
+[32m+[m[32m      closesAt: updated.closesAt?.toISOString() ?? null,[m
+[32m+[m[32m      durationMinutes: updated.durationMinutes,[m
+[32m+[m[32m    });[m
+[32m+[m[32m    return updated;[m
+[32m+[m[32m  });[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mexport async function unpublishAssessment(actor: Actor, assessmentId: string) {[m
+[32m+[m[32m  assertAssessmentPublisher(actor);[m
+[32m+[m[32m  const assessment = await managedAssessment(actor, assessmentId);[m
+[32m+[m[32m  if (assessment.status !== AssessmentStatus.PUBLISHED || !assessment.opensAt || assessment.opensAt <= new Date()) {[m
+[32m+[m[32m    throw new HttpError(409, 'An assessment can only be unpublished before it opens');[m
+[32m+[m[32m  }[m
+[32m+[m[32m  return prisma.$transaction(async (tx) => {[m
+[32m+[m[32m    const updated = await tx.assessment.update({[m
+[32m+[m[32m      where: { id: assessment.id },[m
+[32m+[m[32m      data: { status: AssessmentStatus.DRAFT, publishedSnapshot: Prisma.DbNull, publishedAt: null },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    await audit(tx, actor, 'ASSESSMENT_UNPUBLISHED', 'Assessment', assessment.id);[m
+[32m+[m[32m    return updated;[m
+[32m+[m[32m  });[m
+[32m+[m[32m}[m
+[32m+[m
+ export async function duplicateAssessment(actor: Actor, assessmentId: string) {[m
+   const original = await managedAssessment(actor, assessmentId);[m
+   return createAssessment(actor, {[m
+[36m@@ -1819,7 +2160,7 @@[m [mexport async function practiceHistory(actor: Actor, courseId?: string) {[m
+   }));[m
+ }[m
+ [m
+[31m-export async function studentAssessments(actor: Actor, courseId?: string) {[m
+[32m+[m[32mexport async function studentAssessments(actor: Actor, courseId?: string, includeSubmittedScores = false) {[m
+   if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');[m
+   const now = new Date();[m
+   const enrollments = await prisma.enrollment.findMany({[m
+[36m@@ -1836,13 +2177,21 @@[m [mexport async function studentAssessments(actor: Actor, courseId?: string) {[m
+     throw new HttpError(404, 'Course enrollment not found');[m
+   }[m
+   return prisma.assessment.findMany({[m
+[31m-    where: { organizationId: actor.organizationId, courseId: courseId ?? { in: enrollments.map(({ courseId }) => courseId) }, status: { in: [AssessmentStatus.PUBLISHED, AssessmentStatus.CLOSED] } },[m
+[32m+[m[32m    where: {[m
+[32m+[m[32m      organizationId: actor.organizationId,[m
+[32m+[m[32m      courseId: courseId ?? { in: enrollments.map(({ courseId }) => courseId) },[m
+[32m+[m[32m      status: AssessmentStatus.PUBLISHED,[m
+[32m+[m[32m      course: {[m
+[32m+[m[32m        organizationId: actor.organizationId,[m
+[32m+[m[32m        enrollments: { some: { organizationId: actor.organizationId, studentId: actor.userId, status: EnrollmentStatus.ACTIVE } },[m
+[32m+[m[32m      },[m
+[32m+[m[32m    },[m
+     select: {[m
+       id: true, title: true, status: true, instructions: true, totalMarks: true, passMark: true, durationMinutes: true, opensAt: true, closesAt: true, maxAttempts: true,[m
+       resultReleaseMode: true, resultsReleasedAt: true,[m
+       kind: true, sequenceOrder: true, sequentialUnlock: true, unlockMode: true, passingPercentage: true, manuallyLocked: true, finalUnlockMode: true,[m
+       course: { select: { id: true, title: true, code: true } },[m
+[31m-      attempts: { where: { organizationId: actor.organizationId, studentId: actor.userId }, select: { id: true, status: true, submittedAt: true, score: true, passed: true }, orderBy: { startedAt: 'desc' } },[m
+[32m+[m[32m      attempts: { where: { organizationId: actor.organizationId, studentId: actor.userId }, select: { id: true, status: true, startedAt: true, submittedAt: true, score: true, percentage: true, passed: true }, orderBy: { startedAt: 'desc' } },[m
+     },[m
+     orderBy: [{ opensAt: 'asc' }, { createdAt: 'desc' }],[m
+   }).then(async (items) => Promise.all(items.map(async (item) => ({[m
+[36m@@ -1862,12 +2211,54 @@[m [mexport async function studentAssessments(actor: Actor, courseId?: string) {[m
+     }),[m
+     attempts: item.attempts.map((attempt) => ({[m
+       ...attempt,[m
+[31m-      score: item.resultReleaseMode === ResultReleaseMode.IMMEDIATE || item.resultsReleasedAt ? attempt.score : null,[m
+[32m+[m[32m      score: includeSubmittedScores && attempt.status !== AssessmentAttemptStatus.IN_PROGRESS[m
+[32m+[m[32m        ? attempt.score[m
+[32m+[m[32m        : item.resultReleaseMode === ResultReleaseMode.IMMEDIATE || item.resultsReleasedAt ? attempt.score : null,[m
+[32m+[m[32m      percentage: includeSubmittedScores && attempt.status !== AssessmentAttemptStatus.IN_PROGRESS[m
+[32m+[m[32m        ? attempt.percentage[m
+[32m+[m[32m        : item.resultReleaseMode === ResultReleaseMode.IMMEDIATE || item.resultsReleasedAt ? attempt.percentage : null,[m
+     })),[m
+[31m-    availability: item.status === AssessmentStatus.CLOSED || (item.closesAt && item.closesAt <= now) ? 'CLOSED' : item.opensAt && item.opensAt > now ? 'UPCOMING' : 'OPEN',[m
+[32m+[m[32m    availability: item.status === AssessmentStatus.CLOSED || (item.closesAt && item.closesAt < now)[m
+[32m+[m[32m      ? 'CLOSED'[m
+[32m+[m[32m      : item.opensAt && item.opensAt > now ? 'UPCOMING' : 'OPEN',[m
+   }))));[m
+ }[m
+ [m
+[32m+[m[32mexport async function studentCourseAssessments([m
+[32m+[m[32m  actor: Actor,[m
+[32m+[m[32m  courseId: string,[m
+[32m+[m[32m  filters: { type?: 'mock' | 'final'; state?: 'upcoming' | 'open' | 'completed' },[m
+[32m+[m[32m) {[m
+[32m+[m[32m  if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');[m
+[32m+[m[32m  const enrollment = await prisma.enrollment.findFirst({[m
+[32m+[m[32m    where: {[m
+[32m+[m[32m      organizationId: actor.organizationId,[m
+[32m+[m[32m      courseId,[m
+[32m+[m[32m      studentId: actor.userId,[m
+[32m+[m[32m      status: EnrollmentStatus.ACTIVE,[m
+[32m+[m[32m      course: { organizationId: actor.organizationId, status: 'PUBLISHED' },[m
+[32m+[m[32m    },[m
+[32m+[m[32m    select: { id: true },[m
+[32m+[m[32m  });[m
+[32m+[m[32m  if (!enrollment) throw new HttpError(403, 'An active enrollment in this course is required');[m
+[32m+[m
+[32m+[m[32m  const serverNow = new Date();[m
+[32m+[m[32m  const assessments = await studentAssessments(actor, courseId, true);[m
+[32m+[m[32m  const filtered = assessments.filter((assessment) => {[m
+[32m+[m[32m    if (filters.type && assessment.kind !== (filters.type === 'mock' ? AssessmentKind.MOCK_TEST : AssessmentKind.FINAL_REVIEW)) return false;[m
+[32m+[m[32m    if (!filters.state) return true;[m
+[32m+[m[32m    const hasSubmittedAttempt = assessment.attempts.some((attempt) => attempt.status !== AssessmentAttemptStatus.IN_PROGRESS);[m
+[32m+[m[32m    const state = assessment.status === AssessmentStatus.CLOSED || hasSubmittedAttempt ||[m
+[32m+[m[32m        Boolean(assessment.closesAt && assessment.closesAt < serverNow)[m
+[32m+[m[32m      ? 'completed'[m
+[32m+[m[32m      : assessment.opensAt && assessment.opensAt > serverNow[m
+[32m+[m[32m        ? 'upcoming'[m
+[32m+[m[32m        : 'open';[m
+[32m+[m[32m    return state === filters.state;[m
+[32m+[m[32m  });[m
+[32m+[m[32m  return { serverNow: serverNow.toISOString(), assessments: filtered };[m
+[32m+[m[32m}[m
+[32m+[m
+ export async function listAssessmentProgress(actor: Actor, courseId?: string, studentId?: string) {[m
+   assertTeacher(actor);[m
+   if (courseId) await managedCourse(actor, courseId);[m
+[36m@@ -2232,21 +2623,25 @@[m [masync function submitAttempt(organizationId: string, attemptId: string, status:[m
+ }[m
+ [m
+ async function expireIfNeeded(attempt: { id: string; expiresAt: Date; organizationId: string; status: AssessmentAttemptStatus }) {[m
+[31m-  if (attempt.status === AssessmentAttemptStatus.IN_PROGRESS && attempt.expiresAt <= new Date()) {[m
+[32m+[m[32m  if (attempt.status === AssessmentAttemptStatus.IN_PROGRESS && attempt.expiresAt < new Date()) {[m
+     await submitAttempt(attempt.organizationId, attempt.id, AssessmentAttemptStatus.EXPIRED);[m
+   }[m
+ }[m
+ [m
+[31m-async function safeAttempt(attemptId: string, organizationId: string, studentId: string) {[m
+[32m+[m[32masync function safeAttempt(attemptId: string, organizationId: string, studentId: string, enforceWindow = true) {[m
+   const attempt = await prisma.assessmentAttempt.findFirst({[m
+     where: { id: attemptId, organizationId, studentId },[m
+     include: { answers: true, assessment: { select: {[m
+       id: true, courseId: true, title: true, totalMarks: true, passMark: true, resultReleaseMode: true,[m
+[31m-      answerReviewAllowed: true, resultsReleasedAt: true,[m
+[32m+[m[32m      answerReviewAllowed: true, resultsReleasedAt: true, opensAt: true, closesAt: true,[m
+       questionDocument: { select: { id: true, originalName: true, questionOnlyConfirmed: true } },[m
+     } } },[m
+   });[m
+   if (!attempt) throw new HttpError(404, 'Assessment attempt not found');[m
+[32m+[m[32m  if (enforceWindow) assertAssessmentInWindow(attempt.assessment);[m
+[32m+[m[32m  else if (attempt.status === AssessmentAttemptStatus.IN_PROGRESS && attempt.assessment.closesAt && attempt.assessment.closesAt < new Date()) {[m
+[32m+[m[32m    await submitAttempt(organizationId, attempt.id, AssessmentAttemptStatus.EXPIRED);[m
+[32m+[m[32m  }[m
+   await requireContentAccess({[m
+     organizationId,[m
+     userId: studentId,[m
+[36m@@ -2259,7 +2654,7 @@[m [masync function safeAttempt(attemptId: string, organizationId: string, studentId:[m
+     where: { id: attemptId, organizationId, studentId },[m
+     include: { answers: true, assessment: { select: {[m
+       id: true, courseId: true, title: true, totalMarks: true, passMark: true, resultReleaseMode: true,[m
+[31m-      answerReviewAllowed: true, resultsReleasedAt: true,[m
+[32m+[m[32m      answerReviewAllowed: true, resultsReleasedAt: true, opensAt: true, closesAt: true,[m
+       questionDocument: { select: { id: true, originalName: true, questionOnlyConfirmed: true } },[m
+     } } },[m
+   });[m
+[36m@@ -2299,10 +2694,20 @@[m [masync function safeAttempt(attemptId: string, organizationId: string, studentId:[m
+ export async function startAttempt(actor: Actor, assessmentId: string) {[m
+   if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');[m
+   const assessment = await prisma.assessment.findFirst({[m
+[31m-    where: { id: assessmentId, organizationId: actor.organizationId, status: AssessmentStatus.PUBLISHED,[m
+[31m-      course: { enrollments: { some: { studentId: actor.userId, organizationId: actor.organizationId, status: EnrollmentStatus.ACTIVE } } } },[m
+[32m+[m[32m    where: { id: assessmentId, organizationId: actor.organizationId, status: AssessmentStatus.PUBLISHED },[m
+[32m+[m[32m  });[m
+[32m+[m[32m  if (!assessment) throw new HttpError(404, 'Assessment not found');[m
+[32m+[m[32m  const enrollment = await prisma.enrollment.findFirst({[m
+[32m+[m[32m    where: {[m
+[32m+[m[32m      organizationId: actor.organizationId,[m
+[32m+[m[32m      courseId: assessment.courseId,[m
+[32m+[m[32m      studentId: actor.userId,[m
+[32m+[m[32m      status: EnrollmentStatus.ACTIVE,[m
+[32m+[m[32m    },[m
+[32m+[m[32m    select: { id: true },[m
+   });[m
+[31m-  if (!assessment) throw new HttpError(404, 'Assessment not found for an active enrollment');[m
+[32m+[m[32m  if (!enrollment) throw new HttpError(403, 'An active enrollment in this course is required');[m
+[32m+[m[32m  assertAssessmentInWindow(assessment);[m
+   const unlocked = await isAssessmentUnlocked([m
+     actor.organizationId,[m
+     assessment.courseId,[m
+[36m@@ -2318,8 +2723,6 @@[m [mexport async function startAttempt(actor: Actor, assessmentId: string) {[m
+     published: true,[m
+   });[m
+   const now = new Date();[m
+[31m-  if (assessment.opensAt && assessment.opensAt > now) throw new HttpError(409, 'Assessment has not opened yet');[m
+[31m-  if (assessment.closesAt && assessment.closesAt <= now) throw new HttpError(409, 'Assessment is closed');[m
+   const active = await prisma.assessmentAttempt.findFirst({[m
+     where: { organizationId: actor.organizationId, studentId: actor.userId, status: AssessmentAttemptStatus.IN_PROGRESS },[m
+   });[m
+[36m@@ -2364,10 +2767,12 @@[m [mexport async function saveAttemptAnswer(actor: Actor, attemptId: string, questio[m
+   if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');[m
+   const attempt = await prisma.assessmentAttempt.findFirst({[m
+     where: { id: attemptId, organizationId: actor.organizationId, studentId: actor.userId, status: AssessmentAttemptStatus.IN_PROGRESS },[m
+[32m+[m[32m    include: { assessment: { select: { opensAt: true, closesAt: true } } },[m
+   });[m
+   if (!attempt) throw new HttpError(404, 'Active attempt not found');[m
+[32m+[m[32m  assertAssessmentInWindow(attempt.assessment);[m
+   await expireIfNeeded(attempt);[m
+[31m-  if (attempt.expiresAt <= new Date()) throw new HttpError(409, 'Assessment time has expired');[m
+[32m+[m[32m  if (attempt.expiresAt < new Date()) throw new HttpError(409, 'Assessment time has expired');[m
+   if (!(attempt.snapshot as unknown as SnapshotQuestion[]).some((question) => question.id === questionId)) throw new HttpError(400, 'Question is not part of this attempt');[m
+   await prisma.assessmentAttemptAnswer.upsert({[m
+     where: { organizationId_attemptId_questionId: { organizationId: actor.organizationId, attemptId, questionId } },[m
+[36m@@ -2386,7 +2791,7 @@[m [mexport async function submitStudentAttempt(actor: Actor, attemptId: string) {[m
+     const current = await prisma.assessmentAttempt.findFirst({ where: { id: attemptId, organizationId: actor.organizationId } });[m
+     if (current?.status === AssessmentAttemptStatus.IN_PROGRESS) await submitAttempt(actor.organizationId, attemptId);[m
+   }[m
+[31m-  return safeAttempt(attemptId, actor.organizationId, actor.userId);[m
+[32m+[m[32m  return safeAttempt(attemptId, actor.organizationId, actor.userId, false);[m
+ }[m
+ [m
+ export async function logAttemptEvent(actor: Actor, attemptId: string, eventType: string, details?: Record<string, string>) {[m
+[36m@@ -2538,12 +2943,131 @@[m [mexport async function exportResults(actor: Actor, assessmentId: string) {[m
+ [m
+ export async function studentResult(actor: Actor, attemptId: string) {[m
+   if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');[m
+[31m-  const result = await safeAttempt(attemptId, actor.organizationId, actor.userId);[m
+[32m+[m[32m  const result = await safeAttempt(attemptId, actor.organizationId, actor.userId, false);[m
+   if (result.status === AssessmentAttemptStatus.IN_PROGRESS) throw new HttpError(409, 'Assessment is not submitted');[m
+   if (result.score === null) throw new HttpError(403, 'Results have not been released');[m
+   return result;[m
+ }[m
+ [m
+[32m+[m[32mexport async function studentAssessmentReview(actor: Actor, assessmentId: string) {[m
+[32m+[m[32m  if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Student access required');[m
+[32m+[m[32m  const assessment = await prisma.assessment.findFirst({[m
+[32m+[m[32m    where: {[m
+[32m+[m[32m      id: assessmentId,[m
+[32m+[m[32m      organizationId: actor.organizationId,[m
+[32m+[m[32m      status: { in: [AssessmentStatus.PUBLISHED, AssessmentStatus.CLOSED] },[m
+[32m+[m[32m    },[m
+[32m+[m[32m    include: { questions: { orderBy: { order: 'asc' } } },[m
+[32m+[m[32m  });[m
+[32m+[m[32m  if (!assessment) throw new HttpError(404, 'Assessment not found');[m
+[32m+[m[32m  const enrollment = await prisma.enrollment.findFirst({[m
+[32m+[m[32m    where: {[m
+[32m+[m[32m      organizationId: actor.organizationId,[m
+[32m+[m[32m      courseId: assessment.courseId,[m
+[32m+[m[32m      studentId: actor.userId,[m
+[32m+[m[32m      status: EnrollmentStatus.ACTIVE,[m
+[32m+[m[32m    },[m
+[32m+[m[32m    select: { id: true },[m
+[32m+[m[32m  });[m
+[32m+[m[32m  if (!enrollment) throw new HttpError(403, 'An active enrollment in this course is required');[m
+[32m+[m[32m  await requireContentAccess({[m
+[32m+[m[32m    organizationId: actor.organizationId,[m
+[32m+[m[32m    userId: actor.userId,[m
+[32m+[m[32m    role: actor.role,[m
+[32m+[m[32m    courseId: assessment.courseId,[m
+[32m+[m[32m    published: true,[m
+[32m+[m[32m  });[m
+[32m+[m
+[32m+[m[32m  const now = new Date();[m
+[32m+[m[32m  const closed = Boolean(assessment.closesAt && now > assessment.closesAt);[m
+[32m+[m[32m  let attempt = await prisma.assessmentAttempt.findFirst({[m
+[32m+[m[32m    where: {[m
+[32m+[m[32m      organizationId: actor.organizationId,[m
+[32m+[m[32m      assessmentId: assessment.id,[m
+[32m+[m[32m      studentId: actor.userId,[m
+[32m+[m[32m      status: { in: [AssessmentAttemptStatus.SUBMITTED, AssessmentAttemptStatus.EXPIRED] },[m
+[32m+[m[32m    },[m
+[32m+[m[32m    include: { answers: true },[m
+[32m+[m[32m    orderBy: { startedAt: 'desc' },[m
+[32m+[m[32m  });[m
+[32m+[m[32m  if (!attempt && !closed) {[m
+[32m+[m[32m    throw new HttpError(403, 'Answer review is available after submission or when the test closes');[m
+[32m+[m[32m  }[m
+[32m+[m[32m  if (!attempt && closed) {[m
+[32m+[m[32m    const activeAttempt = await prisma.assessmentAttempt.findFirst({[m
+[32m+[m[32m      where: {[m
+[32m+[m[32m        organizationId: actor.organizationId,[m
+[32m+[m[32m        assessmentId: assessment.id,[m
+[32m+[m[32m        studentId: actor.userId,[m
+[32m+[m[32m        status: AssessmentAttemptStatus.IN_PROGRESS,[m
+[32m+[m[32m      },[m
+[32m+[m[32m      select: { id: true },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    if (activeAttempt) {[m
+[32m+[m[32m      await submitAttempt(actor.organizationId, activeAttempt.id, AssessmentAttemptStatus.EXPIRED);[m
+[32m+[m[32m      attempt = await prisma.assessmentAttempt.findFirst({[m
+[32m+[m[32m        where: {[m
+[32m+[m[32m          organizationId: actor.organizationId,[m
+[32m+[m[32m          assessmentId: assessment.id,[m
+[32m+[m[32m          studentId: actor.userId,[m
+[32m+[m[32m          status: { in: [AssessmentAttemptStatus.SUBMITTED, AssessmentAttemptStatus.EXPIRED] },[m
+[32m+[m[32m        },[m
+[32m+[m[32m        include: { answers: true },[m
+[32m+[m[32m        orderBy: { startedAt: 'desc' },[m
+[32m+[m[32m      });[m
+[32m+[m[32m    }[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m[32m  const publishedQuestions = Array.isArray(assessment.publishedSnapshot)[m
+[32m+[m[32m    ? assessment.publishedSnapshot as unknown as SnapshotQuestion[][m
+[32m+[m[32m    : assessment.questions.map(questionSnapshot);[m
+[32m+[m[32m  const snapshot = attempt[m
+[32m+[m[32m    ? attempt.snapshot as unknown as SnapshotQuestion[][m
+[32m+[m[32m    : publishedQuestions;[m
+[32m+[m[32m  const answerMap = new Map((attempt?.answers ?? []).map((answer) => [answer.questionId, answer.answer]));[m
+[32m+[m[32m  const questions = snapshot.map((question) => {[m
+[32m+[m[32m    const hasAnswer = answerMap.has(question.id);[m
+[32m+[m[32m    const studentAnswer = answerMap.get(question.id) ?? null;[m
+[32m+[m[32m    const score = hasAnswer ? grade(question, studentAnswer) : 0;[m
+[32m+[m[32m    return {[m
+[32m+[m[32m      id: question.id,[m
+[32m+[m[32m      type: question.type,[m
+[32m+[m[32m      prompt: question.prompt,[m
+[32m+[m[32m      options: question.options,[m
+[32m+[m[32m      marks: question.marks,[m
+[32m+[m[32m      topic: question.topic,[m
+[32m+[m[32m      difficulty: question.difficulty,[m
+[32m+[m[32m      studentAnswer,[m
+[32m+[m[32m      correctAnswer: question.correctAnswer,[m
+[32m+[m[32m      explanation: question.explanation,[m
+[32m+[m[32m      score,[m
+[32m+[m[32m      isCorrect: hasAnswer ? score >= question.marks - 0.000001 : null,[m
+[32m+[m[32m    };[m
+[32m+[m[32m  });[m
+[32m+[m[32m  return {[m
+[32m+[m[32m    serverNow: now.toISOString(),[m
+[32m+[m[32m    assessment: {[m
+[32m+[m[32m      id: assessment.id,[m
+[32m+[m[32m      title: assessment.title,[m
+[32m+[m[32m      kind: assessment.kind,[m
+[32m+[m[32m      totalMarks: assessment.totalMarks,[m
+[32m+[m[32m      opensAt: assessment.opensAt,[m
+[32m+[m[32m      closesAt: assessment.closesAt,[m
+[32m+[m[32m    },[m
+[32m+[m[32m    attempt: attempt ? {[m
+[32m+[m[32m      id: attempt.id,[m
+[32m+[m[32m      status: attempt.status,[m
+[32m+[m[32m      score: attempt.score,[m
+[32m+[m[32m      percentage: attempt.percentage,[m
+[32m+[m[32m      startedAt: attempt.startedAt,[m
+[32m+[m[32m      submittedAt: attempt.submittedAt,[m
+[32m+[m[32m      passed: attempt.passed,[m
+[32m+[m[32m    } : null,[m
+[32m+[m[32m    missed: !attempt,[m
+[32m+[m[32m    questions,[m
+[32m+[m[32m  };[m
+[32m+[m[32m}[m
+[32m+[m
+ export async function expireOverdueAttempts() {[m
+   const attempts = await prisma.assessmentAttempt.findMany({[m
+     where: { status: AssessmentAttemptStatus.IN_PROGRESS, expiresAt: { lte: new Date() } },[m
+[1mdiff --git a/server/tests/learning.test.ts b/server/tests/learning.test.ts[m
+[1mindex 9edeca8..c050f11 100644[m
+[1m--- a/server/tests/learning.test.ts[m
+[1m+++ b/server/tests/learning.test.ts[m
+[36m@@ -2,7 +2,7 @@[m [mimport { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';[m
+ import request from 'supertest';[m
+ import bcrypt from 'bcrypt';[m
+ import {[m
+[31m-  AccountStatus, AssessmentAttemptStatus, CourseStatus, EnrollmentStatus, OrganizationStatus,[m
+[32m+[m[32m  AccountStatus, AssessmentAttemptStatus, CourseStatus, EnrollmentStatus, NotificationType, OrganizationStatus,[m
+   PrismaClient, Role, StudentStatus,[m
+ } from '@prisma/client';[m
+ import { app } from '../src/app.js';[m
+[36m@@ -11,6 +11,7 @@[m [mimport { questionSchema } from '../src/modules/learning/learning.schemas.js';[m
+ import { localMediaStorage } from '../src/modules/media/media.storage.js';[m
+ import { createCanvas } from '@napi-rs/canvas';[m
+ import { Readable } from 'node:stream';[m
+[32m+[m[32mimport { runNotificationScheduler } from '../src/modules/notifications/notifications.scheduler.js';[m
+ [m
+ const prisma = new PrismaClient();[m
+ const password = 'LearningTest!1234';[m
+[36m@@ -151,13 +152,17 @@[m [mconst question = (overrides: Record<string, unknown> = {}) => ({[m
+   explanation: 'A is correct.', ...overrides,[m
+ });[m
+ [m
+[31m-async function createAssessment(cookieValue: string, options: { mode?: 'IMMEDIATE' | 'MANUAL'; maxAttempts?: number; questionSet?: unknown[] } = {}) {[m
+[32m+[m[32masync function createAssessment(cookieValue: string, options: {[m
+[32m+[m[32m  mode?: 'IMMEDIATE' | 'MANUAL'; maxAttempts?: number; questionSet?: unknown[]; opensAt?: Date; closesAt?: Date;[m
+[32m+[m[32m} = {}) {[m
+   const questions = options.questionSet ?? [question({ marks: 2 })];[m
+   const response = await request(app).post('/api/learning/teacher/assessments').set('Cookie', cookieValue).send({[m
+     courseId, title: `${prefix} assessment`, instructions: 'Answer the questions.',[m
+     totalMarks: questions.reduce((sum: number, item) => sum + Number((item as { marks: number }).marks), 0),[m
+     passMark: 1, durationMinutes: 20, maxAttempts: options.maxAttempts ?? 1,[m
+     shuffleQuestions: false, shuffleOptions: false, resultReleaseMode: options.mode ?? 'IMMEDIATE',[m
+[32m+[m[32m    opensAt: options.opensAt?.toISOString() ?? null,[m
+[32m+[m[32m    closesAt: options.closesAt?.toISOString() ?? null,[m
+     answerReviewAllowed: true, questions,[m
+   });[m
+   expect(response.status).toBe(201);[m
+[36m@@ -561,6 +566,171 @@[m [mdescribe('SP1 practice and assessment workflows', () => {[m
+     expect((await request(app).get(`/api/learning/student/attempts/${attemptId}/question-document/viewer`).set('Cookie', studentCookie)).status).toBe(409);[m
+   });[m
+ [m
+[32m+[m[32m  it('creates course- and type-scoped drafts from question imports and appends imports only to owned drafts', async () => {[m
+[32m+[m[32m    const separateCourse = await prisma.course.create({[m
+[32m+[m[32m      data: {[m
+[32m+[m[32m        organizationId: organization.id,[m
+[32m+[m[32m        code: `${prefix}-IMPORT-COURSE`,[m
+[32m+[m[32m        title: 'Imported assessment isolation course',[m
+[32m+[m[32m        category: 'Test',[m
+[32m+[m[32m        plannedHours: 4,[m
+[32m+[m[32m        startDate: new Date('2026-01-01T00:00:00.000Z'),[m
+[32m+[m[32m        endDate: new Date('2027-01-01T00:00:00.000Z'),[m
+[32m+[m[32m        status: CourseStatus.PUBLISHED,[m
+[32m+[m[32m        createdById: admin.id,[m
+[32m+[m[32m      },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    await prisma.courseInstructor.create({[m
+[32m+[m[32m      data: { organizationId: organization.id, courseId: separateCourse.id, instructorId: instructor.id },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    const makeImport = async (course: string, suffix: string, answer: unknown, authorId = instructor.id) => {[m
+[32m+[m[32m      const id = `${prefix}-import-${suffix}`;[m
+[32m+[m[32m      return prisma.practiceQuestionImport.create({[m
+[32m+[m[32m        data: {[m
+[32m+[m[32m          id,[m
+[32m+[m[32m          organizationId: organization.id,[m
+[32m+[m[32m          courseId: course,[m
+[32m+[m[32m          createdById: authorId,[m
+[32m+[m[32m          originalName: `${suffix}.pdf`,[m
+[32m+[m[32m          mimeType: 'application/pdf',[m
+[32m+[m[32m          storageKey: `tests/${id}/source.pdf`,[m
+[32m+[m[32m          questionOnlyConfirmed: true,[m
+[32m+[m[32m          questions: [{[m
+[32m+[m[32m            type: 'MCQ_SINGLE',[m
+[32m+[m[32m            prompt: `Choose the correct option ${suffix}?`,[m
+[32m+[m[32m            options: ['A', 'B'],[m
+[32m+[m[32m            correctAnswer: answer,[m
+[32m+[m[32m            topic: 'Uploaded Questions',[m
+[32m+[m[32m            difficulty: 'BEGINNER',[m
+[32m+[m[32m            marks: 1,[m
+[32m+[m[32m            explanation: null,[m
+[32m+[m[32m          }],[m
+[32m+[m[32m        },[m
+[32m+[m[32m      });[m
+[32m+[m[32m    };[m
+[32m+[m[32m    const currentCourseImport = await makeImport(courseId, 'current-course', '');[m
+[32m+[m[32m    const created = await request(app)[m
+[32m+[m[32m      .post('/api/learning/teacher/assessments/from-import')[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({[m
+[32m+[m[32m        courseId,[m
+[32m+[m[32m        title: `${prefix} imported mock`,[m
+[32m+[m[32m        kind: 'MOCK_TEST',[m
+[32m+[m[32m        questionImportId: currentCourseImport.id,[m
+[32m+[m[32m      });[m
+[32m+[m[32m    expect(created.status).toBe(201);[m
+[32m+[m[32m    expect(created.body.data.assessment).toMatchObject({[m
+[32m+[m[32m      title: `${prefix} imported mock`,[m
+[32m+[m[32m      kind: 'MOCK_TEST',[m
+[32m+[m[32m      status: 'DRAFT',[m
+[32m+[m[32m      _count: { questions: 1 },[m
+[32m+[m[32m      questionDocument: { id: currentCourseImport.id },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    expect((await request(app)[m
+[32m+[m[32m      .get(`/api/learning/teacher/assessments?courseId=${courseId}&kind=MOCK_TEST&status=DRAFT`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie)).body.data.assessments.map((item: { id: string }) => item.id))[m
+[32m+[m[32m      .toContain(created.body.data.assessment.id);[m
+[32m+[m[32m    const studentDraftList = await request(app)[m
+[32m+[m[32m      .get(`/api/student/courses/${courseId}/assessments?type=mock&state=upcoming`)[m
+[32m+[m[32m      .set('Cookie', studentCookie);[m
+[32m+[m[32m    expect(studentDraftList.body.data.assessments.map((item: { id: string }) => item.id))[m
+[32m+[m[32m      .not.toContain(created.body.data.assessment.id);[m
+[32m+[m[32m    const invalidPublish = await request(app)[m
+[32m+[m[32m      .post(`/api/learning/teacher/assessments/${created.body.data.assessment.id}/publish`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({[m
+[32m+[m[32m        opensAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),[m
+[32m+[m[32m        closesAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),[m
+[32m+[m[32m        durationMinutes: 30,[m
+[32m+[m[32m      });[m
+[32m+[m[32m    expect(invalidPublish.status).toBe(400);[m
+[32m+[m[32m    expect(invalidPublish.body.error.message).toContain('Question 1 is incomplete');[m
+[32m+[m[32m    const importedQuestionId = created.body.data.assessment.questions[0].id as string;[m
+[32m+[m[32m    await request(app)[m
+[32m+[m[32m      .patch(`/api/learning/teacher/assessments/${created.body.data.assessment.id}/questions/${importedQuestionId}`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({ correctAnswer: 'A' })[m
+[32m+[m[32m      .expect(200);[m
+[32m+[m[32m    const opensAt = new Date(Date.now() + 5 * 60 * 1000);[m
+[32m+[m[32m    const closesAt = new Date(opensAt.getTime() + 45 * 60 * 1000);[m
+[32m+[m[32m    await request(app)[m
+[32m+[m[32m      .post(`/api/tutor/assessments/${created.body.data.assessment.id}/publish`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({ opensAt: opensAt.toISOString(), closesAt: closesAt.toISOString(), durationMinutes: 30 })[m
+[32m+[m[32m      .expect(200);[m
+[32m+[m[32m    const studentUpcoming = await request(app)[m
+[32m+[m[32m      .get(`/api/student/courses/${courseId}/assessments?type=mock&state=upcoming`)[m
+[32m+[m[32m      .set('Cookie', studentCookie);[m
+[32m+[m[32m    expect(studentUpcoming.body.data.assessments.map((item: { id: string }) => item.id))[m
+[32m+[m[32m      .toContain(created.body.data.assessment.id);[m
+[32m+[m
+[32m+[m[32m    const otherCourseImport = await makeImport(separateCourse.id, 'other-course', 'B');[m
+[32m+[m[32m    const otherCourseDraft = await request(app)[m
+[32m+[m[32m      .post('/api/learning/teacher/assessments/from-import')[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({[m
+[32m+[m[32m        courseId: separateCourse.id,[m
+[32m+[m[32m        title: `${prefix} other-course mock`,[m
+[32m+[m[32m        kind: 'MOCK_TEST',[m
+[32m+[m[32m        questionImportId: otherCourseImport.id,[m
+[32m+[m[32m      });[m
+[32m+[m[32m    expect(otherCourseDraft.status).toBe(201);[m
+[32m+[m[32m    const filtered = await request(app)[m
+[32m+[m[32m      .get(`/api/learning/teacher/assessments?courseId=${courseId}&kind=MOCK_TEST&status=DRAFT`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie);[m
+[32m+[m[32m    expect(filtered.body.data.assessments.map((item: { id: string }) => item.id))[m
+[32m+[m[32m      .not.toContain(otherCourseDraft.body.data.assessment.id);[m
+[32m+[m[32m    const otherTypeImport = await makeImport(courseId, 'other-type-final', 'B');[m
+[32m+[m[32m    const otherTypeDraft = await request(app)[m
+[32m+[m[32m      .post('/api/learning/teacher/assessments/from-import')[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({[m
+[32m+[m[32m        courseId,[m
+[32m+[m[32m        title: `${prefix} imported final`,[m
+[32m+[m[32m        kind: 'FINAL_REVIEW',[m
+[32m+[m[32m        questionImportId: otherTypeImport.id,[m
+[32m+[m[32m      });[m
+[32m+[m[32m    expect(otherTypeDraft.status).toBe(201);[m
+[32m+[m[32m      const filteredByType = await request(app)[m
+[32m+[m[32m        .get(`/api/learning/teacher/assessments?courseId=${courseId}&kind=MOCK_TEST&status=DRAFT`)[m
+[32m+[m[32m        .set('Cookie', instructorCookie);[m
+[32m+[m[32m      expect(filteredByType.body.data.assessments.map((item: { id: string }) => item.id))[m
+[32m+[m[32m      .not.toContain(otherTypeDraft.body.data.assessment.id);[m
+[32m+[m[32m    const otherTutorImport = await makeImport(courseId, 'other-tutor', 'A', secondInstructor.id);[m
+[32m+[m[32m    expect((await request(app)[m
+[32m+[m[32m      .post('/api/learning/teacher/assessments/from-import')[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({[m
+[32m+[m[32m        courseId,[m
+[32m+[m[32m        title: `${prefix} unauthorized import`,[m
+[32m+[m[32m        kind: 'MOCK_TEST',[m
+[32m+[m[32m        questionImportId: otherTutorImport.id,[m
+[32m+[m[32m      })).status).toBe(404);[m
+[32m+[m
+[32m+[m[32m    const existingDraft = await createAssessment(instructorCookie);[m
+[32m+[m[32m    const appendImport = await makeImport(courseId, 'append-existing', 'B');[m
+[32m+[m[32m    const appended = await request(app)[m
+[32m+[m[32m      .post(`/api/learning/teacher/assessments/${existingDraft.id}/questions/import`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({ questionImportId: appendImport.id });[m
+[32m+[m[32m    expect(appended.status).toBe(200);[m
+[32m+[m[32m    expect(appended.body.data.assessment).toMatchObject({[m
+[32m+[m[32m      id: existingDraft.id,[m
+[32m+[m[32m      totalMarks: 3,[m
+[32m+[m[32m      _count: { questions: 2 },[m
+[32m+[m[32m      questionDocument: { id: appendImport.id },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    expect((await request(app)[m
+[32m+[m[32m      .post(`/api/learning/teacher/assessments/${existingDraft.id}/questions/import`)[m
+[32m+[m[32m      .set('Cookie', secondInstructorCookie)[m
+[32m+[m[32m      .send({ questionImportId: `${prefix}-missing-import` })).status).toBe(404);[m
+[32m+[m[32m    const afterPublish = await request(app)[m
+[32m+[m[32m      .get(`/api/learning/teacher/assessments?courseId=${courseId}&kind=MOCK_TEST&status=DRAFT`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie);[m
+[32m+[m[32m    expect(afterPublish.body.data.assessments.map((item: { id: string }) => item.id))[m
+[32m+[m[32m      .not.toContain(created.body.data.assessment.id);[m
+[32m+[m[32m  });[m
+[32m+[m
+   it('publishes immutable snapshots, grades on the server, and enforces attempt limits', async () => {[m
+     const assessment = await createAssessment(instructorCookie);[m
+     expect((await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/publish`).set('Cookie', instructorCookie)).status).toBe(200);[m
+[36m@@ -594,6 +764,149 @@[m [mdescribe('SP1 practice and assessment workflows', () => {[m
+     expect(await prisma.auditLog.count({ where: { organizationId: organization.id, action: 'ASSESSMENT_QUESTION_REGRADED', targetId: assessment.id } })).toBe(1);[m
+   });[m
+ [m
+[32m+[m[32m  it('schedules tests, restricts edits by server time, and blocks question access outside the window', async () => {[m
+[32m+[m[32m      const opensAt = new Date(Date.now() + 60 * 60_000);[m
+[32m+[m[32m      const closesAt = new Date(Date.now() + 2 * 60 * 60_000);[m
+[32m+[m[32m      const assessment = await createAssessment(instructorCookie, { opensAt, closesAt });[m
+[32m+[m[32m      await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/publish`).set('Cookie', instructorCookie).expect(200);[m
+[32m+[m[32m      expect(await prisma.notification.findFirst({[m
+[32m+[m[32m        where: {[m
+[32m+[m[32m          organizationId: organization.id,[m
+[32m+[m[32m          userId: student.id,[m
+[32m+[m[32m          type: NotificationType.ASSESSMENT_PUBLISHED,[m
+[32m+[m[32m          title: `${prefix} assessment scheduled on ${new Intl.DateTimeFormat('en-IN', {[m
+[32m+[m[32m            timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',[m
+[32m+[m[32m          }).format(opensAt)}`,[m
+[32m+[m[32m        },[m
+[32m+[m[32m      })).not.toBeNull();[m
+[32m+[m
+[32m+[m[32m      const earlyStart = await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie);[m
+[32m+[m[32m      expect(earlyStart.status).toBe(403);[m
+[32m+[m[32m      expect(await prisma.assessmentAttempt.count({ where: { assessmentId: assessment.id, studentId: student.id } })).toBe(0);[m
+[32m+[m
+[32m+[m[32m      const nextOpensAt = new Date(Date.now() + 3 * 60 * 60_000);[m
+[32m+[m[32m      const nextClosesAt = new Date(Date.now() + 4 * 60 * 60_000);[m
+[32m+[m[32m      const rescheduled = await request(app).patch(`/api/learning/teacher/assessments/${assessment.id}`)[m
+[32m+[m[32m        .set('Cookie', instructorCookie).send({ opensAt: nextOpensAt.toISOString(), closesAt: nextClosesAt.toISOString() });[m
+[32m+[m[32m      expect(rescheduled.status).toBe(200);[m
+[32m+[m[32m      expect(rescheduled.body.data.assessment.opensAt).toBe(nextOpensAt.toISOString());[m
+[32m+[m[32m      await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/unpublish`).set('Cookie', instructorCookie).expect(200);[m
+[32m+[m[32m      expect((await request(app).get('/api/learning/student/assessments').set('Cookie', studentCookie)).body.data.assessments)[m
+[32m+[m[32m        .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: assessment.id })]));[m
+[32m+[m[32m      await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/publish`).set('Cookie', instructorCookie).expect(200);[m
+[32m+[m
+[32m+[m[32m      const openedAt = new Date(Date.now() - 60_000);[m
+[32m+[m[32m      const extendedClose = new Date(Date.now() + 2 * 60 * 60_000);[m
+[32m+[m[32m      await prisma.assessment.update({ where: { id: assessment.id }, data: { opensAt: openedAt, closesAt: new Date(Date.now() + 60 * 60_000) } });[m
+[32m+[m[32m      const changedOpeningTime = await request(app).patch(`/api/learning/teacher/assessments/${assessment.id}`)[m
+[32m+[m[32m        .set('Cookie', instructorCookie).send({ opensAt: new Date(Date.now() + 3 * 60 * 60_000).toISOString() });[m
+[32m+[m[32m      expect(changedOpeningTime.status).toBe(409);[m
+[32m+[m[32m      const extended = await request(app).patch(`/api/learning/teacher/assessments/${assessment.id}`)[m
+[32m+[m[32m        .set('Cookie', instructorCookie).send({ closesAt: extendedClose.toISOString() });[m
+[32m+[m[32m      expect(extended.status).toBe(200);[m
+[32m+[m
+[32m+[m[32m      await runNotificationScheduler(new Date());[m
+[32m+[m[32m      expect(await prisma.notification.findFirst({[m
+[32m+[m[32m        where: {[m
+[32m+[m[32m          organizationId: organization.id,[m
+[32m+[m[32m          userId: student.id,[m
+[32m+[m[32m          type: NotificationType.ASSESSMENT_OPENED,[m
+[32m+[m[32m          dedupeKey: { startsWith: `assessment:${assessment.id}:opened:` },[m
+[32m+[m[32m        },[m
+[32m+[m[32m      })).not.toBeNull();[m
+[32m+[m
+[32m+[m[32m      const started = await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie);[m
+[32m+[m[32m      expect(started.status).toBe(201);[m
+[32m+[m[32m      const attemptId = started.body.data.attempt.id as string;[m
+[32m+[m[32m      const questionId = started.body.data.attempt.questions[0].id as string;[m
+[32m+[m[32m      await prisma.assessment.update({ where: { id: assessment.id }, data: { closesAt: new Date(Date.now() - 1) } });[m
+[32m+[m[32m      expect((await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie)).status).toBe(403);[m
+[32m+[m[32m      expect((await request(app).get(`/api/learning/student/attempts/${attemptId}`).set('Cookie', studentCookie)).status).toBe(403);[m
+[32m+[m[32m      expect((await request(app).get(`/api/learning/student/attempts/${attemptId}/question-document/viewer`).set('Cookie', studentCookie)).status).toBe(403);[m
+[32m+[m[32m      expect((await request(app).put(`/api/learning/student/attempts/${attemptId}/answers`).set('Cookie', studentCookie)[m
+[32m+[m[32m        .send({ questionId, answer: 'A' })).status).toBe(403);[m
+[32m+[m[32m      await request(app).post(`/api/learning/student/attempts/${attemptId}/submit`).set('Cookie', studentCookie).expect(200);[m
+[32m+[m[32m      expect((await request(app).get(`/api/learning/student/attempts/${attemptId}/result`).set('Cookie', studentCookie)).status).toBe(200);[m
+[32m+[m[32m  });[m
+[32m+[m
+[32m+[m[32m  it('publishes scheduled tests through the tutor API and releases answer reviews only after submission or close', async () => {[m
+[32m+[m[32m    const opensAt = new Date(Date.now() + 60 * 60_000);[m
+[32m+[m[32m    const closesAt = new Date(opensAt.getTime() + 2 * 60 * 60_000);[m
+[32m+[m[32m    const assessment = await createAssessment(instructorCookie);[m
+[32m+[m[32m    const finalReview = await createAssessment(instructorCookie);[m
+[32m+[m[32m    await prisma.assessment.update({ where: { id: finalReview.id }, data: { kind: 'FINAL_REVIEW' } });[m
+[32m+[m[32m    const beforePublish = await request(app).get(`/api/student/courses/${courseId}/assessments?type=mock&state=upcoming`).set('Cookie', studentCookie);[m
+[32m+[m[32m    expect(beforePublish.body.data.assessments).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: assessment.id })]));[m
+[32m+[m[32m    const invalidSchedule = await request(app).post(`/api/tutor/assessments/${assessment.id}/publish`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({ opensAt: opensAt.toISOString(), closesAt: closesAt.toISOString(), durationMinutes: 180 });[m
+[32m+[m[32m    expect(invalidSchedule.status).toBe(400);[m
+[32m+[m
+[32m+[m[32m    await request(app).post(`/api/tutor/assessments/${assessment.id}/publish`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({ opensAt: opensAt.toISOString(), closesAt: closesAt.toISOString(), durationMinutes: 20 })[m
+[32m+[m[32m      .expect(200);[m
+[32m+[m[32m    await request(app).post(`/api/tutor/assessments/${finalReview.id}/publish`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({ opensAt: opensAt.toISOString(), closesAt: closesAt.toISOString(), durationMinutes: 20 })[m
+[32m+[m[32m      .expect(200);[m
+[32m+[m[32m    const revisedOpen = new Date(Date.now() + 75 * 60_000);[m
+[32m+[m[32m    const revisedClose = new Date(revisedOpen.getTime() + 3 * 60 * 60_000);[m
+[32m+[m[32m    const revisedSchedule = await request(app).put(`/api/tutor/assessments/${assessment.id}/schedule`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({ opensAt: revisedOpen.toISOString(), closesAt: revisedClose.toISOString(), durationMinutes: 25 });[m
+[32m+[m[32m    expect(revisedSchedule.status).toBe(200);[m
+[32m+[m[32m    expect(revisedSchedule.body.data.assessment.opensAt).toBe(revisedOpen.toISOString());[m
+[32m+[m
+[32m+[m[32m    const upcoming = await request(app).get(`/api/student/courses/${courseId}/assessments?type=mock&state=upcoming`).set('Cookie', studentCookie);[m
+[32m+[m[32m    expect(upcoming.status).toBe(200);[m
+[32m+[m[32m    expect(upcoming.body.data.serverNow).toBeTruthy();[m
+[32m+[m[32m    expect(upcoming.body.data.assessments).toEqual(expect.arrayContaining([expect.objectContaining({ id: assessment.id })]));[m
+[32m+[m[32m    expect(upcoming.body.data.assessments.every((item: Record<string, unknown>) => !('questions' in item))).toBe(true);[m
+[32m+[m[32m    const finalUpcoming = await request(app).get(`/api/student/courses/${courseId}/assessments?type=final&state=upcoming`).set('Cookie', studentCookie);[m
+[32m+[m[32m    expect(finalUpcoming.body.data.assessments).toEqual(expect.arrayContaining([expect.objectContaining({ id: finalReview.id })]));[m
+[32m+[m[32m    expect(upcoming.body.data.assessments).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: finalReview.id })]));[m
+[32m+[m[32m    expect((await request(app).get(`/api/student/assessments/${assessment.id}/review`).set('Cookie', studentCookie)).status).toBe(403);[m
+[32m+[m[32m    expect((await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie)).status).toBe(403);[m
+[32m+[m
+[32m+[m[32m    const notEnrolled = await makeUser(organization.id, Role.STUDENT, 'assessment-unenrolled');[m
+[32m+[m[32m    const notEnrolledCookie = await login('students', organization.code!, notEnrolled);[m
+[32m+[m[32m    expect((await request(app).get(`/api/student/courses/${courseId}/assessments?type=mock`).set('Cookie', notEnrolledCookie)).status).toBe(403);[m
+[32m+[m[32m    expect((await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', notEnrolledCookie)).status).toBe(403);[m
+[32m+[m
+[32m+[m[32m    await prisma.assessment.update({[m
+[32m+[m[32m      where: { id: assessment.id },[m
+[32m+[m[32m      data: { opensAt: new Date(Date.now() - 1_000), closesAt: new Date(Date.now() + 30 * 60_000) },[m
+[32m+[m[32m    });[m
+[32m+[m[32m    const rejectRescheduleAfterOpen = await request(app).put(`/api/tutor/assessments/${assessment.id}/schedule`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({ opensAt: new Date(Date.now() + 60 * 60_000).toISOString(), closesAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(), durationMinutes: 20 });[m
+[32m+[m[32m    expect(rejectRescheduleAfterOpen.status).toBe(409);[m
+[32m+[m[32m    const extendedClose = new Date(Date.now() + 60 * 60_000);[m
+[32m+[m[32m    const extendSchedule = await request(app).put(`/api/tutor/assessments/${assessment.id}/schedule`)[m
+[32m+[m[32m      .set('Cookie', instructorCookie)[m
+[32m+[m[32m      .send({ closesAt: extendedClose.toISOString() });[m
+[32m+[m[32m    expect(extendSchedule.status).toBe(200);[m
+[32m+[m[32m    expect((await request(app).get(`/api/student/courses/${courseId}/assessments?type=mock&state=open`).set('Cookie', studentCookie)).body.data.assessments)[m
+[32m+[m[32m      .toEqual(expect.arrayContaining([expect.objectContaining({ id: assessment.id })]));[m
+[32m+[m[32m    const started = await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie);[m
+[32m+[m[32m    expect(started.status).toBe(201);[m
+[32m+[m[32m    const attemptId = started.body.data.attempt.id as string;[m
+[32m+[m[32m    const questionId = started.body.data.attempt.questions[0].id as string;[m
+[32m+[m[32m    await request(app).put(`/api/learning/student/attempts/${attemptId}/answers`).set('Cookie', studentCookie).send({ questionId, answer: 'A' }).expect(200);[m
+[32m+[m[32m    await request(app).post(`/api/learning/student/attempts/${attemptId}/submit`).set('Cookie', studentCookie).expect(200);[m
+[32m+[m[32m    const review = await request(app).get(`/api/student/assessments/${assessment.id}/review`).set('Cookie', studentCookie);[m
+[32m+[m[32m    expect(review.status).toBe(200);[m
+[32m+[m[32m    expect(review.body.data.questions[0]).toMatchObject({[m
+[32m+[m[32m      studentAnswer: 'A',[m
+[32m+[m[32m      correctAnswer: 'A',[m
+[32m+[m[32m      isCorrect: true,[m
+[32m+[m[32m      explanation: 'A is correct.',[m
+[32m+[m[32m    });[m
+[32m+[m[32m    expect((await request(app).get(`/api/student/courses/${courseId}/assessments?type=mock&state=completed`).set('Cookie', studentCookie)).body.data.assessments)[m
+[32m+[m[32m      .toEqual(expect.arrayContaining([expect.objectContaining({ id: assessment.id })]));[m
+[32m+[m[32m  });[m
+[32m+[m
+   it('locks sequential mock tests, unlocks after pass or submission, and rejects direct locked starts', async () => {[m
+     const first = await createAssessment(instructorCookie, {[m
+       maxAttempts: 3,[m
+[36m@@ -686,6 +999,8 @@[m [mdescribe('SP1 practice and assessment workflows', () => {[m
+     const closed = await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/close`).set('Cookie', instructorCookie);[m
+     expect(closed.status).toBe(200);[m
+     expect(closed.body.data.assessment.status).toBe('CLOSED');[m
+[32m+[m[32m    const closedStudentList = await request(app).get('/api/learning/student/assessments').set('Cookie', studentCookie);[m
+[32m+[m[32m    expect(closedStudentList.body.data.assessments.map((item: { id: string }) => item.id)).not.toContain(assessment.id);[m
+     expect((await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie)).status).toBe(404);[m
+     expect((await request(app).put(`/api/learning/student/attempts/${attemptId}/answers`).set('Cookie', studentCookie).send({ questionId, answer: 'A' })).status).toBe(200);[m
+     expect((await request(app).post(`/api/learning/student/attempts/${attemptId}/submit`).set('Cookie', studentCookie)).status).toBe(200);[m
+[36m@@ -694,6 +1009,8 @@[m [mdescribe('SP1 practice and assessment workflows', () => {[m
+     const reopened = await request(app).post(`/api/learning/teacher/assessments/${assessment.id}/reopen`).set('Cookie', instructorCookie);[m
+     expect(reopened.status).toBe(200);[m
+     expect(reopened.body.data.assessment.status).toBe('PUBLISHED');[m
+[32m+[m[32m    const reopenedStudentList = await request(app).get('/api/learning/student/assessments').set('Cookie', studentCookie);[m
+[32m+[m[32m    expect(reopenedStudentList.body.data.assessments.map((item: { id: string }) => item.id)).toContain(assessment.id);[m
+     expect(await prisma.auditLog.count({ where: { organizationId: organization.id, targetId: assessment.id, action: 'ASSESSMENT_REOPENED' } })).toBe(1);[m
+     const reopenedAttempt = await request(app).post(`/api/learning/student/assessments/${assessment.id}/attempts`).set('Cookie', studentCookie);[m
+     expect(reopenedAttempt.status).toBe(201);[m
