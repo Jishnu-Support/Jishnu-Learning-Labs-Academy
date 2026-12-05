@@ -6,6 +6,7 @@ import { AccountStatus, AssessmentKind, AssessmentStatus, AssessmentUnlockMode, 
 import { localDiskStorage } from '../src/modules/notes/storage.service.js';
 import { encryptStudentIdentifier } from '../src/modules/students/student-identifiers.crypto.js';
 import { createSamplePdf } from './library-sample.js';
+import { legacyCourseCode } from './legacy-course-code.js';
 
 const prisma = new PrismaClient();
 const developmentPassword = process.env.SEED_PASSWORD ?? 'JishnuDevOnly!2026';
@@ -1784,7 +1785,12 @@ async function seedLegacyOrganizationCourses(database: PrismaClient, superAdmin:
     where: { code: 'jll-legacy' },
     select: { id: true },
   });
-  if (!legacy || await database.course.count({ where: { organizationId: legacy.id } }) > 0) return;
+  if (!legacy) return;
+  const existingCourses = await database.course.findMany({
+    where: { organizationId: legacy.id },
+    select: { catalogSourceId: true },
+  });
+  if (existingCourses.length > 0 && !existingCourses.some(({ catalogSourceId }) => catalogSourceId !== null)) return;
   const sampleCourses = await database.course.findMany({
     where: {
       organization: { code: 'jll-demo' },
@@ -1793,10 +1799,32 @@ async function seedLegacyOrganizationCourses(database: PrismaClient, superAdmin:
     orderBy: [{ learnerCategory: 'asc' }, { title: 'asc' }],
   });
   for (const source of sampleCourses) {
+    const existingCopy = await database.course.findFirst({
+      where: { organizationId: legacy.id, catalogSourceId: source.id },
+      select: { id: true },
+    });
+    if (existingCopy) continue;
+
+    let code = legacyCourseCode(source.code, source.id);
+    let existingCode = await database.course.findUnique({
+      where: { organizationId_code: { organizationId: legacy.id, code } },
+      select: { catalogSourceId: true },
+    });
+    if (existingCode?.catalogSourceId === source.id) continue;
+    if (existingCode) {
+      code = legacyCourseCode(source.code, source.id, true);
+      existingCode = await database.course.findUnique({
+        where: { organizationId_code: { organizationId: legacy.id, code } },
+        select: { catalogSourceId: true },
+      });
+      if (existingCode?.catalogSourceId === source.id) continue;
+      if (existingCode) throw new Error(`Unable to generate a unique legacy course code for catalog course ${source.id}`);
+    }
+
     await database.course.create({
       data: {
         organizationId: legacy.id,
-        code: `LEG-${source.code}`.slice(0, 24),
+        code,
         title: source.title,
         description: source.description,
         category: source.category,
