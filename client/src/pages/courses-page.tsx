@@ -18,6 +18,11 @@ const learnerCategoryLabels: Record<LearnerCategory, string> = {
   PROFESSIONAL: 'Professional',
 };
 const learnerCategoryOptions = Object.entries(learnerCategoryLabels) as Array<[LearnerCategory, string]>;
+const courseAudienceLabels: Record<LearnerCategory, string> = {
+  SCHOOL: 'School Students',
+  COLLEGE: 'College Students',
+  PROFESSIONAL: 'Professionals',
+};
 type Course = {
   id: string;
   organization: { id?: string; name?: string; code?: string; currency: string };
@@ -38,8 +43,19 @@ type Course = {
   instructors: Array<{ instructor: Instructor }>;
   topics: Array<{ id: string; plannedHours: number }>;
   _count: { enrollments: number; notes: number };
+  createdById?: string | null;
+  createdBySuperAdminId?: string | null;
   createdAt: string;
   updatedAt: string;
+};
+type CatalogCourse = {
+  id: string;
+  title: string;
+  description: string | null;
+  category: string;
+  learnerCategory: LearnerCategory;
+  eligibleLearnerCategories: LearnerCategory[];
+  plannedHours: number;
 };
 type CourseForm = {
   code: string;
@@ -107,6 +123,13 @@ export function CoursesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [showOrganizationPicker, setShowOrganizationPicker] = useState(false);
   const [selectedOrganizationId, setSelectedOrganizationId] = useState('');
+  const [courseDialog, setCourseDialog] = useState<'create' | 'catalog' | null>(null);
+  const [newCourseTitle, setNewCourseTitle] = useState('');
+  const [newCourseCategory, setNewCourseCategory] = useState<LearnerCategory | ''>('');
+  const [newCourseDescription, setNewCourseDescription] = useState('');
+  const [newCourseDuration, setNewCourseDuration] = useState('');
+  const [courseFormError, setCourseFormError] = useState('');
+  const [catalogSearch, setCatalogSearch] = useState('');
   const search = searchParams.get('search') ?? '';
   const status = searchParams.get('status') ?? '';
   const category = searchParams.get('category') ?? '';
@@ -132,6 +155,67 @@ export function CoursesPage() {
   const visibleCourses = courses.slice((page - 1) * pageSize, page * pageSize);
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState('');
+  const catalogQuery = useQuery({
+    queryKey: ['shared-course-catalog'],
+    queryFn: () => api<{ courses: CatalogCourse[] }>('/courses/catalog'),
+    enabled: role === 'ORG_ADMIN' && courseDialog === 'catalog',
+  });
+  const simpleCourseMutation = useMutation({
+    mutationFn: (body: { title: string; category: LearnerCategory; description?: string; durationHours?: number }) =>
+      api<{ course: Course }>('/courses/mine', { method: 'POST', body: JSON.stringify(body) }),
+    onSuccess: async () => {
+      setCourseDialog(null);
+      setActionError('');
+      setNewCourseTitle('');
+      setNewCourseCategory('');
+      setNewCourseDescription('');
+      setNewCourseDuration('');
+      setCourseFormError('');
+      await queryClient.invalidateQueries({ queryKey: ['courses'] });
+    },
+    onError: (cause) => setCourseFormError(cause instanceof ApiError ? cause.message : 'Course could not be created.'),
+  });
+  const catalogCourseMutation = useMutation({
+    mutationFn: (catalogCourseId: string) => api<{ course: Course }>('/courses/catalog', {
+      method: 'POST',
+      body: JSON.stringify({ catalogCourseId }),
+    }),
+    onSuccess: async () => {
+      setCourseDialog(null);
+      setActionError('');
+      setCatalogSearch('');
+      await queryClient.invalidateQueries({ queryKey: ['courses'] });
+    },
+    onError: (cause) => setActionError(cause instanceof ApiError ? cause.message : 'Catalog course could not be added.'),
+  });
+  const submitSimpleCourse = () => {
+    const title = newCourseTitle.trim();
+    if (title.length < 2) {
+      setCourseFormError('Enter a course name with at least 2 characters.');
+      return;
+    }
+    if (!newCourseCategory) {
+      setCourseFormError('Choose a course category.');
+      return;
+    }
+    const durationHours = newCourseDuration ? Number(newCourseDuration) : undefined;
+    if (durationHours !== undefined && (!Number.isInteger(durationHours) || durationHours < 1 || durationHours > 10000)) {
+      setCourseFormError('Duration must be between 1 and 10000 hours.');
+      return;
+    }
+    simpleCourseMutation.mutate({
+      title,
+      category: newCourseCategory,
+      ...(newCourseDescription.trim() ? { description: newCourseDescription.trim() } : {}),
+      ...(durationHours !== undefined ? { durationHours } : {}),
+    });
+  };
+  const catalogCoursesByCategory = learnerCategoryOptions.map(([category]) => ({
+    category,
+    courses: (catalogQuery.data?.courses ?? []).filter((course) =>
+      course.learnerCategory === category
+      && course.title.toLocaleLowerCase().includes(catalogSearch.trim().toLocaleLowerCase())),
+  }));
   const archiveMutation = useMutation({
     mutationFn: ({ courseId, targetOrganizationId }: { courseId: string; targetOrganizationId?: string }) => {
       const scopedBase = isPlatformScope
@@ -159,13 +243,16 @@ export function CoursesPage() {
     <div className="portal-layout">
       <PortalSidebar role={role} />
       <section className="portal-content">
-        <PageHeader title="Courses" backTo={roleDashboard(role)} breadcrumbs={['Dashboard', 'Courses']} />
+        <PageHeader title={role === 'ORG_ADMIN' ? 'My Courses' : 'Courses'} backTo={roleDashboard(role)} breadcrumbs={['Dashboard', role === 'ORG_ADMIN' ? 'My Courses' : 'Courses']} />
         <p className="muted">Build course outlines, assign faculty, and track topic delivery.</p>
         <div className="directory-filters">
           <label className="field search-field"><span>Search courses</span><input className="input" value={search} onChange={(event) => updateQuery('search', event.target.value)} /></label>
           <label className="field"><span>Student audience</span><select className="input" value={category} onChange={(event) => updateQuery('category', event.target.value)}><option value="">All categories</option>{learnerCategoryOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <label className="field"><span>Status</span><select className="input" value={status} onChange={(event) => updateQuery('status', event.target.value)}><option value="">All statuses</option><option value="DRAFT">Draft</option><option value="PUBLISHED">Published</option><option value="ARCHIVED">Archived</option></select></label>
-          {role === 'ORG_ADMIN' && <Link className="button button-primary" to={`${base}/new?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Add New Course</Link>}
+          {role === 'ORG_ADMIN' && <>
+            <Button type="button" onClick={() => { setCourseDialog('create'); setCourseFormError(''); }}>+ Add Course</Button>
+            <Link className="button button-secondary" to={`${base}/new?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Add New Course</Link>
+          </>}
           {role === 'SUPER_ADMIN' && (isPlatformScope
             ? <Button type="button" onClick={() => setShowOrganizationPicker(true)}>Add New Course</Button>
             : <Link className="button button-primary" to={`${base}/new?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Add New Course</Link>)}
@@ -173,10 +260,13 @@ export function CoursesPage() {
         {query.isLoading && <p className="loading">Loading courses…</p>}
         {query.error && <p className="notice notice-error" role="alert">{query.error instanceof ApiError ? query.error.message : 'Courses could not be loaded.'}</p>}
         {actionError && <p className="notice notice-error" role="alert">{actionError}</p>}
-        {query.data && courses.length === 0 && <div className="card empty-state"><h2>No courses found</h2><p>{search || status || category ? 'Adjust your search or filters.' : 'Create a course to get started.'}</p></div>}
+        {query.data && courses.length === 0 && <div className="card empty-state">
+          <h2>{!search && !status && !category && role === 'SUPER_ADMIN' && organizationId ? 'No courses added yet.' : 'No courses found'}</h2>
+          <p>{search || status || category ? 'Adjust your search or filters.' : 'Create a course to get started.'}</p>
+        </div>}
         {courses.length > 0 && <div className="table-scroll card course-management-table-scroll">
           <table className={`data-table course-management-table${isPlatformScope ? ' course-management-table--platform' : ''}`}>
-            <thead><tr>{isPlatformScope && <th>Organization</th>}<th>Course ID</th><th>Course name</th><th>Description</th><th>Assigned Tutors</th><th>Category / Audience</th><th>Duration</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
+            <thead><tr>{isPlatformScope && <th>Organization</th>}<th>Course ID</th><th>Course name</th><th>Description</th><th>Assigned Tutors</th><th>Category / Audience</th><th>Duration</th><th>Status</th><th>Added by</th><th>Created</th><th>Actions</th></tr></thead>
             <tbody>{visibleCourses.map((course) => <tr key={course.id}>
               {isPlatformScope && <td>{course.organization.name}<small>{course.organization.code}</small></td>}
               <td><code title={course.id}>{course.id.slice(0, 12)}</code><small className="course-code">{course.code}</small></td>
@@ -186,11 +276,12 @@ export function CoursesPage() {
               <td><strong>{course.category}</strong><small>{course.eligibleLearnerCategories.map(learnerCategoryName).join(', ')}</small></td>
               <td>{course.plannedHours} planned hours<small>{new Date(course.startDate).toLocaleDateString()} – {new Date(course.endDate).toLocaleDateString()}</small></td>
               <td><span className={`status-pill status-${course.status.toLowerCase()}`}>{course.status}</span></td>
+              <td>{course.createdById ? 'Organization Admin' : 'Super Admin'}</td>
               <td>{new Date(course.createdAt).toLocaleDateString()}</td>
               <td className="table-actions">
-                <Link className="button button-secondary" to={`${isPlatformScope
+                {(role !== 'TUTOR' || course.instructors.some(({ instructor }) => instructor.id === user?.id)) && <Link className="button button-secondary" to={`${isPlatformScope
                   ? `/super-admin/organizations/${encodeURIComponent(course.organization.id ?? '')}/courses`
-                  : base}/${course.id}?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>View</Link>
+                  : base}/${course.id}?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>View course</Link>}
                 {course.status !== 'ARCHIVED' && (role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <>
                   <Link className="button button-ghost" to={`${isPlatformScope
                     ? `/super-admin/organizations/${encodeURIComponent(course.organization.id ?? '')}/courses`
@@ -231,6 +322,71 @@ export function CoursesPage() {
                 `/super-admin/organizations/${encodeURIComponent(selectedOrganizationId)}/courses/new?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`,
               )}>Continue</Button>
               <Button type="button" variant="secondary" onClick={() => setShowOrganizationPicker(false)}>Cancel</Button>
+            </div>
+          </section>
+        </div>}
+        {courseDialog === 'create' && <div className="dialog-backdrop">
+          <section className="dialog card detail-dialog" role="dialog" aria-modal="true" aria-labelledby="create-course-title">
+            <h2 id="create-course-title">Add Course</h2>
+            <p className="muted">This course will be added to your organization and made available for student and Tutor selection.</p>
+            <div className="form-grid">
+              <label className="field">
+                <span>Course Name</span>
+                <input className="input" value={newCourseTitle} maxLength={160} onChange={(event) => setNewCourseTitle(event.target.value)} />
+              </label>
+              <label className="field">
+                <span>Category</span>
+                <select className="input" value={newCourseCategory} onChange={(event) => setNewCourseCategory(event.target.value as LearnerCategory | '')}>
+                  <option value="">Select category</option>
+                  {learnerCategoryOptions.map(([value]) => <option key={value} value={value}>{courseAudienceLabels[value]}</option>)}
+                </select>
+              </label>
+              <label className="field form-grid-span">
+                <span>Description (optional)</span>
+                <textarea className="input textarea" maxLength={5000} value={newCourseDescription} onChange={(event) => setNewCourseDescription(event.target.value)} />
+              </label>
+              <label className="field">
+                <span>Duration (hours, optional)</span>
+                <input className="input" type="number" min={1} max={10000} value={newCourseDuration} onChange={(event) => setNewCourseDuration(event.target.value)} />
+              </label>
+            </div>
+            {courseFormError && <p className="notice notice-error" role="alert">{courseFormError}</p>}
+            <div className="row-actions">
+              <Button type="button" disabled={simpleCourseMutation.isPending} onClick={submitSimpleCourse}>
+                {simpleCourseMutation.isPending ? 'Saving…' : 'Add Course'}
+              </Button>
+              <Button type="button" variant="secondary" disabled={simpleCourseMutation.isPending} onClick={() => setCourseDialog('catalog')}>Add from catalog</Button>
+              <Button type="button" variant="secondary" disabled={simpleCourseMutation.isPending} onClick={() => setCourseDialog(null)}>Cancel</Button>
+            </div>
+          </section>
+        </div>}
+        {courseDialog === 'catalog' && <div className="dialog-backdrop">
+          <section className="dialog card detail-dialog" role="dialog" aria-modal="true" aria-labelledby="shared-course-catalog-title">
+            <h2 id="shared-course-catalog-title">Add from catalog</h2>
+            <p className="muted">Choose a shared course to add a tenant-owned copy to your organization.</p>
+            <label className="field">
+              <span>Search courses</span>
+              <input className="input" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} />
+            </label>
+            {catalogQuery.isLoading && <p className="loading" role="status">Loading course catalog…</p>}
+            {catalogQuery.error && <p className="notice notice-error" role="alert">{catalogQuery.error instanceof ApiError ? catalogQuery.error.message : 'Course catalog could not be loaded.'}</p>}
+            {catalogCoursesByCategory.map(({ category: group, courses: options }) => (
+              <fieldset key={group}>
+                <legend>{courseAudienceLabels[group]}</legend>
+                {options.length === 0 ? <p className="muted">No matching courses.</p> : options.map((course) => (
+                  <div className="row-actions" key={course.id}>
+                    <span>{course.title}</span>
+                    <Button type="button" disabled={catalogCourseMutation.isPending} onClick={() => catalogCourseMutation.mutate(course.id)}>
+                      {catalogCourseMutation.isPending ? 'Adding…' : 'Add'}
+                    </Button>
+                  </div>
+                ))}
+              </fieldset>
+            ))}
+            {actionError && <p className="notice notice-error" role="alert">{actionError}</p>}
+            <div className="row-actions">
+              <Button type="button" variant="secondary" onClick={() => setCourseDialog('create')}>Back</Button>
+              <Button type="button" variant="secondary" onClick={() => setCourseDialog(null)}>Cancel</Button>
             </div>
           </section>
         </div>}

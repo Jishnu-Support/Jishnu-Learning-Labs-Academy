@@ -60,7 +60,9 @@ managerRoutes.post('/sessions', validateBody(createSessionSchema), controller.cr
 managerRoutes.patch('/sessions/:sessionId', validateParams(sessionIdSchema), validateBody(updateSessionSchema), controller.updateSession);
 managerRoutes.post('/sessions/:sessionId/cancel', validateParams(sessionIdSchema), controller.cancelSession);
 managerRoutes.post('/sessions/:sessionId/start', validateParams(sessionIdSchema), controller.startSession);
+managerRoutes.post('/sessions/:sessionId/complete', validateParams(sessionIdSchema), controller.completeSession);
 managerRoutes.post('/sessions/:sessionId/host', validateParams(sessionIdSchema), controller.hostSession);
+managerRoutes.post('/sessions/:sessionId/host-joined', validateParams(sessionIdSchema), controller.markSessionHostJoined);
 managerRoutes.get('/sessions/:sessionId/attendees', validateParams(sessionIdSchema), controller.attendees);
 managerRoutes.put('/sessions/:sessionId/attendance/:studentId', validateParams(sessionAttendanceParamsSchema), controller.markAttendance);
 managerRoutes.get('/library', controller.listLibrary);

@@ -1,7 +1,20 @@
-import { AttendanceMark, LibraryKind } from '@prisma/client';
+import { AttendanceMark, ExpertSessionStatus, LibraryKind, SessionMeetingPlatform } from '@prisma/client';
 import { z } from 'zod';
 
 const id = z.string().min(1).max(64);
+
+export function isValidMeetingUrl(platform: SessionMeetingPlatform, value: string): boolean {
+  const url = new URL(value);
+  const host = url.hostname.toLowerCase();
+  const validHost = platform === SessionMeetingPlatform.GOOGLE_MEET
+    ? host === 'meet.google.com'
+    : platform === SessionMeetingPlatform.ZOOM
+      ? host === 'zoom.us' || host.endsWith('.zoom.us')
+      : platform === SessionMeetingPlatform.MICROSOFT_TEAMS
+        ? host === 'teams.microsoft.com' || host === 'teams.live.com'
+        : platform === SessionMeetingPlatform.OTHER;
+  return url.protocol === 'https:' && validHost;
+}
 
 export const sessionIdSchema = z.object({ sessionId: id });
 export const courseIdSchema = z.object({ courseId: id });
@@ -18,22 +31,52 @@ export const studentReportsQuerySchema = z.object({ courseId: id.optional() });
 export const sessionListQuerySchema = z.object({
   tab: z.enum(['LIVE', 'UPCOMING', 'PAST']).optional(),
   courseId: id.optional(),
+  tutorId: id.optional(),
+  status: z.nativeEnum(ExpertSessionStatus).optional(),
 });
 
-export const createSessionSchema = z.object({
+const sessionFieldsSchema = z.object({
   courseId: id,
+  batchId: id.nullable().optional(),
   title: z.string().trim().min(3).max(160),
   description: z.string().trim().max(4000).default(''),
   startsAt: z.string().datetime(),
   durationMinutes: z.number().int().min(5).max(240),
   freePreview: z.boolean().optional().default(false),
-  meetingUrl: z.string().url().refine((value) => {
-    const url = new URL(value);
-    return url.protocol === 'https:' && url.hostname === 'meet.google.com';
-  }, 'Enter a secure Google Meet link').nullable().optional(),
+  status: z.enum([ExpertSessionStatus.DRAFT, ExpertSessionStatus.SCHEDULED]).optional().default(ExpertSessionStatus.SCHEDULED),
+  meetingPlatform: z.nativeEnum(SessionMeetingPlatform).optional(),
+  meetingLink: z.string().url().nullable().optional(),
+  meetingUrl: z.string().url().nullable().optional(),
+  meetingId: z.string().trim().max(120).nullable().optional(),
+  passcode: z.string().trim().max(120).nullable().optional(),
+  recordingUrl: z.string().url().refine((value) => new URL(value).protocol === 'https:', 'Recording links must use HTTPS').nullable().optional(),
+  audienceType: z.enum(['ALL', 'SELECTED_TUTOR']).optional().default('SELECTED_TUTOR'),
 });
 
-export const updateSessionSchema = createSessionSchema.partial();
+export const createSessionSchema = sessionFieldsSchema.superRefine((session, context) => {
+  const platform = session.meetingPlatform ?? (session.meetingUrl ? SessionMeetingPlatform.GOOGLE_MEET : SessionMeetingPlatform.PLATFORM_ROOM);
+  const link = session.meetingLink ?? session.meetingUrl ?? null;
+  if (platform === SessionMeetingPlatform.PLATFORM_ROOM) {
+    if (link) context.addIssue({ code: 'custom', path: ['meetingLink'], message: 'A platform room does not use a meeting link' });
+    return;
+  }
+  if (!link) {
+    context.addIssue({ code: 'custom', path: ['meetingLink'], message: 'Meeting link is required for this platform' });
+    return;
+  }
+  if (!isValidMeetingUrl(platform, link)) {
+    context.addIssue({ code: 'custom', path: ['meetingLink'], message: 'Enter a valid HTTPS meeting link for the selected platform' });
+  }
+});
+
+export const updateSessionSchema = sessionFieldsSchema.partial().superRefine((session, context) => {
+  const link = session.meetingLink ?? session.meetingUrl;
+  if (!link) return;
+  const url = new URL(link);
+  if (url.protocol !== 'https:' || (session.meetingPlatform && !isValidMeetingUrl(session.meetingPlatform, link))) {
+    context.addIssue({ code: 'custom', path: ['meetingLink'], message: 'Enter a secure meeting link for the selected platform' });
+  }
+});
 
 export const attendanceMarkSchema = z.object({ status: z.nativeEnum(AttendanceMark) });
 
@@ -54,6 +97,7 @@ export const createLibraryItemSchema = z.object({
   subject: z.string().trim().max(80).optional(),
   title: z.string().trim().min(2).max(160),
   description: z.string().trim().max(4000).default(''),
+  published: z.preprocess((value) => value === 'true' ? true : value === 'false' ? false : value, z.boolean()).optional().default(false),
   contentText: z.string().trim().max(100_000).optional(),
   externalUrl: z.string().url().refine((value) => new URL(value).protocol === 'https:', 'Links must use HTTPS').optional(),
 }).superRefine((item, context) => {

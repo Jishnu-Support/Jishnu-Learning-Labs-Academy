@@ -17,8 +17,8 @@ function makeUser(role: CurrentUser['role']): CurrentUser {
 
 function LocationStateReader() {
   const location = useLocation();
-  const state = location.state as { toast?: string } | undefined;
-  return <output data-testid="location">{`${location.pathname}${location.search}`}::{state?.toast ?? ''}</output>;
+  const state = location.state as { toast?: string; notice?: string } | undefined;
+  return <output data-testid="location">{`${location.pathname}${location.search}`}::{state?.toast ?? state?.notice ?? ''}</output>;
 }
 
 describe('RouteGuard', () => {
@@ -54,5 +54,23 @@ describe('RouteGuard', () => {
     );
 
     expect(screen.getByTestId('location')).toHaveTextContent('/student::You do not have access to that page');
+  });
+
+  it('requires a new organization admin to complete the organization profile', () => {
+    const user = { ...makeUser('ORG_ADMIN'), organization: { name: 'Demo Academy', code: 'demo', isPlatformOwner: false, profileCompleted: false } };
+    render(
+      <AuthContext.Provider value={{ user, loading: false, logout: vi.fn() }}>
+        <MemoryRouter initialEntries={['/org-admin/students']}>
+          <Routes>
+            <Route element={<RouteGuard roles={['ORG_ADMIN']} />}>
+              <Route path="/org-admin/students" element={<div>Organization dashboard</div>} />
+              <Route path="/my-profile" element={<LocationStateReader />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    expect(screen.getByTestId('location')).toHaveTextContent('/my-profile::Complete your organization profile to continue.');
   });
 });

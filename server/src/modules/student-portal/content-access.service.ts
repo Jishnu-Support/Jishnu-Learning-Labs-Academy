@@ -17,7 +17,7 @@ export async function canAccessContent(input: {
     where: { organizationId: input.organizationId, userId: input.userId },
     select: { learnerCategory: true },
   });
-  if (!profile) throw new HttpError(404, 'Student profile not found');
+  if (!profile) return false;
   const enrollment = await prisma.enrollment.findFirst({
     where: {
       organizationId: input.organizationId,

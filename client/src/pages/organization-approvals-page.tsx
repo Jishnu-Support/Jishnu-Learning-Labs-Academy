@@ -4,11 +4,13 @@ import { useSearchParams } from 'react-router-dom';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/ui/button';
 import { PageHeader } from '../components/page-header';
+import { SuperAdminPeopleTabs } from '../components/super-admin-people-tabs';
 import { api, ApiError } from '../lib/api';
 
 type Organization = {
   id: string;
   name: string;
+  description?: string;
   headName: string;
   email: string;
   contactNumber: string;
@@ -17,7 +19,7 @@ type Organization = {
   isPlatformOwner: boolean;
   status: 'ACTIVE' | 'APPROVED' | 'PENDING' | 'REJECTED' | 'SUSPENDED';
   createdAt: string;
-  counts: { students: number; tutors: number };
+  counts: { students: number; tutors: number; courses: number };
   tutorRating: { averageRating: number | null; reviewCount: number };
 };
 type Action = 'suspend' | 'reactivate' | 'approve' | 'reject';
@@ -93,7 +95,11 @@ export function OrganizationApprovalsPage() {
     <section>
       <p className="eyebrow">SUPER ADMIN PORTAL</p>
       <PageHeader title="Organizations" backTo="/super-admin/dashboard" breadcrumbs={['Dashboard', 'Organizations']} />
-      <p className="muted">Monitor platform organizations and suspend or reactivate access. User records are not shown here.</p>
+      <SuperAdminPeopleTabs />
+      <div className="organization-list-toolbar">
+        <p className="muted">Monitor platform organizations and suspend or reactivate access. User records are not shown here.</p>
+        <Link className="button button-primary" to="/super-admin/organizations/create">+ Add Organization</Link>
+      </div>
       <label className="field organization-search">
         <span>Search organizations</span>
         <input className="input" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Name, head, email, city or country" />
@@ -107,9 +113,11 @@ export function OrganizationApprovalsPage() {
             <div>
               <span className={`status-pill status-${organization.status.toLowerCase()}`}>{organization.status}</span>
               <h2>{organization.name}</h2>
+              {organization.description && <p className="muted">{organization.description}</p>}
               <p>{organization.headName} · {organization.email}</p>
               <p className="muted">{organization.contactNumber} · {organization.city}, {organization.country}</p>
-              <p className="muted">Registered {new Date(organization.createdAt).toLocaleDateString()} · {organization.counts.students} students · {organization.counts.tutors} Tutors</p>
+              <p className="muted">Registered {new Date(organization.createdAt).toLocaleDateString()} · {organization.counts.students} students · {organization.counts.tutors} Tutors · {organization.counts.courses} courses</p>
+              {organization.counts.courses === 0 && <p className="notice notice-info" role="status">No courses added yet.</p>}
               <p className="muted">Tutor rating: {organization.tutorRating.averageRating === null ? 'No ratings' : `${organization.tutorRating.averageRating.toFixed(1)} / 5`} · {organization.tutorRating.reviewCount} reviews</p>
               {organization.isPlatformOwner && <span className="status-pill status-published">Platform owner</span>}
               {['ACTIVE', 'APPROVED'].includes(organization.status) && <div className="row-actions">

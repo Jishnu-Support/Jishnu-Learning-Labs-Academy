@@ -3,16 +3,21 @@ import { basename, extname } from 'node:path';
 import type { Express } from 'express';
 import { fileTypeFromBuffer } from 'file-type';
 import {
-  AssessmentAttemptStatus, AssessmentStatus, AttendanceMark, EnrollmentStatus, ExpertSessionStatus, LibraryItemScope, LibraryKind,
+  AssessmentAttemptStatus, AssessmentStatus, AttendanceMark, DocumentConversionStatus, EnrollmentStatus, ExpertSessionStatus,
+  LibraryItemScope, LibraryKind, SessionMeetingPlatform,
   MediaSource, MediaStatus, MediaType, MediaVisibility, NotificationType, ResultReleaseMode, Role,
 } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
 import { logger } from '../../config/logger.js';
 import { HttpError } from '../../utils/http-error.js';
-import { notifyAfterCommit, notifyCourseStudents } from '../notifications/notifications.service.js';
+import { notifyAfterCommit, notifyCourseStudents, notifyUsers } from '../notifications/notifications.service.js';
+import { env } from '../../config/env.js';
 import { localDiskStorage } from '../notes/storage.service.js';
 import { assertActiveCourseEnrollment, canAccessContent, requireContentAccess } from './content-access.service.js';
-import { convertOfficeDocumentToPdf, countDocumentPages, renderDocumentPage, validateLibraryFile } from './library-document.service.js';
+import { countDocumentPages, renderDocumentPage, validateLibraryFile } from './library-document.service.js';
+import { enqueueLibraryConversion } from './library-conversion.worker.js';
+import { isValidMeetingUrl } from './student-portal.schemas.js';
+import { getSessionBucket } from './session-bucket.js';
 
 type Actor = { organizationId: string | null; userId: string; role: Role };
 const maxLibraryCoverBytes = 5 * 1024 * 1024;
@@ -98,43 +103,59 @@ async function requireSessionContentAccess(input: {
   }
 }
 
-function sessionTabWhere(tab: 'LIVE' | 'UPCOMING' | 'PAST' | undefined, now: Date) {
+function sessionTabWhere(tab: 'LIVE' | 'UPCOMING' | 'PAST' | undefined, now: Date, includeDraft = false) {
+  const visibleStatuses = {
+    in: includeDraft
+      ? [ExpertSessionStatus.DRAFT, ExpertSessionStatus.SCHEDULED, ExpertSessionStatus.LIVE]
+      : [ExpertSessionStatus.SCHEDULED, ExpertSessionStatus.LIVE],
+  };
   if (tab === 'LIVE') return {
-    status: { in: [ExpertSessionStatus.SCHEDULED, ExpertSessionStatus.LIVE] },
+    status: visibleStatuses,
     startsAt: { lte: now, gte: new Date(now.getTime() - 240 * 60_000) },
   };
-  if (tab === 'UPCOMING') return {
-    status: { not: ExpertSessionStatus.CANCELLED },
-    startsAt: { gt: now },
-  };
+  if (tab === 'UPCOMING') return { status: visibleStatuses, startsAt: { gt: now } };
   if (tab === 'PAST') return {
     OR: [
       { status: { in: [ExpertSessionStatus.CANCELLED, ExpertSessionStatus.COMPLETED] } },
-      { startsAt: { lte: now }, status: { in: [ExpertSessionStatus.SCHEDULED, ExpertSessionStatus.LIVE] } },
+      { status: visibleStatuses, startsAt: { lte: now } },
     ],
   };
-  return {};
+  return { status: { not: ExpertSessionStatus.DRAFT } };
 }
 
-export async function listSessions(actor: Actor, tab?: 'LIVE' | 'UPCOMING' | 'PAST', courseId?: string) {
+export async function listSessions(
+  actor: Actor,
+  tab?: 'LIVE' | 'UPCOMING' | 'PAST',
+  courseId?: string,
+  filters: { tutorId?: string; status?: ExpertSessionStatus } = {},
+) {
   const organizationId = tenantId(actor);
   if (actor.role === Role.STUDENT && courseId) {
     await assertActiveCourseEnrollment(organizationId, actor.userId, courseId);
   }
   const now = new Date();
-  const studentEnrollments = actor.role === Role.STUDENT
+  const [studentEnrollments, studentProfile] = actor.role === Role.STUDENT
     ? await prisma.enrollment.findMany({
       where: { organizationId, studentId: actor.userId, status: EnrollmentStatus.ACTIVE },
       select: { courseId: true, selectedTutorId: true },
-    })
-    : [];
+    }).then(async (enrollments) => [
+      enrollments,
+      await prisma.studentProfile.findFirst({
+        where: { organizationId, userId: actor.userId },
+        select: { selectedTutorId: true },
+      }),
+    ] as const)
+    : [[], null] as const;
   const enrollmentByCourse = new Map(studentEnrollments.map((enrollment) => [enrollment.courseId, enrollment]));
   const where = {
     organizationId,
-    AND: [sessionTabWhere(tab, now)],
+    AND: [sessionTabWhere(tab, now, actor.role !== Role.STUDENT)],
     ...(courseId ? { courseId } : {}),
+    ...(filters.status ? { status: filters.status } : {}),
+    ...(filters.tutorId ? { hostId: filters.tutorId } : {}),
+    ...(actor.role === Role.STUDENT ? { status: { in: [ExpertSessionStatus.SCHEDULED, ExpertSessionStatus.LIVE] } } : {}),
+    ...(actor.role === Role.TUTOR ? { hostId: actor.userId } : {}),
     ...(actor.role === Role.STUDENT ? {
-      status: { not: ExpertSessionStatus.CANCELLED },
       OR: [
         { courseId: { in: studentEnrollments.map(({ courseId }) => courseId) } },
         { courseId: null, batch: { students: { some: { studentId: actor.userId, organizationId } } } },
@@ -147,6 +168,7 @@ export async function listSessions(actor: Actor, tab?: 'LIVE' | 'UPCOMING' | 'PA
     where,
     select: {
       id: true, title: true, description: true, startsAt: true, durationMinutes: true, status: true, courseId: true, freePreview: true, meetingUrl: true,
+      meetingPlatform: true, meetingLink: true, meetingId: true, passcode: true, recordingUrl: true, audienceType: true, batchId: true,
       course: { select: { id: true, code: true, title: true } },
       host: { select: { id: true, name: true, role: true } },
       attendances: actor.role === Role.STUDENT ? {
@@ -169,12 +191,19 @@ export async function listSessions(actor: Actor, tab?: 'LIVE' | 'UPCOMING' | 'PA
     })
     : [];
   const assignedTutorKeys = new Set(courseTutorAssignments.map(({ courseId: id, instructorId }) => `${id}:${instructorId}`));
+  const studentBatchIds = actor.role === Role.STUDENT && sessions.some((session) => session.batchId)
+    ? new Set((await prisma.batchStudent.findMany({
+      where: { organizationId, studentId: actor.userId, batchId: { in: sessions.flatMap((session) => session.batchId ? [session.batchId] : []) } },
+      select: { batchId: true },
+    })).map(({ batchId }) => batchId))
+    : new Set<string>();
   const visibleSessions = actor.role === Role.STUDENT
     ? sessions.filter((session) => {
-      if (!session.courseId || session.host.role !== Role.TUTOR) return true;
-      const selectedTutorId = enrollmentByCourse.get(session.courseId)?.selectedTutorId;
-      return selectedTutorId === session.host.id ||
-        (!selectedTutorId && assignedTutorKeys.has(`${session.courseId}:${session.host.id}`));
+      if (session.batchId && !studentBatchIds.has(session.batchId)) return false;
+      if (!session.courseId || session.host.role !== Role.TUTOR || session.audienceType === 'ALL') return true;
+      const selectedTutorId = enrollmentByCourse.get(session.courseId)?.selectedTutorId ?? studentProfile?.selectedTutorId;
+      return selectedTutorId === session.host.id &&
+        assignedTutorKeys.has(`${session.courseId}:${session.host.id}`);
     })
     : sessions;
   let tutorAttendanceKeys: Set<string> | null = null;
@@ -206,41 +235,98 @@ export async function listSessions(actor: Actor, tab?: 'LIVE' | 'UPCOMING' | 'PA
     })))
     : visibleSessions.map((session) => ({ session, locked: false }));
   return withAccess.filter(({ session }) => {
-    const endsAt = session.startsAt.getTime() + session.durationMinutes * 60_000;
-    if (tab === 'LIVE') return session.status !== ExpertSessionStatus.CANCELLED &&
-      now.getTime() >= session.startsAt.getTime() && now.getTime() < endsAt;
-    if (tab === 'UPCOMING') return session.startsAt > now;
+    if (actor.role === Role.STUDENT && !(['SCHEDULED', 'LIVE'] as ExpertSessionStatus[]).includes(session.status)) return false;
+    const bucket = getSessionBucket(session.startsAt, session.durationMinutes, now);
+    if (tab === 'LIVE') return bucket === 'LIVE';
+    if (tab === 'UPCOMING') return bucket === 'UPCOMING';
     if (tab === 'PAST') return session.status === ExpertSessionStatus.CANCELLED ||
-      session.status === ExpertSessionStatus.COMPLETED || now.getTime() > endsAt;
+      session.status === ExpertSessionStatus.COMPLETED || bucket === 'PAST';
     return true;
   }).map(({ session, locked }) => {
     const host = actor.role === Role.TUTOR
       ? { id: actor.userId, name: session.host.id === actor.userId ? 'You' : 'Course Tutor' }
       : session.host;
-    const attendances = actor.role === Role.TUTOR && tutorAttendanceKeys && session.courseId
+    const attendances = actor.role === Role.TUTOR && tutorAttendanceKeys && session.courseId && session.audienceType !== 'ALL'
       ? session.attendances.filter(({ studentId }) => tutorAttendanceKeys?.has(`${session.courseId}:${studentId}`) === true)
       : session.attendances;
+    const safeSession = actor.role === Role.STUDENT && locked
+      ? { ...session, meetingUrl: null, meetingLink: null, meetingId: null, passcode: null }
+      : session;
     return {
-      ...session,
+      ...safeSession,
       host,
       attendances,
       locked,
+      ...(tab === 'PAST' || actor.role !== Role.STUDENT ? { recordingUrl: session.recordingUrl } : { recordingUrl: null }),
       joinAvailable: session.status !== ExpertSessionStatus.CANCELLED &&
         !locked &&
         now >= new Date(session.startsAt.getTime() - 10 * 60_000) &&
-        now <= new Date(session.startsAt.getTime() + session.durationMinutes * 60_000),
+        now < new Date(session.startsAt.getTime() + session.durationMinutes * 60_000),
     };
   });
 }
 
-export async function createSession(actor: Actor, input: {
-  courseId: string; title: string; description: string; startsAt: string; durationMinutes: number; freePreview?: boolean; meetingUrl?: string | null;
-}) {
+type SessionInput = {
+  courseId: string;
+  batchId?: string | null;
+  title: string;
+  description: string;
+  startsAt: string;
+  durationMinutes: number;
+  freePreview?: boolean;
+  status?: 'DRAFT' | 'SCHEDULED';
+  meetingPlatform?: SessionMeetingPlatform;
+  meetingLink?: string | null;
+  meetingUrl?: string | null;
+  meetingId?: string | null;
+  passcode?: string | null;
+  recordingUrl?: string | null;
+  audienceType?: 'ALL' | 'SELECTED_TUTOR';
+};
+
+async function notifySessionAudience(session: {
+  id: string; organizationId: string; courseId: string | null; hostId: string; title: string;
+  startsAt: Date; audienceType: string; status: ExpertSessionStatus; batchId?: string | null; updatedAt?: Date;
+}, changed: boolean) {
+  if (!session.courseId || session.status === ExpertSessionStatus.DRAFT) return;
+  const enrollments = await prisma.enrollment.findMany({
+    where: {
+      organizationId: session.organizationId,
+      courseId: session.courseId,
+      status: EnrollmentStatus.ACTIVE,
+      ...(session.audienceType === 'SELECTED_TUTOR' ? { selectedTutorId: session.hostId } : {}),
+    },
+    select: { studentId: true },
+  });
+  const batchStudents = session.batchId ? new Set((await prisma.batchStudent.findMany({
+    where: { organizationId: session.organizationId, batchId: session.batchId },
+    select: { studentId: true },
+  })).map(({ studentId }) => studentId)) : null;
+  const recipients = enrollments.map(({ studentId }) => studentId).filter((studentId) => !batchStudents || batchStudents.has(studentId));
+  if (!recipients.length) return;
+  const verb = changed ? 'updated' : 'scheduled';
+  await notifyUsers(session.organizationId, enrollments.map(({ studentId }) => studentId), {
+    type: NotificationType.SESSION_SCHEDULED,
+    courseId: session.courseId,
+    title: `Expert Session ${verb}`,
+    body: `${session.title} is ${verb} for ${session.startsAt.toLocaleString()}.`,
+    link: `/student/courses/${session.courseId}/sessions`,
+    dedupeKey: `expert-session:${session.id}:${verb}:${session.status}:${session.updatedAt?.getTime() ?? session.startsAt.getTime()}`,
+  });
+}
+
+export async function createSession(actor: Actor, input: SessionInput) {
   requireManager(actor.role);
   const organizationId = tenantId(actor);
   await canManageCourse(actor, input.courseId);
+  if (input.batchId && !await prisma.batch.findFirst({
+    where: { id: input.batchId, organizationId, expertSessions: { some: { courseId: input.courseId } } },
+    select: { id: true },
+  })) throw new HttpError(400, 'Batch must belong to the selected course and organization');
   const startsAt = new Date(input.startsAt);
   if (startsAt.getTime() <= Date.now()) throw new HttpError(400, 'Schedule the class for a future time');
+  const meetingPlatform = input.meetingPlatform ?? (input.meetingUrl ? SessionMeetingPlatform.GOOGLE_MEET : SessionMeetingPlatform.PLATFORM_ROOM);
+  const status = input.status ?? ExpertSessionStatus.SCHEDULED;
   const session = await prisma.$transaction(async (tx) => {
     const created = await tx.expertSession.create({
       data: {
@@ -252,23 +338,26 @@ export async function createSession(actor: Actor, input: {
         startsAt,
         durationMinutes: input.durationMinutes,
         freePreview: input.freePreview ?? false,
-        meetingUrl: input.meetingUrl ?? null,
+        status,
+        batchId: input.batchId ?? null,
+        meetingPlatform,
+        meetingLink: input.meetingLink ?? input.meetingUrl ?? null,
+        meetingUrl: input.meetingLink ?? input.meetingUrl ?? null,
+        meetingId: input.meetingId ?? null,
+        passcode: input.passcode ?? null,
+        recordingUrl: input.recordingUrl ?? null,
+        audienceType: input.audienceType ?? (actor.role === Role.TUTOR ? 'SELECTED_TUTOR' : 'ALL'),
         roomName: `jll-${randomBytes(24).toString('base64url')}`,
       },
     });
     await tx.auditLog.create({
-      data: { organizationId, actorId: actor.userId, action: 'EXPERT_SESSION_SCHEDULED', targetType: 'ExpertSession', targetId: created.id, metadata: { courseId: input.courseId, startsAt } },
+      data: { organizationId, actorId: actor.userId, action: status === ExpertSessionStatus.DRAFT ? 'EXPERT_SESSION_DRAFTED' : 'EXPERT_SESSION_SCHEDULED', targetType: 'ExpertSession', targetId: created.id, metadata: { courseId: input.courseId, startsAt } },
     });
     return created;
   });
-  await notifyAfterCommit(() => notifyCourseStudents(organizationId, input.courseId, {
-    type: NotificationType.SESSION_SCHEDULED,
-    courseId: input.courseId,
-    title: 'Expert Session scheduled',
-    body: `${input.title} is scheduled for ${startsAt.toLocaleString()}.`,
-    link: `/student/courses/${input.courseId}/sessions`,
-    dedupeKey: `expert-session:${session.id}:scheduled`,
-  }), 'Expert Session notification');
+  if (status === ExpertSessionStatus.SCHEDULED) {
+    await notifyAfterCommit(() => notifySessionAudience(session, false), 'Expert Session notification');
+  }
   return session;
 }
 
@@ -279,9 +368,7 @@ async function managedSession(actor: Actor, sessionId: string) {
     where: {
       id: sessionId,
       organizationId,
-      ...(actor.role === Role.TUTOR ? {
-        course: { instructors: { some: { instructorId: actor.userId } } },
-      } : {}),
+      ...(actor.role === Role.TUTOR ? { hostId: actor.userId } : {}),
     },
   });
   if (!session) throw new HttpError(404, 'Expert Session not found');
@@ -291,7 +378,7 @@ async function managedSession(actor: Actor, sessionId: string) {
 export async function authorizeLiveSessionConnection(actor: Actor, sessionId: string): Promise<void> {
   const organizationId = tenantId(actor);
   const now = Date.now();
-  if (actor.role === Role.TUTOR || actor.role === Role.ORG_ADMIN) {
+  if (actor.role === Role.TUTOR) {
     const session = await managedSession(actor, sessionId);
     if (session.status !== ExpertSessionStatus.LIVE ||
       now < session.startsAt.getTime() - 10 * 60_000 ||
@@ -308,15 +395,21 @@ export async function authorizeLiveSessionConnection(actor: Actor, sessionId: st
       organizationId,
       status: { in: [ExpertSessionStatus.SCHEDULED, ExpertSessionStatus.LIVE] },
     },
-    select: { id: true, courseId: true, batchId: true, startsAt: true, durationMinutes: true, freePreview: true },
+    select: {
+      id: true, courseId: true, batchId: true, hostId: true, startsAt: true, durationMinutes: true, freePreview: true,
+      audienceType: true, meetingPlatform: true,
+    },
   });
   if (!session) throw new HttpError(404, 'Expert Session not found');
   if (now < session.startsAt.getTime() - 10 * 60_000 ||
-    now > session.startsAt.getTime() + session.durationMinutes * 60_000) {
+    now >= session.startsAt.getTime() + session.durationMinutes * 60_000) {
     throw new HttpError(409, 'The live room is unavailable outside its scheduled time window');
   }
   if (session.courseId) {
     await assertActiveCourseEnrollment(organizationId, actor.userId, session.courseId);
+    if (session.audienceType !== 'ALL' && !await canAccessCourse(organizationId, actor.userId, session.courseId, session.hostId)) {
+      throw new HttpError(404, 'Expert Session not found in your enrolled courses');
+    }
     await requireSessionContentAccess({
       organizationId,
       userId: actor.userId,
@@ -342,29 +435,73 @@ export async function authorizeLiveSessionConnection(actor: Actor, sessionId: st
   if (!attendance) throw new HttpError(403, 'Join the session before connecting to its live room');
 }
 
-export async function updateSession(actor: Actor, sessionId: string, input: {
-  courseId?: string; title?: string; description?: string; startsAt?: string; durationMinutes?: number; freePreview?: boolean; meetingUrl?: string | null;
-}) {
+export async function updateSession(actor: Actor, sessionId: string, input: Partial<SessionInput>) {
   const session = await managedSession(actor, sessionId);
-  if (session.status !== ExpertSessionStatus.SCHEDULED) throw new HttpError(409, 'Only scheduled sessions can be edited');
+  const recordingOnly = Object.keys(input).length === 1 && Object.hasOwn(input, 'recordingUrl');
+  if (recordingOnly) {
+    if (!(['COMPLETED', 'CANCELLED'] as ExpertSessionStatus[]).includes(session.status)) {
+      throw new HttpError(409, 'A recording link can be added after the session ends');
+    }
+  } else if (!(['DRAFT', 'SCHEDULED'] as ExpertSessionStatus[]).includes(session.status) ||
+      session.startsAt.getTime() <= Date.now()) {
+    throw new HttpError(409, 'Only upcoming draft or scheduled sessions can be edited');
+  }
   if (input.courseId) await canManageCourse(actor, input.courseId);
+  const batchId = input.batchId === undefined ? session.batchId : input.batchId;
+  const courseId = input.courseId ?? session.courseId;
+  if (batchId && (!courseId || !await prisma.batch.findFirst({
+    where: { id: batchId, organizationId: session.organizationId, expertSessions: { some: { courseId } } },
+    select: { id: true },
+  }))) throw new HttpError(400, 'Batch must belong to the selected course and organization');
   if (input.startsAt && new Date(input.startsAt).getTime() <= Date.now()) {
     throw new HttpError(400, 'Schedule the class for a future time');
+  }
+  const meetingLink = input.meetingLink ?? input.meetingUrl;
+  const meetingPlatform = input.meetingPlatform ?? session.meetingPlatform;
+  const resolvedMeetingLink = meetingLink ?? session.meetingLink;
+  if (!recordingOnly && meetingPlatform !== SessionMeetingPlatform.PLATFORM_ROOM &&
+      (!resolvedMeetingLink || (input.meetingPlatform && input.meetingPlatform !== session.meetingPlatform && !meetingLink))) {
+    throw new HttpError(400, 'Meeting link is required for this platform');
+  }
+  if (!recordingOnly && meetingPlatform !== SessionMeetingPlatform.PLATFORM_ROOM && resolvedMeetingLink &&
+      !isValidMeetingUrl(meetingPlatform, resolvedMeetingLink)) {
+    throw new HttpError(400, 'Enter a secure meeting link for the selected platform');
   }
   const updated = await prisma.expertSession.update({
     where: { id: session.id },
     data: {
-      ...input,
+      ...(input.courseId ? { courseId: input.courseId } : {}),
+      ...(input.batchId !== undefined ? { batchId: input.batchId } : {}),
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.durationMinutes !== undefined ? { durationMinutes: input.durationMinutes } : {}),
+      ...(input.freePreview !== undefined ? { freePreview: input.freePreview } : {}),
+      ...(input.status ? { status: input.status } : {}),
+      ...(input.meetingPlatform ? { meetingPlatform: input.meetingPlatform } : {}),
+      ...(meetingPlatform === SessionMeetingPlatform.PLATFORM_ROOM && input.meetingPlatform === SessionMeetingPlatform.PLATFORM_ROOM
+        ? { meetingLink: null, meetingUrl: null }
+        : meetingLink !== undefined ? { meetingLink, meetingUrl: meetingLink } : {}),
+      ...(input.meetingId !== undefined ? { meetingId: input.meetingId } : {}),
+      ...(input.passcode !== undefined ? { passcode: input.passcode } : {}),
+      ...(input.recordingUrl !== undefined ? { recordingUrl: input.recordingUrl } : {}),
+      ...(input.audienceType ? { audienceType: input.audienceType } : {}),
       ...(input.startsAt ? { startsAt: new Date(input.startsAt) } : {}),
     },
   });
   await prisma.auditLog.create({
     data: { organizationId: session.organizationId, actorId: actor.userId, action: 'EXPERT_SESSION_UPDATED', targetType: 'ExpertSession', targetId: session.id, metadata: { changedFields: Object.keys(input) } },
   });
+  if (!recordingOnly && updated.status === ExpertSessionStatus.SCHEDULED) {
+    await notifyAfterCommit(() => notifySessionAudience(updated, true), 'Expert Session update notification');
+  }
   return updated;
 }
 
-export async function changeSessionStatus(actor: Actor, sessionId: string, status: 'CANCELLED' | 'LIVE') {
+export async function changeSessionStatus(
+  actor: Actor,
+  sessionId: string,
+  status: 'CANCELLED' | 'LIVE' | 'COMPLETED',
+) {
   const session = await managedSession(actor, sessionId);
   if (status === ExpertSessionStatus.LIVE && session.status !== ExpertSessionStatus.SCHEDULED) {
     throw new HttpError(409, 'Only a scheduled session can be started');
@@ -379,10 +516,18 @@ export async function changeSessionStatus(actor: Actor, sessionId: string, statu
   if (status === ExpertSessionStatus.CANCELLED && session.status === ExpertSessionStatus.COMPLETED) {
     throw new HttpError(409, 'Completed sessions cannot be cancelled');
   }
+  if (status === ExpertSessionStatus.COMPLETED &&
+      (!(['LIVE', 'SCHEDULED'] as ExpertSessionStatus[]).includes(session.status) ||
+        Date.now() < session.startsAt.getTime() + session.durationMinutes * 60_000)) {
+    throw new HttpError(409, 'Only a session that has ended can be completed');
+  }
   const updated = await prisma.expertSession.update({ where: { id: session.id }, data: { status } });
   await prisma.auditLog.create({
     data: { organizationId: session.organizationId, actorId: actor.userId, action: status === ExpertSessionStatus.LIVE ? 'EXPERT_SESSION_STARTED' : 'EXPERT_SESSION_CANCELLED', targetType: 'ExpertSession', targetId: session.id, metadata: {} },
   });
+  if (status === ExpertSessionStatus.CANCELLED) {
+    await notifyAfterCommit(() => notifySessionAudience(updated, true), 'Expert Session cancellation notification');
+  }
   return updated;
 }
 
@@ -402,10 +547,17 @@ export async function joinSession(actor: Actor, sessionId: string) {
         { courseId: null, batch: { students: { some: { studentId: actor.userId, organizationId } } } },
       ],
     },
-    include: { host: { select: { role: true } } },
+    include: {
+      host: { select: { role: true } },
+      course: { select: { id: true } },
+    },
   });
   if (!session) throw new HttpError(404, 'Expert Session not found in your enrolled courses');
-  if (session.courseId && session.host.role === Role.TUTOR &&
+  if (session.batchId && !await prisma.batchStudent.findFirst({
+    where: { organizationId, batchId: session.batchId, studentId: actor.userId },
+    select: { studentId: true },
+  })) throw new HttpError(404, 'Expert Session not found in your assigned batch');
+  if (session.courseId && session.host.role === Role.TUTOR && session.audienceType !== 'ALL' &&
       !await canAccessCourse(organizationId, actor.userId, session.courseId, session.hostId)) {
     throw new HttpError(404, 'Expert Session not found in your enrolled courses');
   }
@@ -418,31 +570,79 @@ export async function joinSession(actor: Actor, sessionId: string) {
   });
   const now = new Date();
   if (now < new Date(session.startsAt.getTime() - 10 * 60_000) ||
-      now > new Date(session.startsAt.getTime() + session.durationMinutes * 60_000)) {
+      now >= new Date(session.startsAt.getTime() + session.durationMinutes * 60_000)) {
     throw new HttpError(409, 'Joining is available from 10 minutes before the class until it ends');
   }
   const status = now.getTime() > session.startsAt.getTime() ? AttendanceMark.LATE : AttendanceMark.PRESENT;
   const attendance = await prisma.attendanceRecord.upsert({
     where: { organizationId_sessionId_studentId: { organizationId, sessionId, studentId: actor.userId } },
     create: { organizationId, sessionId, courseId: session.courseId, studentId: actor.userId, status, joinedAt: now },
-    update: { joinedAt: now, status },
+    update: {},
   });
   await prisma.auditLog.create({
     data: { organizationId, actorId: actor.userId, action: 'EXPERT_SESSION_JOINED', targetType: 'ExpertSession', targetId: session.id, metadata: { attendanceId: attendance.id } },
   });
   if (session.courseId) await tryIssueStudentCertificate(organizationId, actor.userId, session.courseId);
-  return { sessionId: session.id };
+  const student = await prisma.user.findFirst({
+    where: { id: actor.userId, organizationId },
+    select: { name: true },
+  });
+  return {
+    sessionId: session.id,
+    platform: session.meetingPlatform,
+    meetingLink: session.meetingLink,
+    meetingId: session.meetingId,
+    passcode: session.passcode,
+    ...(session.meetingPlatform === SessionMeetingPlatform.PLATFORM_ROOM
+      ? { roomName: session.roomName, jitsiDomain: env.JITSI_DOMAIN, displayName: student?.name ?? 'Student', moderator: false }
+      : {}),
+  };
 }
 
 export async function hostSession(actor: Actor, sessionId: string) {
   const session = await managedSession(actor, sessionId);
+  if (session.meetingPlatform === SessionMeetingPlatform.PLATFORM_ROOM && actor.role === Role.ORG_ADMIN) {
+    throw new HttpError(403, 'Only the session tutor or a Super Admin can open the platform room');
+  }
   if (session.status !== ExpertSessionStatus.LIVE) throw new HttpError(409, 'Start the session before hosting');
   const now = Date.now();
   if (now < session.startsAt.getTime() - 10 * 60_000 ||
       now > session.startsAt.getTime() + session.durationMinutes * 60_000) {
     throw new HttpError(409, 'Hosting is available from 10 minutes before the class until it ends');
   }
-  return { sessionId: session.id };
+  const host = await prisma.user.findFirst({
+    where: { id: actor.userId, organizationId: session.organizationId },
+    select: { name: true },
+  });
+  return {
+    sessionId: session.id,
+    platform: session.meetingPlatform,
+    meetingLink: session.meetingLink,
+    meetingId: session.meetingId,
+    passcode: session.passcode,
+    ...(session.meetingPlatform === SessionMeetingPlatform.PLATFORM_ROOM
+      ? { roomName: session.roomName, jitsiDomain: env.JITSI_DOMAIN, displayName: host?.name ?? 'Tutor', moderator: true }
+      : {}),
+  };
+}
+
+export async function markSessionHostJoined(actor: Actor, sessionId: string) {
+  if (actor.role !== Role.TUTOR && actor.role !== Role.SUPER_ADMIN) {
+    throw new HttpError(403, 'Only the session tutor or a Super Admin can open the platform room');
+  }
+  const session = await managedSession(actor, sessionId);
+  if (session.meetingPlatform !== SessionMeetingPlatform.PLATFORM_ROOM || session.status !== ExpertSessionStatus.LIVE) {
+    throw new HttpError(409, 'The platform room is not available');
+  }
+  const now = Date.now();
+  if (now < session.startsAt.getTime() - 10 * 60_000 || now >= session.startsAt.getTime() + session.durationMinutes * 60_000) {
+    throw new HttpError(409, 'The platform room is unavailable outside its scheduled time window');
+  }
+  await prisma.expertSession.updateMany({
+    where: { id: session.id, organizationId: session.organizationId, hostJoinedAt: null },
+    data: { hostJoinedAt: new Date() },
+  });
+  return { sessionId: session.id, ready: true };
 }
 
 export async function listSessionAttendees(actor: Actor, sessionId: string) {
@@ -452,8 +652,10 @@ export async function listSessionAttendees(actor: Actor, sessionId: string) {
       organizationId: session.organizationId,
       courseId: session.courseId ?? undefined,
       status: EnrollmentStatus.ACTIVE,
-      ...(actor.role === Role.TUTOR && session.courseId ? { selectedTutorId: actor.userId } : {}),
-      ...(session.courseId ? {} : {
+      ...(actor.role === Role.TUTOR && session.courseId && session.audienceType !== 'ALL' ? { selectedTutorId: actor.userId } : {}),
+      ...(session.batchId ? {
+        student: { is: { studentBatches: { some: { batchId: session.batchId } } } },
+      } : session.courseId ? {} : {
         student: {
           is: {
             studentBatches: { some: { batchId: session.batchId ?? '' } },
@@ -541,7 +743,7 @@ export async function studentAttendance(actor: Actor, courseId?: string) {
 
 function librarySummary(item: {
   id: string; scope: LibraryItemScope; organizationId: string | null; kind: LibraryKind; category: string; subject: string | null;
-  title: string; description: string; published: boolean; freePreview?: boolean; createdAt: Date;
+  title: string; description: string; published: boolean; conversionStatus: DocumentConversionStatus; freePreview?: boolean; createdAt: Date;
   course: { id: string; code: string; title: string } | null; savedBy: Array<{ studentId: string }>;
   coverStorageKey?: string | null; storageKey?: string | null; originalName?: string | null;
   platformCourseAssignments?: Array<{ course: { id: string; code: string; title: string } }>;
@@ -551,7 +753,8 @@ function librarySummary(item: {
   return {
     id: item.id, scope: item.scope, organizationId: item.organizationId, kind: item.kind, category: item.category,
     subject: item.subject, title: item.title,
-    description: item.description, published: item.published, freePreview: item.freePreview ?? false, createdAt: item.createdAt,
+    description: item.description, published: item.published, conversionStatus: item.conversionStatus,
+    freePreview: item.freePreview ?? false, createdAt: item.createdAt,
     course: item.course,
     assignedCourses: item.platformCourseAssignments?.map(({ course }) => course) ?? [],
     assignedTutors: item.tutorAssignments?.map(({ tutor }) => ({
@@ -819,6 +1022,7 @@ type LibraryCreateInput = {
   contentText?: string;
   externalUrl?: string;
   freePreview?: boolean;
+  published?: boolean;
 };
 
 async function createLibraryRecord(
@@ -840,6 +1044,9 @@ async function createLibraryRecord(
   }
   if (scope === LibraryItemScope.ORGANIZATION && !organizationId) {
     throw new HttpError(403, 'An organization-scoped account is required');
+  }
+  if (input.kind === LibraryKind.BOOK && input.published && !input.courseId) {
+    throw new HttpError(400, 'Link this reference book to a course before publishing it');
   }
   if (input.courseId && organizationId) await canManageCourse(actor, input.courseId);
   const uploadedFile = file ? validateLibraryFile(file) : undefined;
@@ -867,14 +1074,12 @@ async function createLibraryRecord(
     : null;
   if (cover && !coverOriginalName) throw new HttpError(400, 'The reference book cover must have a valid filename');
   let storageKey: string | null = null;
-  let renderedStorageKey: string | null = null;
   let coverStorageKey: string | null = null;
+  const conversionStatus = uploadedFile && ['.doc', '.docx', '.pptx'].includes(uploadedFile.extension)
+    ? DocumentConversionStatus.PENDING
+    : DocumentConversionStatus.READY;
   try {
     storageKey = uploadedFile ? await localDiskStorage.save(uploadedFile.buffer, uploadedFile.extension) : null;
-    if (uploadedFile && ['.docx', '.pptx'].includes(uploadedFile.extension)) {
-      const renderedPdf = await convertOfficeDocumentToPdf(uploadedFile);
-      renderedStorageKey = await localDiskStorage.save(renderedPdf, '.pdf');
-    }
     coverStorageKey = cover
       ? await localDiskStorage.save(cover.buffer, `.${detectedCover!.ext}`)
       : null;
@@ -889,12 +1094,13 @@ async function createLibraryRecord(
           contentText: uploadedFile ? null : input.contentText ?? null,
           externalUrl: input.externalUrl ?? null,
           freePreview: input.freePreview ?? false,
+          published: input.published ?? false,
           scope,
           organizationId,
           createdById: actor.userId,
           courseId: input.courseId ?? null,
           storageKey,
-          renderedStorageKey,
+          conversionStatus,
           originalName,
           mimeType: uploadedFile?.mimeType ?? null,
           coverStorageKey,
@@ -915,6 +1121,17 @@ async function createLibraryRecord(
       });
       return created;
     });
+    if (conversionStatus === DocumentConversionStatus.PENDING) enqueueLibraryConversion(item.id);
+    if (item.published && item.courseId && organizationId) {
+      await notifyAfterCommit(() => notifyCourseStudents(organizationId, item.courseId!, {
+        type: NotificationType.CONTENT_PUBLISHED,
+        courseId: item.courseId!,
+        title: 'New library item',
+        body: `${item.title} is available in the Library.`,
+        link: '/student/library',
+        dedupeKey: `library-item:${item.id}:published`,
+      }), 'Library publication notification');
+    }
     return librarySummary(item);
   } catch (error) {
     if (storageKey) {
@@ -922,13 +1139,6 @@ async function createLibraryRecord(
         await localDiskStorage.remove(storageKey);
       } catch (cleanupError) {
         logger.error({ err: cleanupError, storageKey }, 'Unable to remove an unreferenced Library PDF');
-      }
-    }
-    if (renderedStorageKey) {
-      try {
-        await localDiskStorage.remove(renderedStorageKey);
-      } catch (cleanupError) {
-        logger.error({ err: cleanupError, renderedStorageKey }, 'Unable to remove an unreferenced rendered Library file');
       }
     }
     if (coverStorageKey) {
@@ -1030,18 +1240,35 @@ export async function getLibraryItem(actor: Actor, itemId: string) {
 }
 
 export async function viewLibraryContent(actor: Actor, itemId: string) {
-  await canAccessLibraryItem(actor, itemId);
-  throw new HttpError(410, 'Original document downloads are disabled. Use the secure page viewer.');
+  const item = await canAccessLibraryItem(actor, itemId);
+  if (!item.mimeType || !item.originalName) throw new HttpError(404, 'Library document not found');
+  const isOfficeDocument = item.mimeType === 'application/msword' ||
+    item.mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    item.mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  if (!isOfficeDocument || item.conversionStatus !== DocumentConversionStatus.FAILED || !item.storageKey || !item.originalName) {
+    throw new HttpError(410, 'Original document downloads are disabled. Use the secure page viewer.');
+  }
+  return {
+    item: { originalName: item.originalName, mimeType: item.mimeType },
+    file: await localDiskStorage.open(item.storageKey),
+  };
 }
 
 async function readStoredLibraryFile(item: {
   storageKey: string | null;
   renderedStorageKey: string | null;
   mimeType: string | null;
+  conversionStatus: DocumentConversionStatus;
 }) {
   if (!item.storageKey || !item.mimeType) throw new HttpError(404, 'Library document not found');
-  const isOfficeDocument = item.mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+  const isOfficeDocument = item.mimeType === 'application/msword' ||
+    item.mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
     item.mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  if (isOfficeDocument && item.conversionStatus !== DocumentConversionStatus.READY) {
+    throw new HttpError(409, item.conversionStatus === DocumentConversionStatus.PENDING
+      ? 'Preview is still processing'
+      : 'Preview not available');
+  }
   const storageKey = isOfficeDocument ? item.renderedStorageKey : item.storageKey;
   if (!storageKey) throw new HttpError(404, 'Rendered document not found');
   const opened = await localDiskStorage.open(storageKey);

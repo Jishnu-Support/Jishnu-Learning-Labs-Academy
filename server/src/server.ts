@@ -8,8 +8,12 @@ import { startLearningWorker } from './modules/learning/learning.worker.js';
 import { startNotificationScheduler } from './modules/notifications/notifications.scheduler.js';
 import { assertPaymentProviderAllowed } from './modules/payments/payment.provider.js';
 import { attachLiveClassSignaling } from './modules/student-portal/live-class-signaling.js';
+import { resolveLibreOfficeCommand } from './modules/student-portal/libreoffice.js';
+import { startLibraryConversionWorker } from './modules/student-portal/library-conversion.worker.js';
 
 assertPaymentProviderAllowed();
+const libreOfficeCommand = resolveLibreOfficeCommand();
+logger.info({ found: Boolean(libreOfficeCommand), command: libreOfficeCommand }, 'LibreOffice detection completed');
 const server = createServer(app);
 const stopLiveClassSignaling = attachLiveClassSignaling(server);
 server.listen(env.PORT, () => logger.info({ port: env.PORT }, 'API server listening'));
@@ -18,12 +22,14 @@ server.requestTimeout = 60 * 60 * 1000;
 const stopMediaWorker = startMediaWorker();
 const stopLearningWorker = startLearningWorker();
 const stopNotificationScheduler = startNotificationScheduler();
+const stopLibraryConversionWorker = startLibraryConversionWorker();
 
 async function shutdown(signal: string) {
   logger.info({ signal }, 'Shutting down API server');
   stopMediaWorker();
   stopLearningWorker();
   stopNotificationScheduler();
+  stopLibraryConversionWorker();
   stopLiveClassSignaling();
   server.close(async () => {
     await prisma.$disconnect();

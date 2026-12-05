@@ -155,7 +155,7 @@ describe('Super Admin organization access and audit', () => {
       description: 'Super Admin course management test.',
       category: 'Programming',
       learnerCategory: 'COLLEGE',
-      eligibleLearnerCategories: ['COLLEGE', 'PROFESSIONAL'],
+      eligibleLearnerCategories: ['COLLEGE'],
       plannedHours: 12,
       startDate: '2026-01-01',
       endDate: '2027-01-01',

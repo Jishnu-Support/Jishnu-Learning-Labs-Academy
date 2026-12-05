@@ -50,7 +50,11 @@ export async function refreshAfterUnauthorized(): Promise<boolean> {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, public readonly status: number) {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly details: Array<{ code: string; path: Array<string | number>; message: string }> = [],
+  ) {
     super(message);
   }
 }
@@ -66,10 +70,15 @@ function mayRefresh(path: string, response: Response): boolean {
     path !== '/auth/super-admin/login';
 }
 
-async function errorMessage(response: Response): Promise<string> {
-  if (response.status === 429) return 'Too many requests. Please try again later.';
-  const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-  return body?.error?.message ?? 'Request failed';
+async function responseError(response: Response): Promise<ApiError> {
+  if (response.status === 429) return new ApiError('Too many requests. Please try again later.', response.status);
+  const body = (await response.json().catch(() => null)) as {
+    error?: {
+      message?: string;
+      details?: Array<{ code: string; path: Array<string | number>; message: string }>;
+    };
+  } | null;
+  return new ApiError(body?.error?.message ?? 'Request failed', response.status, body?.error?.details ?? []);
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -89,7 +98,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
   if (response.status === 204) return undefined as T;
-  if (!response.ok) throw new ApiError(await errorMessage(response), response.status);
+  if (!response.ok) throw await responseError(response);
   const body = (await response.json().catch(() => null)) as { data?: T } | null;
   rememberAccessTokenExpiry(body);
   return body?.data as T;
@@ -106,7 +115,7 @@ export async function apiBlob(path: string, init: RequestInit = {}): Promise<Blo
     }
   }
   if (!response.ok) {
-    throw new ApiError(await errorMessage(response), response.status);
+    throw await responseError(response);
   }
   return response.blob();
 }

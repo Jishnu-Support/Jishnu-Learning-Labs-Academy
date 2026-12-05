@@ -299,12 +299,14 @@ describe('multi-organization authentication and approvals', () => {
       name: registrationInput.organizationName,
       code: organizationCode,
       isPlatformOwner: false,
+      isSystem: false,
+      profileCompleted: true,
     });
 
     const monitored = await request(app).get('/api/super-admin/organizations').set('Cookie', adminCookie);
     expect(monitored.status).toBe(200);
     const monitoredOrg = monitored.body.data.organizations.find((item: { id: string }) => item.id === organizationId);
-    expect(monitoredOrg.counts).toEqual({ students: 0, tutors: 0 });
+    expect(monitoredOrg.counts).toEqual({ students: 0, tutors: 0, courses: 0 });
 
     const oldAdminSessionCookie = cookieHeader(orgAdmin);
     const suspension = await request(app).post(`/api/super-admin/organizations/${organizationId}/suspend`).set('Cookie', adminCookie);

@@ -11,6 +11,7 @@ export const selectActiveOrganizationForSuperAdmin: RequestHandler = async (req,
     const organization = await prisma.organization.findFirst({
       where: {
         id: organizationId,
+        isSystem: false,
         status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] },
       },
       select: { id: true },

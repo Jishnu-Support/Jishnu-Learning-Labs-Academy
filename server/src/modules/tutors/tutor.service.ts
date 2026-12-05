@@ -135,7 +135,9 @@ export async function listAvailableTutors(organizationId: string | null, student
       joiningDate: true,
       bio: true,
       expertise: true,
+      educationQualification: true,
       photoStorageKey: true,
+      organization: { select: { name: true, isSystem: true } },
       user: { select: { name: true } },
     },
   });
@@ -166,10 +168,12 @@ export async function listAvailableTutors(organizationId: string | null, student
     },
   });
   return {
-    tutors: profiles.map(({ photoStorageKey, userId, user, ...profile }) => ({
+    tutors: profiles.map(({ photoStorageKey, userId, user, organization, educationQualification, ...profile }) => ({
       id: userId,
       name: user.name,
       ...profile,
+      education: educationQualification,
+      organizationName: organization.isSystem ? 'Independent' : organization.name,
       hasPhoto: Boolean(photoStorageKey),
       ratingSummary: summaries.get(userId) ?? emptyRatingSummary(),
       myReview: ownReviewsByTutor.get(`${userId}:${courseId ?? ''}`) ?? null,

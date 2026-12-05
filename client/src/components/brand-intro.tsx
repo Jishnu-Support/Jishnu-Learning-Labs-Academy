@@ -73,6 +73,7 @@ function brandForUser(user: ReturnType<typeof useAuth>['user']): BrandDetails {
   if (!user || user.role === 'SUPER_ADMIN' || !user.organization || user.organization.isPlatformOwner) {
     return { variant: 'OWNER' };
   }
+  if (user.organization.isSystem) return { variant: 'PARTNER' };
   return {
     variant: 'PARTNER',
     ...(SHOW_PARTNER_ORG_NAME ? { organizationName: user.organization.name } : {}),

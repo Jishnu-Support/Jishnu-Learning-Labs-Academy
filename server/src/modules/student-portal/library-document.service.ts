@@ -7,8 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { createCanvas, loadImage, type Canvas, type SKRSContext2D } from '@napi-rs/canvas';
 import type { Express } from 'express';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { env } from '../../config/env.js';
 import { HttpError } from '../../utils/http-error.js';
+import { resolveLibreOfficeCommand } from './libreoffice.js';
 
 const maxOfficeConversionMs = 60_000;
 const maxConvertedPdfBytes = 40 * 1024 * 1024;
@@ -39,6 +39,8 @@ export function validateLibraryFile(file: Express.Multer.File): LibraryFile {
     bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
   const validPng = extension === '.png' && mimeType === 'image/png' &&
     bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const validDoc = extension === '.doc' && mimeType === 'application/msword' &&
+    bytes.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
   const zipSignature = bytes[0] === 0x50 && bytes[1] === 0x4b &&
     ([0x03, 0x05, 0x07].includes(bytes[2] ?? -1)) && ([0x04, 0x06, 0x08].includes(bytes[3] ?? -1));
   const hasOfficeEntries = zipSignature && (
@@ -47,8 +49,8 @@ export function validateLibraryFile(file: Express.Multer.File): LibraryFile {
     (extension === '.pptx' && mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' &&
       bytes.includes(Buffer.from('ppt/presentation.xml')))
   );
-  if (!validPdf && !validJpeg && !validPng && !hasOfficeEntries) {
-    throw new HttpError(400, 'Upload a valid PDF, DOCX, PPTX, JPG, JPEG, or PNG file with a matching extension and MIME type');
+  if (!validPdf && !validJpeg && !validPng && !validDoc && !hasOfficeEntries) {
+    throw new HttpError(400, 'Upload a valid PDF, DOC, DOCX, PPTX, JPG, JPEG, or PNG file with a matching extension and MIME type');
   }
   if (file.size > 20 * 1024 * 1024) throw new HttpError(413, 'Library files must be 20 MB or smaller');
   const originalName = safeOriginalName(file.originalname);
@@ -58,6 +60,10 @@ export function validateLibraryFile(file: Express.Multer.File): LibraryFile {
 
 export async function convertOfficeDocumentToPdf(file: LibraryFile): Promise<Buffer> {
   if (file.extension !== '.doc' && file.extension !== '.docx' && file.extension !== '.pptx') return file.buffer;
+  const libreOfficeCommand = resolveLibreOfficeCommand();
+  if (!libreOfficeCommand) {
+    throw new HttpError(503, 'LibreOffice was not found. Configure LIBREOFFICE_PATH to enable document previews.');
+  }
   const directory = await mkdtemp(join(tmpdir(), 'jll-library-convert-'));
   const fileId = randomUUID();
   const sourcePath = join(directory, `${fileId}${file.extension}`);
@@ -65,7 +71,7 @@ export async function convertOfficeDocumentToPdf(file: LibraryFile): Promise<Buf
   try {
     await writeFile(sourcePath, file.buffer, { flag: 'wx' });
     await new Promise<void>((resolvePromise, reject) => {
-      const child = spawn(env.LIBREOFFICE_PATH, [
+      const child = spawn(libreOfficeCommand, [
         '--headless',
         '--nologo',
         '--nodefault',

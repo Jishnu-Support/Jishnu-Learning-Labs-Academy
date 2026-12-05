@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LearnerCategory } from '@prisma/client';
 import { emailSchema, organizationCodeSchema, phoneSchema } from '../../utils/validation-schemas.js';
 
 export const organizationRegistrationSchema = z.object({
@@ -14,6 +15,28 @@ export const organizationRegistrationSchema = z.object({
   website: z.string().trim().url().max(255).optional().or(z.literal('')).transform((value) => value || undefined),
   password: z.string().min(8, 'Password must be at least 8 characters').max(128),
 });
+
+export const superAdminCreateOrganizationSchema = z.object({
+  organizationName: z.string().trim().min(2, 'Enter the organization name').max(160),
+  organizationId: z.string().trim().min(2, 'Enter the organization ID').max(64)
+    .transform((value) => value.toUpperCase())
+    .refine((value) => /^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(value), 'Use letters, numbers, and single hyphens only'),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+  email: emailSchema,
+  description: z.string().trim().min(1, 'Enter a description').max(2000),
+  offeredCourses: z.object({
+    catalogCourseIds: z.array(z.string().cuid()).max(100),
+    customCourses: z.array(z.object({
+      name: z.string().trim().min(2).max(160),
+      category: z.nativeEnum(LearnerCategory),
+      description: z.string().trim().max(5000).optional(),
+      durationHours: z.number().int().min(1).max(10000).optional(),
+    }).strict()).max(100),
+  }).strict().refine(
+    (value) => value.catalogCourseIds.length + value.customCourses.length > 0,
+    'Select or add at least one course',
+  ),
+}).strict();
 
 export const organizationParamSchema = z.object({
   organizationId: z.string().trim().min(1).max(64),

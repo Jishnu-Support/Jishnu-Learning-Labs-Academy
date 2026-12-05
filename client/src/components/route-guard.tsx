@@ -13,5 +13,8 @@ export function RouteGuard({ roles }: { roles: Role[] }) {
   if (!roles.includes(user.role)) return <Navigate to={roleHomeRoute(user.role)} replace state={{ toast: 'You do not have access to that page' }} />;
   if (user.mustChangePassword && location.pathname !== '/change-password') return <Navigate to="/change-password" replace />;
   if (!user.mustChangePassword && location.pathname === '/change-password') return <Navigate to={roleHomeRoute(user.role)} replace />;
+  if (user.role === 'ORG_ADMIN' && user.organization?.profileCompleted === false && location.pathname !== '/my-profile') {
+    return <Navigate to="/my-profile" replace state={{ notice: 'Complete your organization profile to continue.' }} />;
+  }
   return <Outlet />;
 }

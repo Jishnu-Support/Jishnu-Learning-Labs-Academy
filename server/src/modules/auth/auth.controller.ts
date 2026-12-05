@@ -198,7 +198,7 @@ export const me: RequestHandler = async (req, res) => {
         role: true,
         status: true,
         mustChangePassword: true,
-        organization: { select: { name: true, code: true, isPlatformOwner: true } },
+        organization: { select: { name: true, code: true, isPlatformOwner: true, isSystem: true, profileCompleted: true } },
         studentProfile: { select: { studentId: true } },
       },
     });

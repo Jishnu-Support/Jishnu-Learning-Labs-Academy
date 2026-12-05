@@ -22,6 +22,14 @@ const categories = [
   ['PAYOUTS', 'Tutor payouts'],
   ['SYSTEM', 'Platform updates'],
 ] as const;
+const qualificationGroups = [
+  { label: 'School', values: ['10th (SSLC)', '12th (HSC)'] },
+  { label: 'Diploma/ITI', values: ['Diploma', 'ITI'] },
+  { label: 'Undergraduate', values: ['B.A.', 'B.Sc.', 'B.Com.', 'B.B.A.', 'B.C.A.', 'B.E.', 'B.Tech', 'B.Arch', 'B.Ed', 'B.Pharm', 'B.Sc Nursing', 'B.Des', 'B.L./LL.B.', 'MBBS', 'BDS', 'BAMS', 'BHMS', 'BPT'] },
+  { label: 'Postgraduate', values: ['M.A.', 'M.Sc.', 'M.Com.', 'M.B.A.', 'M.C.A.', 'M.E.', 'M.Tech', 'M.Arch', 'M.Ed', 'M.Pharm', 'LL.M.', 'MD', 'MS', 'M.Phil', 'M.S.W.'] },
+  { label: 'Doctorate', values: ['Ph.D.', 'D.Sc.'] },
+  { label: 'Other', values: ['Other'] },
+] as const;
 type Preference = { category: string; enabled: boolean };
 type LearnerCategory = 'SCHOOL' | 'COLLEGE' | 'PROFESSIONAL';
 const learnerCategoryLabels: Record<LearnerCategory, string> = {
@@ -54,6 +62,9 @@ type AdminProfile = {
   email: string;
   phone: string | null;
   address: string | null;
+  maskedAadhaar: string | null;
+  qualification: string | null;
+  qualificationOther: string | null;
   organization: { name: string } | null;
 };
 type ProfileForm = {
@@ -114,7 +125,17 @@ export function MyProfilePage() {
     currentCourse: '', institutionName: '', aadhaarNumber: '', apaarId: '', educationLevel: '',
     educationYear: '', piiConsent: false,
   });
-  const [adminForm, setAdminForm] = useState({ name: '', email: '', phone: '', address: '', organizationName: '' });
+  const [adminForm, setAdminForm] = useState({
+    name: '', email: '', phone: '', address: '', organizationName: '',
+    qualification: '', qualificationOther: '', aadhaarNumber: '',
+  });
+  const [adminCurrentPassword, setAdminCurrentPassword] = useState('');
+  const [qualificationSearch, setQualificationSearch] = useState('');
+  const [aadhaarEditing, setAadhaarEditing] = useState(false);
+  const [aadhaarVisible, setAadhaarVisible] = useState(false);
+  const [clearAadhaar, setClearAadhaar] = useState(false);
+  const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [passwordVisibility, setPasswordVisibility] = useState({ current: false, next: false, confirm: false });
   const [revealPassword, setRevealPassword] = useState('');
   const [revealedIdentifiers, setRevealedIdentifiers] = useState<{ aadhaar?: string | null; apaar?: string | null }>({});
   const revealTimers = useRef<Partial<Record<'aadhaar' | 'apaar', number>>>({});
@@ -150,17 +171,49 @@ export function MyProfilePage() {
       phone: profile.phone ?? '',
       address: profile.address ?? '',
       organizationName: profile.organization?.name ?? '',
+      qualification: profile.qualification ?? '',
+      qualificationOther: profile.qualificationOther ?? '',
+      aadhaarNumber: '',
     });
+    setAadhaarEditing(false);
+    setAadhaarVisible(false);
+    setClearAadhaar(false);
+    setAdminCurrentPassword('');
   }, [adminProfileQuery.data]);
+  const currentAdminEmail = adminProfileQuery.data?.profile.email ?? '';
+  const emailChanged = adminForm.email.trim() !== currentAdminEmail;
+  const filteredQualificationGroups = qualificationGroups.map((group) => ({
+    ...group,
+    values: group.values.filter((value) =>
+      value === adminForm.qualification ||
+      value.toLocaleLowerCase().includes(qualificationSearch.trim().toLocaleLowerCase())),
+  })).filter((group) => group.values.length > 0);
+  const profileEmailIsValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminForm.email.trim());
+  const profilePhoneIsValid = !adminForm.phone.trim() || (/^\+?[0-9][0-9\s().-]*$/.test(adminForm.phone.trim()) && adminForm.phone.trim().length >= 7);
+  const profileAadhaarIsValid = !adminForm.aadhaarNumber || /^\d{12}$/.test(adminForm.aadhaarNumber);
+  const adminProfileIsValid = adminForm.name.trim().length >= 2 &&
+    profileEmailIsValid &&
+    profilePhoneIsValid &&
+    profileAadhaarIsValid &&
+    (adminForm.qualification !== 'Other' || adminForm.qualificationOther.trim().length > 0) &&
+    (!emailChanged || adminCurrentPassword.length > 0) &&
+    (user?.role !== 'ORG_ADMIN' || adminForm.organizationName.trim().length >= 2);
   const saveAdminProfile = useMutation({
     mutationFn: () => api<{ profile: AdminProfile }>('/profiles/me', {
       method: 'PUT',
       body: JSON.stringify({
         name: adminForm.name,
         email: adminForm.email,
-        phone: adminForm.phone,
-        address: adminForm.address,
+        phone: adminForm.phone || null,
+        address: adminForm.address || null,
         ...(user?.role === 'ORG_ADMIN' ? { organizationName: adminForm.organizationName } : {}),
+        ...(emailChanged ? { currentPassword: adminCurrentPassword } : {}),
+        ...(user?.role === 'SUPER_ADMIN' ? {
+          qualification: adminForm.qualification || null,
+          qualificationOther: adminForm.qualification === 'Other' ? adminForm.qualificationOther : null,
+          ...(adminForm.aadhaarNumber ? { aadhaarNumber: adminForm.aadhaarNumber } : {}),
+          ...(clearAadhaar ? { clearAadhaar: true } : {}),
+        } : {}),
       }),
     }),
     onSuccess: async ({ profile }) => {
@@ -170,7 +223,13 @@ export function MyProfilePage() {
         phone: profile.phone ?? '',
         address: profile.address ?? '',
         organizationName: profile.organization?.name ?? '',
+        qualification: profile.qualification ?? '',
+        qualificationOther: profile.qualificationOther ?? '',
+        aadhaarNumber: '',
       });
+      setAdminCurrentPassword('');
+      setAadhaarEditing(false);
+      setClearAadhaar(false);
       setToast('Profile updated successfully.');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['admin-profile'] }),
@@ -178,6 +237,26 @@ export function MyProfilePage() {
       ]);
     },
   });
+  const changeAdminPassword = useMutation({
+    mutationFn: () => api<{ message: string }>('/profiles/me/password', {
+      method: 'POST',
+      body: JSON.stringify(passwordForm),
+    }),
+    onSuccess: async () => {
+      setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setToast('Password changed successfully.');
+      await queryClient.invalidateQueries({ queryKey: ['me'] });
+    },
+  });
+  const profileFieldError = (field: string) => saveAdminProfile.error instanceof ApiError
+    ? saveAdminProfile.error.details.find((detail) => detail.path[0] === field)?.message
+    : undefined;
+  const passwordFieldError = (field: string) => changeAdminPassword.error instanceof ApiError
+    ? changeAdminPassword.error.details.find((detail) => detail.path[0] === field)?.message
+    : undefined;
+  const passwordFormIsValid = passwordForm.currentPassword.length > 0 &&
+    passwordForm.newPassword.length >= 8 &&
+    passwordForm.newPassword === passwordForm.confirmPassword;
   useEffect(() => {
     const profile = profileQuery.data?.profile;
     if (!profile) return;
@@ -400,18 +479,104 @@ export function MyProfilePage() {
       </section>}
       {isProfileAdmin && <section className="card student-profile-form">
         <h2>{user?.role === 'ORG_ADMIN' ? 'Organization profile' : 'Administrator profile'}</h2>
+        {user?.role === 'ORG_ADMIN' && user.organization?.profileCompleted === false && <p className="notice notice-info" role="status">Complete your organization profile to finish setting up your account.</p>}
         {adminProfileQuery.isLoading && <p className="loading">Loading your profile…</p>}
         {adminProfileQuery.error && <p className="notice notice-error" role="alert">{adminProfileQuery.error instanceof ApiError ? adminProfileQuery.error.message : 'Could not load your profile.'}</p>}
         {adminProfileQuery.data && <>
           <div className="form-grid">
             {user?.role === 'ORG_ADMIN' && <label className="field"><span>Organization name</span><input className="input" required maxLength={160} value={adminForm.organizationName} onChange={(event) => setAdminForm((form) => ({ ...form, organizationName: event.target.value }))} /></label>}
             <label className="field"><span>{user?.role === 'ORG_ADMIN' ? 'Contact person name' : 'Name'}</span><input className="input" required maxLength={120} value={adminForm.name} onChange={(event) => setAdminForm((form) => ({ ...form, name: event.target.value }))} /></label>
-            <label className="field"><span>Contact number</span><input className="input" type="tel" required maxLength={30} value={adminForm.phone} onChange={(event) => setAdminForm((form) => ({ ...form, phone: event.target.value }))} /></label>
-            <label className="field"><span>Email</span><input className="input" type="email" required maxLength={254} value={adminForm.email} onChange={(event) => setAdminForm((form) => ({ ...form, email: event.target.value }))} /></label>
-            <label className="field form-grid-span"><span>Address</span><textarea className="input textarea" required maxLength={500} value={adminForm.address} onChange={(event) => setAdminForm((form) => ({ ...form, address: event.target.value }))} /></label>
+            <label className="field">
+              <span>Contact number</span>
+              <input className="input" type="tel" maxLength={30} value={adminForm.phone} aria-invalid={Boolean(profileFieldError('phone'))} onChange={(event) => setAdminForm((form) => ({ ...form, phone: event.target.value }))} />
+              {adminForm.phone.trim() && !profilePhoneIsValid && <span className="field-error">Enter a valid phone number or leave this field empty.</span>}
+              {profileFieldError('phone') && <span className="field-error">{profileFieldError('phone')}</span>}
+            </label>
+            <label className="field">
+              <span>Email</span>
+              <input className="input" type="email" required maxLength={254} value={adminForm.email} aria-invalid={Boolean(profileFieldError('email'))} onChange={(event) => setAdminForm((form) => ({ ...form, email: event.target.value }))} />
+              {!profileEmailIsValid && <span className="field-error">Enter a valid email address.</span>}
+              {profileFieldError('email') && <span className="field-error">{profileFieldError('email')}</span>}
+            </label>
+            {emailChanged && <label className="field">
+              <span>Current password (required to change email)</span>
+              <input className="input" type="password" autoComplete="current-password" value={adminCurrentPassword} aria-invalid={Boolean(profileFieldError('currentPassword'))} onChange={(event) => setAdminCurrentPassword(event.target.value)} />
+              {profileFieldError('currentPassword') && <span className="field-error">{profileFieldError('currentPassword')}</span>}
+            </label>}
+            <label className="field form-grid-span">
+              <span>Address (optional)</span>
+              <textarea className="input textarea" maxLength={500} value={adminForm.address} aria-invalid={Boolean(profileFieldError('address'))} onChange={(event) => setAdminForm((form) => ({ ...form, address: event.target.value }))} />
+              {profileFieldError('address') && <span className="field-error">{profileFieldError('address')}</span>}
+            </label>
+            {user?.role === 'SUPER_ADMIN' && <>
+              <label className="field form-grid-span">
+                <span>Search qualifications</span>
+                <input className="input" value={qualificationSearch} onChange={(event) => setQualificationSearch(event.target.value)} placeholder="Search by qualification" />
+              </label>
+              <label className="field">
+                <span>Qualification</span>
+                <select className="input" value={adminForm.qualification} aria-invalid={Boolean(profileFieldError('qualification'))} onChange={(event) => setAdminForm((form) => ({ ...form, qualification: event.target.value, qualificationOther: event.target.value === 'Other' ? form.qualificationOther : '' }))}>
+                  <option value="">Select qualification (optional)</option>
+                  {filteredQualificationGroups.map((group) => <optgroup label={group.label} key={group.label}>
+                    {group.values.map((value) => <option key={value} value={value}>{value}</option>)}
+                  </optgroup>)}
+                </select>
+                {profileFieldError('qualification') && <span className="field-error">{profileFieldError('qualification')}</span>}
+              </label>
+              {adminForm.qualification === 'Other' && <label className="field">
+                <span>Other qualification</span>
+                <input className="input" maxLength={120} value={adminForm.qualificationOther} aria-invalid={Boolean(profileFieldError('qualificationOther'))} onChange={(event) => setAdminForm((form) => ({ ...form, qualificationOther: event.target.value }))} />
+                {!adminForm.qualificationOther.trim() && <span className="field-error">Enter your qualification.</span>}
+                {profileFieldError('qualificationOther') && <span className="field-error">{profileFieldError('qualificationOther')}</span>}
+              </label>}
+              <div className="field form-grid-span">
+                <span>Aadhaar number</span>
+                <p className="muted">{adminProfileQuery.data.profile.maskedAadhaar ?? 'No Aadhaar number saved.'}</p>
+                {!aadhaarEditing && <Button variant="secondary" onClick={() => setAadhaarEditing(true)}>{adminProfileQuery.data.profile.maskedAadhaar ? 'Edit Aadhaar' : 'Add Aadhaar'}</Button>}
+                {aadhaarEditing && <>
+                  <div className="button-row">
+                    <input className="input" type={aadhaarVisible ? 'text' : 'password'} inputMode="numeric" autoComplete="off" maxLength={12} value={adminForm.aadhaarNumber} aria-invalid={Boolean(profileFieldError('aadhaarNumber'))} onChange={(event) => {
+                      setAdminForm((form) => ({ ...form, aadhaarNumber: event.target.value.replace(/\D/g, '').slice(0, 12) }));
+                      setClearAadhaar(false);
+                    }} aria-label="Aadhaar number" />
+                    <Button variant="secondary" onClick={() => setAadhaarVisible((visible) => !visible)}>{aadhaarVisible ? 'Hide' : 'Show'}</Button>
+                  </div>
+                  {adminForm.aadhaarNumber.length > 0 && !profileAadhaarIsValid && <span className="field-error">Aadhaar number must contain exactly 12 digits.</span>}
+                  {profileFieldError('aadhaarNumber') && <span className="field-error">{profileFieldError('aadhaarNumber')}</span>}
+                  {adminProfileQuery.data.profile.maskedAadhaar && <label className="preference-row">
+                    <span>Remove saved Aadhaar number</span>
+                    <input type="checkbox" checked={clearAadhaar} onChange={(event) => {
+                      setClearAadhaar(event.target.checked);
+                      if (event.target.checked) setAdminForm((form) => ({ ...form, aadhaarNumber: '' }));
+                    }} />
+                  </label>}
+                </>}
+              </div>
+            </>}
           </div>
           {saveAdminProfile.error && <p className="notice notice-error" role="alert">{saveAdminProfile.error instanceof ApiError ? saveAdminProfile.error.message : 'Your profile could not be saved.'}</p>}
-          <Button disabled={saveAdminProfile.isPending || !adminForm.name.trim() || !adminForm.email.trim() || !adminForm.phone.trim() || !adminForm.address.trim() || (user?.role === 'ORG_ADMIN' && !adminForm.organizationName.trim())} onClick={() => saveAdminProfile.mutate()}>{saveAdminProfile.isPending ? 'Saving…' : 'Save profile'}</Button>
+          <Button disabled={saveAdminProfile.isPending || !adminProfileIsValid} onClick={() => saveAdminProfile.mutate()}>{saveAdminProfile.isPending ? 'Saving…' : 'Save profile'}</Button>
+          {user?.role === 'SUPER_ADMIN' && <section className="profile-password-section">
+            <h3>Change password</h3>
+            <div className="form-grid">
+              {([
+                ['currentPassword', 'Current password', 'current'],
+                ['newPassword', 'New password (minimum 8 characters)', 'next'],
+                ['confirmPassword', 'Confirm new password', 'confirm'],
+              ] as const).map(([field, label, visibilityKey]) => <label className="field" key={field}>
+                <span>{label}</span>
+                <div className="button-row">
+                  <input className="input" type={passwordVisibility[visibilityKey] ? 'text' : 'password'} autoComplete={field === 'currentPassword' ? 'current-password' : 'new-password'} value={passwordForm[field]} aria-invalid={Boolean(passwordFieldError(field))} onChange={(event) => setPasswordForm((form) => ({ ...form, [field]: event.target.value }))} />
+                  <Button variant="secondary" onClick={() => setPasswordVisibility((visibility) => ({ ...visibility, [visibilityKey]: !visibility[visibilityKey] }))}>{passwordVisibility[visibilityKey] ? 'Hide' : 'Show'}</Button>
+                </div>
+                {passwordFieldError(field) && <span className="field-error">{passwordFieldError(field)}</span>}
+              </label>)}
+            </div>
+            {passwordForm.newPassword.length > 0 && passwordForm.newPassword.length < 8 && <p className="field-error">New password must contain at least 8 characters.</p>}
+            {passwordForm.confirmPassword.length > 0 && passwordForm.newPassword !== passwordForm.confirmPassword && <p className="field-error">Passwords do not match.</p>}
+            {changeAdminPassword.error && <p className="notice notice-error" role="alert">{changeAdminPassword.error instanceof ApiError ? changeAdminPassword.error.message : 'Your password could not be changed.'}</p>}
+            <Button disabled={changeAdminPassword.isPending || !passwordFormIsValid} onClick={() => changeAdminPassword.mutate()}>{changeAdminPassword.isPending ? 'Changing password…' : 'Change password'}</Button>
+          </section>}
         </>}
       </section>}
       <section className="card preference-card">

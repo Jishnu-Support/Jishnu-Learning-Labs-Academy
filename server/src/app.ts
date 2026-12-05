@@ -39,6 +39,7 @@ import {
 } from './modules/customization/customization.routes.js';
 import { superAdminAuditRouter } from './modules/super-admin/audit.routes.js';
 import { superAdminDirectoriesRouter } from './modules/super-admin/directories.routes.js';
+import { superAdminPeopleRouter } from './modules/super-admin/people.routes.js';
 import { profilesRouter } from './modules/profiles/profiles.routes.js';
 import {
   globalLearningGamesRouter,
@@ -53,6 +54,7 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+      'script-src': ["'self'", `https://${env.JITSI_DOMAIN}`],
       'frame-src': ["'self'", 'http:', 'https:', 'https://www.youtube-nocookie.com', 'https://meet.google.com'],
     },
   },
@@ -71,6 +73,7 @@ app.use('/api/organizations', organizationsRouter);
 app.use('/api/organizations/settings', organizationAdminSettingsRouter);
 app.use('/api/super-admin/organizations', superAdminOrganizationsRouter);
 app.use('/api/super-admin/audit', superAdminAuditRouter);
+app.use('/api/super-admin', superAdminPeopleRouter);
 app.use('/api/super-admin/organizations/:organizationId/directories', superAdminDirectoriesRouter);
 app.use('/api/students', studentsRouter);
 app.use('/api/tutors', tutorRouter);

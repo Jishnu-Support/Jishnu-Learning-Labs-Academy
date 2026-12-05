@@ -11,6 +11,8 @@ type Tutor = {
   name: string;
   bio: string | null;
   expertise: string[];
+  education: string | null;
+  organizationName: string;
   joiningDate: string;
   hasPhoto: boolean;
   assignedCourses?: Array<{ id: string; code: string; title: string }>;
@@ -102,6 +104,7 @@ export function StudentTutorsPage() {
                 : <div className="tutor-avatar-placeholder" aria-hidden="true">{tutor.name.slice(0, 1).toUpperCase()}</div>}
               <h2>{tutor.name}</h2>
               <p>{tutor.expertise.length ? tutor.expertise.join(' · ') : 'Subject expertise not listed'}</p>
+              <p className="muted">{tutor.education || 'Education not listed'} · {tutor.organizationName}</p>
               <p className="muted">{tutor.bio || 'No biography provided.'}</p>
               <p className="muted">Experience since {new Date(tutor.joiningDate).toLocaleDateString()}</p>
               <p className="muted">Assigned courses: {(tutor.assignedCourses ?? []).length

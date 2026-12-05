@@ -113,7 +113,7 @@ const orgAdminMenu: OrgAdminMenuEntry[] = [
   { type: 'link', link: { href: '/org-admin', label: 'Overview' } },
   { type: 'group', group: orgAdminGroups[0] },
   { type: 'group', group: orgAdminGroups[1] },
-  { type: 'link', link: { href: '/org-admin/courses', label: 'Courses' } },
+  { type: 'link', link: { href: '/org-admin/courses', label: 'My Courses' } },
   { type: 'link', link: { href: '/org-admin/opportunities', label: 'Job Openings' } },
   { type: 'group', group: orgAdminGroups[2] },
   { type: 'group', group: orgAdminGroups[3] },

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CourseDetailPage } from './course-detail-page';
 
@@ -14,12 +14,21 @@ vi.mock('./learning-pages', () => ({
 }));
 vi.mock('./student-portal-pages', () => ({ ExpertSessionsPage: () => null }));
 
+function RouterHistory() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  return <>
+    <output data-testid="route-search">{location.search}</output>
+    <button type="button" onClick={() => navigate(-1)}>Browser back</button>
+  </>;
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe('CourseDetailPage', () => {
-  it('renders the eight Tutor course-management tabs in order', async () => {
+  it('renders the Tutor course tabs including assessments, evaluation and certificates', async () => {
     const course = {
       id: 'course-1',
       code: 'COURSE-1',
@@ -51,6 +60,7 @@ describe('CourseDetailPage', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={['/tutor/courses/course-1']}>
+          <RouterHistory />
           <Routes>
             <Route path="/tutor/courses/:courseId" element={<CourseDetailPage />} />
           </Routes>
@@ -58,8 +68,9 @@ describe('CourseDetailPage', () => {
       </QueryClientProvider>,
     );
 
-    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(9));
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(11));
+    const tabs = screen.getAllByRole('tab').map((tab) => tab.textContent);
+    expect(tabs).toEqual([
       'Overview',
       'Syllabus',
       'Publish Study Material',
@@ -69,7 +80,16 @@ describe('CourseDetailPage', () => {
       'Expert Session',
       'Practice Q/A',
       'Assessment',
+      'Evaluation report',
+      'My certificates',
     ]);
+    expect(tabs).toEqual(expect.arrayContaining([
+      'Assessment', 'Practice Q/A', 'Evaluation report', 'My certificates', 'Audio', 'Video', 'Expert Session',
+    ]));
+    fireEvent.click(screen.getByRole('tab', { name: 'Assessment' }));
+    await waitFor(() => expect(screen.getByTestId('route-search').textContent).toBe('?tab=assessment'));
+    fireEvent.click(screen.getByRole('button', { name: 'Browser back' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected')).toBe('true'));
   });
 
   it('lets the assigned Tutor save and publish the course syllabus', async () => {
