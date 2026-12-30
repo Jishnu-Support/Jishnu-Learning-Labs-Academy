@@ -4,7 +4,7 @@ import { Button } from '../components/ui/button';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
 import { api, ApiError } from '../lib/api';
-import type { Role } from '../types';
+import { isPlatformRole, type  Role  } from '../types';
 
 type TutorRegistration = {
   tutorId: string;
@@ -23,7 +23,7 @@ type StudentRegistration = {
   user: { id: string; name: string; email: string; phone: string | null; createdAt: string };
 };
 
-export function MyApprovalsPage({ role }: { role: Extract<Role, 'ORG_ADMIN' | 'SUPER_ADMIN'> }) {
+export function MyApprovalsPage({ role }: { role: Extract<Role, 'ORG_ADMIN' | 'COMPANY_ADMIN' | 'SUPER_ADMIN'> }) {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<'TUTOR' | 'STUDENT'>('TUTOR');
   const [status, setStatus] = useState<'PENDING' | 'APPROVED' | 'REJECTED'>('PENDING');
@@ -36,25 +36,25 @@ export function MyApprovalsPage({ role }: { role: Extract<Role, 'ORG_ADMIN' | 'S
   const tutors = useQuery({
     queryKey: ['my-approvals', role, 'tutors', status],
     queryFn: () => api<{ registrations: TutorRegistration[] }>(
-      `${role === 'SUPER_ADMIN' ? '/super-admin/approvals/tutors' : '/org-admin/tutors/registrations'}?status=${status}`,
+      `${isPlatformRole(role) ? '/super-admin/approvals/tutors' : '/org-admin/tutors/registrations'}?status=${status}`,
     ),
   });
   const students = useQuery({
     queryKey: ['my-approvals', role, 'students', status],
     queryFn: () => api<{ registrations: StudentRegistration[] }>(
-      `${role === 'SUPER_ADMIN' ? '/super-admin/approvals/students' : '/org-admin/students/registrations'}?status=${status}`,
+      `${isPlatformRole(role) ? '/super-admin/approvals/students' : '/org-admin/students/registrations'}?status=${status}`,
     ),
   });
   const mutation = useMutation({
     mutationFn: async ({ item, action }: { item: TutorRegistration | StudentRegistration; action: 'approve' | 'reject' }) => {
       if ('tutorId' in item) {
-        const prefix = role === 'SUPER_ADMIN' ? '/super-admin/approvals/tutors' : '/org-admin/tutors';
+        const prefix = isPlatformRole(role) ? '/super-admin/approvals/tutors' : '/org-admin/tutors';
         return api(`${prefix}/${encodeURIComponent(item.user.id)}/${action}`, {
           method: 'POST',
           body: JSON.stringify(action === 'reject' ? { reason } : {}),
         });
       }
-      const prefix = role === 'SUPER_ADMIN' ? '/super-admin/approvals/students' : '/org-admin/students/registrations';
+      const prefix = isPlatformRole(role) ? '/super-admin/approvals/students' : '/org-admin/students/registrations';
       return api(`${prefix}/${encodeURIComponent(item.user.id)}/${action}`, {
         method: 'POST',
         body: JSON.stringify(action === 'reject' ? { reason } : {}),
@@ -82,8 +82,8 @@ export function MyApprovalsPage({ role }: { role: Extract<Role, 'ORG_ADMIN' | 'S
     <div className="portal-layout">
       <PortalSidebar role={role} />
       <section className="portal-content">
-        <p className="eyebrow">{role === 'SUPER_ADMIN' ? 'SUPER ADMIN PORTAL' : 'ORG ADMIN PORTAL'}</p>
-        <PageHeader title="My Approvals" backTo={role === 'SUPER_ADMIN' ? '/super-admin/dashboard' : '/org-admin'} breadcrumbs={['Dashboard', 'My Approvals']} />
+        <p className="eyebrow">{isPlatformRole(role) ? 'SUPER ADMIN PORTAL' : 'ORG ADMIN PORTAL'}</p>
+        <PageHeader title="My Approvals" backTo={isPlatformRole(role) ? '/super-admin/dashboard' : '/org-admin'} breadcrumbs={['Dashboard', 'My Approvals']} />
         <div className="button-row" role="tablist" aria-label="Registration type">
           <Button variant={tab === 'TUTOR' ? 'primary' : 'secondary'} onClick={() => setTab('TUTOR')}>Tutors <span className="status-pill status-pending">{tutorRows.length}</span></Button>
           <Button variant={tab === 'STUDENT' ? 'primary' : 'secondary'} onClick={() => setTab('STUDENT')}>Students <span className="status-pill status-pending">{studentRows.length}</span></Button>

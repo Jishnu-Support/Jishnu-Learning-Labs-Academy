@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import {
   AccountStatus, NotificationType, PaymentStatus, RegistrationPaymentStatus, Role, StudentStatus, SubscriptionPeriod, SubscriptionStatus,
 } from '@prisma/client';
@@ -28,7 +29,7 @@ function tenantId(actor: PaymentActor) {
 }
 
 function requireManager(actor: PaymentActor) {
-  if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.SUPER_ADMIN) {
+  if (actor.role !== Role.ORG_ADMIN && !isPlatformRole(actor.role)) {
     throw new HttpError(403, 'Only organization admins and Super Admin can manage course payments');
   }
 }
@@ -75,7 +76,7 @@ function filteredPaymentWhere(actor: PaymentActor, filters: PaymentFilters) {
 }
 
 export async function listRegistrationPayments(actor: PaymentActor, filters: RegistrationPaymentFilters = {}) {
-    if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.SUPER_ADMIN) {
+    if (actor.role !== Role.ORG_ADMIN && !isPlatformRole(actor.role)) {
       throw new HttpError(403, 'Only organization admins and Super Admin can manage registration payments');
     }
     const orgId = actor.role === Role.ORG_ADMIN ? tenantId(actor) : filters.organizationId;
@@ -137,7 +138,7 @@ export async function listRegistrationPayments(actor: PaymentActor, filters: Reg
   }
 
 export async function confirmRegistrationPayment(actor: PaymentActor, paymentId: string) {
-    if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.SUPER_ADMIN) {
+    if (actor.role !== Role.ORG_ADMIN && !isPlatformRole(actor.role)) {
       throw new HttpError(403, 'Only organization admins and Super Admin can confirm registration payments');
     }
     const orgId = actor.role === Role.ORG_ADMIN ? tenantId(actor) : undefined;
@@ -262,7 +263,7 @@ export async function refundRegistrationPayment(actor: PaymentActor, paymentId: 
   }
 
 export async function registrationPaymentReceipt(actor: PaymentActor, paymentId: string) {
-  if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.SUPER_ADMIN) {
+  if (actor.role !== Role.ORG_ADMIN && !isPlatformRole(actor.role)) {
     throw new HttpError(403, 'Only organization admins and Super Admin can access registration receipts');
   }
   const receipt = await openRegistrationReceipt({
@@ -278,10 +279,10 @@ export async function registrationPaymentReceipt(actor: PaymentActor, paymentId:
   };
 }
 export async function paymentManagementData(actor: PaymentActor, filters: PaymentFilters = {}) {
-  if (actor.role !== Role.TUTOR && actor.role !== Role.ORG_ADMIN && actor.role !== Role.SUPER_ADMIN) {
+  if (actor.role !== Role.TUTOR && actor.role !== Role.ORG_ADMIN && !isPlatformRole(actor.role)) {
     throw new HttpError(403, 'You do not have permission to view payment management');
   }
-  const orgId = actor.role === Role.SUPER_ADMIN ? filters.organizationId : tenantId(actor);
+  const orgId = isPlatformRole(actor.role) ? filters.organizationId : tenantId(actor);
   const orgWhere = orgId ? { organizationId: orgId } : {};
   const paymentWhere = filteredPaymentWhere(actor, filters);
   const subscriptionWhere: {
@@ -295,7 +296,7 @@ export async function paymentManagementData(actor: PaymentActor, filters: Paymen
     ...(filters.courseId ? { courseId: filters.courseId } : {}),
   };
   const [organizations, courses, tutorProfiles, plans, priceHistory, payments, subscriptions, organization] = await Promise.all([
-    actor.role === Role.SUPER_ADMIN
+    isPlatformRole(actor.role)
       ? prisma.organization.findMany({
         where: { isSystem: false, ...(filters.organizationId ? { id: filters.organizationId } : {}) },
         select: { id: true, name: true, code: true, paymentsEnabled: true, currency: true },
@@ -386,7 +387,7 @@ export async function paymentManagementData(actor: PaymentActor, filters: Paymen
       },
       orderBy: { endsAt: 'asc' },
     }),
-    actor.role === Role.SUPER_ADMIN
+    isPlatformRole(actor.role)
       ? Promise.resolve(null)
       : prisma.organization.findFirst({
         where: { id: tenantId(actor) },
@@ -398,8 +399,8 @@ export async function paymentManagementData(actor: PaymentActor, filters: Paymen
         },
       }),
   ]);
-  if (actor.role !== Role.SUPER_ADMIN && !organization) throw new HttpError(404, 'Organization not found');
-  if (actor.role === Role.SUPER_ADMIN && filters.organizationId && organizations.length === 0) {
+  if (!isPlatformRole(actor.role) && !organization) throw new HttpError(404, 'Organization not found');
+  if (isPlatformRole(actor.role) && filters.organizationId && organizations.length === 0) {
     throw new HttpError(404, 'Organization not found');
   }
 
@@ -704,7 +705,7 @@ export async function setSubscriptionStatus(
   input: { status: Extract<SubscriptionStatus, 'ACTIVE' | 'INACTIVE'>; reason: string },
 ) {
   requireManager(actor);
-  const orgId = actor.role === Role.SUPER_ADMIN ? undefined : tenantId(actor);
+  const orgId = isPlatformRole(actor.role) ? undefined : tenantId(actor);
   const subscription = await prisma.subscription.findFirst({
     where: { id: subscriptionId, ...(orgId ? { organizationId: orgId } : {}) },
     select: {

@@ -1050,7 +1050,7 @@ describe('SP1 practice and assessment workflows', () => {
     const studentHistory = await request(app).get(`/api/learning/reports/students/${prefix}-student?assessmentId=${assessment.id}`).set('Cookie', instructorCookie);
     expect(studentHistory.status).toBe(200);
     expect(studentHistory.body.data.attempts).toHaveLength(1);
-    expect(studentHistory.body.data.attempts[0]).not.toHaveProperty('answers');
+    expect(studentHistory.body.data.attempts[0]).toHaveProperty('answers');
     expect((await request(app).get('/api/learning/reports').set('Cookie', studentCookie)).status).toBe(403);
 
     const csv = await request(app).get('/api/learning/reports/export.csv?status=COMPLETED').set('Cookie', instructorCookie);

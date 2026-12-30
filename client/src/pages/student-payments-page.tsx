@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/auth-context';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
@@ -72,6 +72,8 @@ function periodLabel(value: string) {
 export function StudentPaymentsPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const filterCourseId = searchParams.get('courseId')?.trim() || '';
   const [selectedPlanId, setSelectedPlanId] = useState('');
   const [periodsCount, setPeriodsCount] = useState(1);
   const [pin, setPin] = useState('');
@@ -95,12 +97,35 @@ export function StudentPaymentsPage() {
         ? `Payment successful for ${result.course.title} with ${result.tutor.name}. Receipt ${result.payment.receiptNumber ?? 'is being prepared'}.`
         : 'Payment failed. Choose Retry in payment history to try again.');
       setPin('');
-      await queryClient.invalidateQueries({ queryKey: ['student-payments'] });
+      if (result.payment.status === 'PAID') setSelectedPlanId('');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['student-payments'] }),
+        queryClient.invalidateQueries({ queryKey: ['student-courses'] }),
+        queryClient.invalidateQueries({ queryKey: ['learning'] }),
+        queryClient.invalidateQueries({ queryKey: ['notes'] }),
+        queryClient.invalidateQueries({ queryKey: ['student-media'] }),
+      ]);
     },
   });
-  const activeSubscription = useMemo(() => overview.data?.subscriptions
+  const visibleCourses = useMemo(() => {
+    const all = overview.data?.courses ?? [];
+    if (!filterCourseId) return all;
+    const matched = all.filter((course) => course.id === filterCourseId);
+    return matched.length ? matched : all;
+  }, [overview.data?.courses, filterCourseId]);
+  const visibleSubscriptions = useMemo(() => {
+    const all = overview.data?.subscriptions ?? [];
+    if (!filterCourseId) return all;
+    return all.filter((subscription) => subscription.course.id === filterCourseId);
+  }, [overview.data?.subscriptions, filterCourseId]);
+  const visiblePayments = useMemo(() => {
+    const all = overview.data?.payments ?? [];
+    if (!filterCourseId) return all;
+    return all.filter((payment) => payment.course.id === filterCourseId);
+  }, [overview.data?.payments, filterCourseId]);
+  const activeSubscription = useMemo(() => visibleSubscriptions
     .filter((subscription) => subscription.displayStatus === 'ACTIVE' && subscription.daysLeft > 0)
-    .sort((a, b) => new Date(a.endsAt).getTime() - new Date(b.endsAt).getTime())[0], [overview.data?.subscriptions]);
+    .sort((a, b) => new Date(a.endsAt).getTime() - new Date(b.endsAt).getTime())[0], [visibleSubscriptions]);
   const selectedPlan = overview.data?.courses.flatMap((course) => course.plans)
     .find((plan) => plan.id === selectedPlanId);
 
@@ -169,7 +194,13 @@ export function StudentPaymentsPage() {
             <label className="field"><span>Subscription periods</span><input className="input" type="number" min={1} max={12} value={periodsCount} onChange={(event) => setPeriodsCount(Math.max(1, Math.min(12, Number(event.target.value) || 1)))} /></label>
             {overview.data.demoMode && <>
               <label className="field"><span>Sample UPI ID</span><input className="input" value="student@demo" readOnly /></label>
-              <label className="field"><span>Demo PIN</span><input className="input" inputMode="numeric" autoComplete="off" maxLength={6} value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))} /></label>
+              <label className="field">
+                <span>Demo PIN</span>
+                <div className="row-actions">
+                  <input className="input" inputMode="numeric" autoComplete="off" maxLength={6} value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))} />
+                  <Button type="button" variant="secondary" onClick={() => setPin('123456')}>Use Demo PIN (123456)</Button>
+                </div>
+              </label>
             </>}
             <div className="button-row"><Button disabled={checkout.isPending || (overview.data.demoMode && pin.length !== 6)}>{checkout.isPending ? 'Processing…' : 'Pay now'}</Button><Button type="button" variant="secondary" onClick={() => setSelectedPlanId('')}>Cancel</Button></div>
             {checkout.isError && <p className="notice notice-error" role="alert">{message(checkout.error)}</p>}
@@ -177,9 +208,12 @@ export function StudentPaymentsPage() {
           {notice && <p className="notice notice-info" role="status">{notice}</p>}
 
           <section id="course-plans" className="payment-course-list">
-            <h2>My enrolled courses</h2>
-            {!overview.data.courses.length && <div className="card empty-state"><h3>No enrolled courses</h3><p>Enroll in a course before selecting a fee plan.</p></div>}
-            {overview.data.courses.map((course) => <article className="card" key={course.id}>
+            <div className="row-actions" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <h2>{filterCourseId ? 'Course fee details' : 'My enrolled courses'}</h2>
+              {filterCourseId && <Link className="button button-secondary" to="/student/payments">View all courses</Link>}
+            </div>
+            {!visibleCourses.length && <div className="card empty-state"><h3>No enrolled courses</h3><p>Enroll in a course before selecting a fee plan.</p></div>}
+            {visibleCourses.map((course) => <article className="card" key={course.id}>
               <p className="eyebrow">{course.code}</p><h3>{course.title}</h3>
               {course.tutors.map((tutor) => <p className="muted" key={tutor.id}>{tutor.name} {tutor.tutorProfile?.tutorId ? `(${tutor.tutorProfile.tutorId})` : ''}{tutor.tutorProfile?.bio ? ` · ${tutor.tutorProfile.bio}` : ''}</p>)}
               {!course.plans.length && <p className="muted">No fee plans are currently available.</p>}
@@ -194,9 +228,9 @@ export function StudentPaymentsPage() {
 
           <section className="card payment-history">
             <h2>Payment history</h2>
-            {!overview.data.payments.length && <p className="empty-state">Your payments will appear here.</p>}
-            {overview.data.payments.length > 0 && <div className="table-scroll"><table><thead><tr><th>Date</th><th>Course</th><th>Tutor</th><th>Period</th><th>Amount</th><th>Status</th><th>Receipt</th></tr></thead>
-              <tbody>{overview.data.payments.map((payment) => <tr key={payment.id}>
+            {!visiblePayments.length && <p className="empty-state">Your payments will appear here.</p>}
+            {visiblePayments.length > 0 && <div className="table-scroll"><table><thead><tr><th>Date</th><th>Course</th><th>Tutor</th><th>Period</th><th>Amount</th><th>Status</th><th>Receipt</th></tr></thead>
+              <tbody>{visiblePayments.map((payment) => <tr key={payment.id}>
                 <td>{new Date(payment.createdAt).toLocaleDateString()}</td>
                 <td>{payment.course.title}</td>
                 <td>{payment.tutor.name} {payment.tutor.tutorProfile?.tutorId ? `(${payment.tutor.tutorProfile.tutorId})` : ''}</td>

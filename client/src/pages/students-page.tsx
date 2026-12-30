@@ -5,6 +5,7 @@ import { useAuth } from '../auth/auth-context';
 import { ConfirmDialog, Toast } from '../components/feedback';
 import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
+import { RegistrationLinksPanel } from '../components/registration-links-panel';
 import { Button } from '../components/ui/button';
 import { api, apiBlob, apiUrl, ApiError, downloadBlob } from '../lib/api';
 import type { AccountStatus } from '../types';
@@ -297,6 +298,9 @@ export function StudentsPage() {
           onCancel={() => setPendingAction(null)}
           onConfirm={() => statusMutation.mutate(pendingAction)}
         />}
+        {(user?.role === 'ORG_ADMIN' || user?.role === 'TUTOR') && (
+          <RegistrationLinksPanel mode={user.role} hasOrganization={Boolean(user.organizationId)} />
+        )}
         {toast && <Toast message={toast} onDismiss={() => setToast('')} />}
       </section>
     </div>

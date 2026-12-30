@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -12,7 +13,7 @@ import { Toast } from '../components/feedback';
 import { Button } from '../components/ui/button';
 import { ApiError, api } from '../lib/api';
 
-type QuestionType = 'MCQ_SINGLE' | 'MCQ_MULTIPLE' | 'TRUE_FALSE' | 'MATCH' | 'FILL_BLANK' | 'FILL_IN_BLANK' | 'SHORT_ANSWER' | 'SCENARIO' | 'PRACTICAL_APPLICATION';
+type QuestionType = 'MCQ_SINGLE' | 'MCQ_MULTIPLE' | 'TRUE_FALSE' | 'MATCH' | 'FILL_BLANK' | 'FILL_IN_BLANK' | 'SHORT_ANSWER' | 'ONE_WORD' | 'TWO_WORD' | 'DESCRIPTIVE' | 'SCENARIO' | 'PRACTICAL_APPLICATION';
 type Course = { id: string; code: string; title: string };
 type Question = {
   id: string; courseId: string; topicId: string | null; type: QuestionType; prompt: string; topic: string; difficulty: string; marks: number;
@@ -103,9 +104,28 @@ function assessmentCountdown(value: string, now: number) {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-function formatReviewAnswer(value: unknown) {
+function formatReviewAnswer(value: unknown): string {
   if (value === null || value === undefined || value === '') return 'Not answered';
-  return typeof value === 'string' ? value : JSON.stringify(value);
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try {
+        return formatReviewAnswer(JSON.parse(trimmed));
+      } catch {
+        return value;
+      }
+    }
+    return value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) return value.length ? value.map((item) => formatReviewAnswer(item)).join(', ') : 'Not answered';
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if ('left' in obj && 'right' in obj) return `${String(obj.left)} → ${String(obj.right)}`;
+    const entries = Object.entries(obj);
+    return entries.length ? entries.map(([k, v]) => `${k} → ${formatReviewAnswer(v)}`).join(' · ') : 'Not answered';
+  }
+  return String(value);
 }
 type LearningQuestion = {
   id: string; type: QuestionType | 'FILL_IN_BLANK'; prompt: string; options: unknown; answer?: unknown; correctAnswer?: unknown;
@@ -151,7 +171,7 @@ type Attempt = {
   questions: LearningQuestion[];
 };
 
-const questionTypes: QuestionType[] = ['MCQ_SINGLE', 'MCQ_MULTIPLE', 'TRUE_FALSE', 'MATCH', 'FILL_BLANK', 'FILL_IN_BLANK', 'SHORT_ANSWER', 'SCENARIO', 'PRACTICAL_APPLICATION'];
+const questionTypes: QuestionType[] = ['MCQ_SINGLE', 'MCQ_MULTIPLE', 'TRUE_FALSE', 'MATCH', 'FILL_BLANK', 'FILL_IN_BLANK', 'SHORT_ANSWER', 'ONE_WORD', 'TWO_WORD', 'DESCRIPTIVE', 'SCENARIO', 'PRACTICAL_APPLICATION'];
 const initialQuestion = {
   courseId: '', topicId: '', type: 'MCQ_SINGLE' as QuestionType, prompt: '', options: '["Option A","Option B"]',
   correctAnswer: '"Option A"', topic: 'General', difficulty: 'BEGINNER', marks: '1', explanation: '', published: 'true',
@@ -167,7 +187,7 @@ function practiceAnswerLabel(value: unknown) {
 }
 
 function dashboardPath(role?: string) {
-  return role === 'ORG_ADMIN' ? '/org-admin' : role === 'SUPER_ADMIN' ? '/super-admin/organizations' : role === 'TUTOR' ? '/tutor' : '/student';
+  return role === 'ORG_ADMIN' ? '/org-admin' : isPlatformRole(role) ? '/super-admin/organizations' : role === 'TUTOR' ? '/tutor' : '/student';
 }
 
 function assessmentReturnTo(state: unknown) {
@@ -642,6 +662,7 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
   const [clockNow, setClockNow] = useState(Date.now());
   const [originalQuestionIds, setOriginalQuestionIds] = useState<string[]>([]);
   const [previewAssessmentId, setPreviewAssessmentId] = useState('');
+  const [printPaperId, setPrintPaperId] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [regradeQuestionId, setRegradeQuestionId] = useState('');
   const [regradeAnswer, setRegradeAnswer] = useState('');
@@ -682,9 +703,9 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
     enabled: Boolean(selectedId),
   });
   const preview = useQuery({
-    queryKey: ['learning', 'assessment-preview', apiPrefix, previewAssessmentId],
-    queryFn: () => api<{ assessment: AssessmentDetail }>(`${teacherBase}/assessments/${previewAssessmentId}`),
-    enabled: Boolean(previewAssessmentId),
+    queryKey: ['learning', 'assessment-preview', apiPrefix, previewAssessmentId || printPaperId],
+    queryFn: () => api<{ assessment: AssessmentDetail }>(`${teacherBase}/assessments/${previewAssessmentId || printPaperId}`),
+    enabled: Boolean(previewAssessmentId || printPaperId),
   });
   const progress = useQuery({
     queryKey: ['learning', 'assessment-progress', apiPrefix, courseId, progressStudentId],
@@ -1041,6 +1062,7 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
         {assessment.status === 'CLOSED' && <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'reopen' })}>Reopen assessment</Button>}
         <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'duplicate' })}>Duplicate as new draft</Button>
         <Button variant="secondary" onClick={() => setPreviewAssessmentId(assessment.id)}>Preview as student</Button>
+        <Button variant="secondary" onClick={() => setPrintPaperId(assessment.id)}>Print / Manual Paper</Button>
         <Button variant="secondary" onClick={() => setSelectedId(assessment.id)}>View results</Button>
         {assessment.resultReleaseMode === 'MANUAL' && <Button variant="secondary" onClick={() => action.mutate({ id: assessment.id, operation: 'release' })}>Release results</Button>}
       </div>
@@ -1106,6 +1128,49 @@ export function TeacherAssessmentsPage({ embeddedCourseId, apiPrefix = '' }: { e
       </article>)}
       <Button variant="secondary" onClick={() => setPreviewAssessmentId('')}>Close preview</Button>
     </div>}
+    {printPaperId && preview.data && (
+      <div className="dialog-backdrop">
+        <section className="dialog card detail-dialog" role="dialog" aria-modal="true" aria-labelledby="print-paper-title">
+          <div className="viewer-header">
+            <div>
+              <p className="eyebrow">PRINT &amp; MANUAL EXAM PAPER</p>
+              <h2 id="print-paper-title">{preview.data.assessment.title}</h2>
+              <p className="muted">
+                Total Marks: {preview.data.assessment.totalMarks} · Duration: {preview.data.assessment.durationMinutes} minutes
+              </p>
+            </div>
+            <div className="row-actions">
+              <Button type="button" onClick={() => window.print()}>Print Paper</Button>
+              <Button type="button" variant="secondary" onClick={() => setPrintPaperId('')}>Close</Button>
+            </div>
+          </div>
+          {preview.data.assessment.instructions && <p>{preview.data.assessment.instructions}</p>}
+          <ol className="approval-list">
+            {preview.data.assessment.questions.map((q) => {
+              const qType = String(q.type ?? '');
+              return (
+              <li key={q.id} className="card" style={{ padding: '14px' }}>
+                <p><strong>{String(q.prompt ?? '')}</strong> <span className="muted">({qType.replace('_', ' ')} · {String(q.marks ?? 0)} marks)</span></p>
+                {Array.isArray(q.options) && q.options.length > 0 && (
+                  <ul>
+                    {q.options.map((opt, idx) => {
+                      const label = typeof opt === 'object' && opt !== null
+                        ? Object.values(opt as Record<string, unknown>).map((v) => String(v ?? '')).join(' → ')
+                        : String(opt);
+                      return <li key={idx}>{String.fromCharCode(65 + idx)}. {label}</li>;
+                    })}
+                  </ul>
+                )}
+                {(qType === 'DESCRIPTIVE' || qType === 'SHORT_ANSWER' || qType === 'ONE_WORD' || qType === 'TWO_WORD') && (
+                  <p className="muted" style={{ borderBottom: '1px dashed var(--border-subtle)', paddingBottom: '22px' }}>Answer space:</p>
+                )}
+              </li>
+              );
+            })}
+          </ol>
+        </section>
+      </div>
+    )}
     {results.data && <div className="card"><h2>Results: {results.data.assessment.title}</h2><p>Attempts {results.data.summary.attempts} · Average {Number(results.data.summary.average ?? 0).toFixed(1)} · Pass rate {Number(results.data.summary.passRate ?? 0).toFixed(1)}%</p>
       <a className="button button-secondary" href={`/api/learning/teacher/assessments/${selectedId}/results.csv`}>Export results CSV</a>
       <div className="course-list">{results.data.attempts.map((attempt) => <p key={attempt.id}>{attempt.student.name} ({attempt.student.studentProfile?.studentId ?? '—'}) · {attempt.score ?? '—'} · {attempt.passed ? 'Pass' : 'Not passed'} · {attempt.flaggedEvents.length ? 'Flagged' : ''}</p>)}</div>
@@ -1284,7 +1349,7 @@ export function StudentPracticePage({ embeddedCourseId }: { embeddedCourseId?: s
     {!embeddedCourseId && <PageHeader title="Practice Q/A" backTo="/student/courses" breadcrumbs={['My Course', 'Practice Q/A']} />}
     {error && <p className="notice notice-error" role="alert">{error}</p>}
     {!session && <>
-      <section className="practice-sets-section"><h2>Published Practice Sets</h2>{practiceSets.isError && <p className="notice notice-error" role="alert">{formatError(practiceSets.error)}</p>}<div className="practice-set-list">{practiceSets.data?.practiceSets.map((set) => <article className="card practice-set-card" key={set.id}><div><p className="eyebrow">{set.course.code} · {set.topic} · {set.difficulty}</p><h3>{set.title}</h3><p className="muted">{set.questionCount} questions · {set.timeLimitMinutes ? `${set.timeLimitMinutes} minute time limit` : 'No time limit'}</p></div>{set.locked ? <Link className="button" to="/student/payments">Pay My Fee</Link> : <Button type="button" disabled={startSet.isPending} onClick={() => startSet.mutate(set.id)}>{startSet.isPending ? 'Starting…' : 'Start set'}</Button>}</article>)}</div>{practiceSets.data && !practiceSets.data.practiceSets.length && <p className="empty-state card">No published sets are available for this course yet.</p>}</section>
+      <section className="practice-sets-section"><h2>Published Practice Sets</h2>{practiceSets.isError && <p className="notice notice-error" role="alert">{formatError(practiceSets.error)}</p>}<div className="practice-set-list">{practiceSets.data?.practiceSets.map((set) => <article className="card practice-set-card" key={set.id}><div><p className="eyebrow">{set.course.code} · {set.topic} · {set.difficulty}</p><h3>{set.title}</h3><p className="muted">{set.questionCount} questions · {set.timeLimitMinutes ? `${set.timeLimitMinutes} minute time limit` : 'No time limit'}</p></div>{set.locked ? <Link className="button" to={courseId ? `/student/payments?courseId=${encodeURIComponent(courseId)}` : '/student/payments'}>Pay My Fee</Link> : <Button type="button" disabled={startSet.isPending} onClick={() => startSet.mutate(set.id)}>{startSet.isPending ? 'Starting…' : 'Start set'}</Button>}</article>)}</div>{practiceSets.data && !practiceSets.data.practiceSets.length && <p className="empty-state card">No published sets are available for this course yet.</p>}</section>
       <div className="card"><h2>Random practice</h2><div className="form-grid">
       {!embeddedCourseId && <Field label="Enrolled course"><select className="input" value={courseId} onChange={(event) => setCourseId(event.target.value)}><option value="">Select a course</option>{courses.data?.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></Field>}
       <Field label="Topic"><select className="input" value={topicId} onChange={(event) => setTopicId(event.target.value)}><option value="">All topics</option>{courseDetails.data?.course.topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.title}</option>)}</select></Field>
@@ -1412,7 +1477,7 @@ export function StudentAssessmentsPage({ embeddedCourseId }: { embeddedCourseId?
           {assessment.opensAt && scheduleLocked && <p className="assessment-countdown">🔒 Locked · Opens on {formatAssessmentTime(assessment.opensAt)} IST · <span>Opens in {assessmentCountdown(assessment.opensAt, serverNow)}</span></p>}
           {assessment.closesAt && assessment.availability === 'OPEN' && <p className="muted">Closes on {formatAssessmentTime(assessment.closesAt)} IST</p>}
           <span className={`mock-level-state ${missed ? 'is-missed' : ''}`}>{badge}</span>
-          {assessment.locked && <Link className="button" to="/student/payments">Pay My Fee</Link>}
+          {assessment.locked && <Link className="button" to={embeddedCourseId ? `/student/payments?courseId=${encodeURIComponent(embeddedCourseId)}` : '/student/payments'}>Pay My Fee</Link>}
           {!completed && !missed && <Button disabled={start.isPending || !canStart} onClick={() => start.mutate(assessment.id)}>{activeAttempt ? 'Resume Test' : 'Start Test'}</Button>}
           {missed && <p className="muted">This test closed before you started an attempt.</p>}
           {completedAttempts.map((attempt) => <div className="assessment-attempt-summary" key={attempt.id}>
@@ -1424,7 +1489,7 @@ export function StudentAssessmentsPage({ embeddedCourseId }: { embeddedCourseId?
             </div>
           </div>)}
           {missed && <Button type="button" variant="secondary" onClick={() => setReviewAssessmentId(assessment.id)}>View Answers</Button>}
-          {completed && canStart && <Button disabled={start.isPending} onClick={() => start.mutate(assessment.id)}>Start another attempt</Button>}
+          {completed && canStart && <Button disabled={start.isPending} onClick={() => start.mutate(assessment.id)}>Reattempt Test</Button>}
         </article>;
       })}
     </div>}
@@ -1459,7 +1524,7 @@ export function StudentAssessmentAttemptPage() {
   const expiresAt = useRef<number | null>(null);
   const autoSubmittedAttemptId = useRef('');
   const [seconds, setSeconds] = useState(0);
-  const [unlockCelebration, setUnlockCelebration] = useState<{ score: number | null; percentage: number | null } | null>(null);
+  const [unlockCelebration, setUnlockCelebration] = useState<{ score: number | null; percentage: number | null; passed: boolean; nextTestUnlocked: boolean } | null>(null);
   const query = useQuery({
     queryKey: ['learning', 'attempt', attemptId],
     queryFn: () => api<{ attempt: Attempt }>(`/learning/student/attempts/${attemptId}`),
@@ -1482,8 +1547,14 @@ export function StudentAssessmentAttemptPage() {
     mutationFn: () => api(`/learning/student/attempts/${attemptId}/submit`, { method: 'POST' }),
     onSuccess: async (response: unknown) => {
       await queryClient.invalidateQueries({ queryKey: ['learning', 'attempt', attemptId] });
-      const body = response as { attempt?: { score?: number | null; percentage?: number | null } } | undefined;
-      setUnlockCelebration({ score: body?.attempt?.score ?? null, percentage: body?.attempt?.percentage ?? null });
+      await queryClient.invalidateQueries({ queryKey: ['learning', 'student', 'assessments'] });
+      const body = response as { attempt?: { score?: number | null; percentage?: number | null; passed?: boolean | null; nextTestUnlocked?: boolean } } | undefined;
+      setUnlockCelebration({
+        score: body?.attempt?.score ?? null,
+        percentage: body?.attempt?.percentage ?? null,
+        passed: body?.attempt?.passed === true,
+        nextTestUnlocked: body?.attempt?.nextTestUnlocked === true,
+      });
     },
     onError: () => { autoSubmittedAttemptId.current = ''; },
   });
@@ -1527,11 +1598,17 @@ export function StudentAssessmentAttemptPage() {
   const formattedTime = `${String(Math.floor(seconds / 3600)).padStart(2, '0')}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   if (query.error) return <section className="portal-content"><PageHeader title="Assessment unavailable" backTo={returnTo} /><p className="notice notice-error">{formatError(query.error)}</p></section>;
   return <div className="portal-layout"><PortalSidebar role="STUDENT" /><section className="portal-content">
-    {unlockCelebration && <div className="assessment-celebration-backdrop" role="presentation"><section className="assessment-celebration-popup" role="dialog" aria-modal="true" aria-label="Mock test unlocked">
+    {unlockCelebration && <div className="assessment-celebration-backdrop" role="presentation"><section className="assessment-celebration-popup" role="dialog" aria-modal="true" aria-label={unlockCelebration.nextTestUnlocked ? 'Mock test unlocked' : 'Assessment completed'}>
       <div className="assessment-celebration-stars" aria-hidden="true"><span>★</span><span>★</span><span>★</span></div>
       <p className="eyebrow">Assessment completed</p>
-      <h2>Congratulations!</h2>
-      <p>You have unlocked your next Mock Test!</p>
+      <h2>{unlockCelebration.passed ? 'Congratulations!' : 'Assessment Submitted'}</h2>
+      <p>
+        {unlockCelebration.nextTestUnlocked
+          ? 'You have unlocked your next Mock Test!'
+          : unlockCelebration.passed
+            ? 'You passed this assessment!'
+            : 'You did not reach the passing score yet. Reattempt this test and pass to unlock the next test.'}
+      </p>
       <div className="assessment-celebration-score"><strong>{unlockCelebration.score ?? '—'}</strong><span>{unlockCelebration.percentage == null ? 'Score' : `${unlockCelebration.percentage}%`}</span></div>
       <Button onClick={() => navigate(`/student/assessment/${attemptId}/result`, { replace: true, state: { returnTo } })}>Continue</Button>
     </section></div>}
@@ -1550,13 +1627,126 @@ export function StudentAssessmentAttemptPage() {
       {attempt.status === 'IN_PROGRESS' && seconds > 0 && seconds <= 300 && <p className="notice notice-warning" role="status">Only {Math.ceil(seconds / 60)} minute(s) remain. Your answers are saved as you go.</p>}
       {submit.isError && <p className="notice notice-error" role="alert">{formatError(submit.error)}. Reconnect and retry submission; the server will retain the original expiry time.</p>}
       {save.isError && <p className="notice notice-error" role="alert">{formatError(save.error)}. Reconnect to save your latest answer.</p>}
-      {attempt.status === 'IN_PROGRESS' ? attempt.questions.map((question, index) => <article className="card" key={question.id}>
-        <p className="eyebrow">Question {index + 1} · {question.marks} marks</p><h2>{question.prompt}</h2>
-        {Array.isArray(question.options) && <ul>{question.options.map((option, optionIndex) => <li key={optionIndex}>{typeof option === 'string' ? option : JSON.stringify(option)}</li>)}</ul>}
-        <Field label="Your answer"><textarea className="input" value={answers[question.id] ?? (question.answer == null ? '' : JSON.stringify(question.answer))} onChange={(event) => {
-          const value = event.target.value; setAnswers((current) => ({ ...current, [question.id]: value })); save.mutate({ questionId: question.id, answer: value });
-        }} /></Field>
-      </article>) : <p>This attempt has been submitted.</p>}
+      {attempt.status === 'IN_PROGRESS' ? attempt.questions.map((question, index) => {
+        const rawAnswer = answers[question.id] ?? question.answer;
+        const matchPairs = Array.isArray(question.options)
+          ? question.options
+              .map((opt) => {
+                if (opt && typeof opt === 'object' && 'left' in opt) return opt as { left?: string; right?: string };
+                if (typeof opt === 'string' && opt.trim().startsWith('{')) {
+                  try {
+                    const parsed = JSON.parse(opt) as { left?: string; right?: string };
+                    if (parsed && typeof parsed === 'object' && 'left' in parsed) return parsed;
+                  } catch {
+                    return null;
+                  }
+                }
+                return null;
+              })
+              .filter((o): o is { left?: string; right?: string } => Boolean(o))
+          : [];
+        const stringOptions = Array.isArray(question.options) && matchPairs.length === 0
+          ? question.options.map((o) => String(o))
+          : [];
+
+        return (
+          <article className="card" key={question.id}>
+            <p className="eyebrow">Question {index + 1} · {question.marks} mark{question.marks === 1 ? '' : 's'}</p>
+            <h2>{question.prompt}</h2>
+            {matchPairs.length > 0 ? (() => {
+              const currentMap: Record<string, string> = (() => {
+                if (rawAnswer && typeof rawAnswer === 'object' && !Array.isArray(rawAnswer)) return rawAnswer as Record<string, string>;
+                if (typeof rawAnswer === 'string') {
+                  try { return JSON.parse(rawAnswer) as Record<string, string>; } catch { return {}; }
+                }
+                return {};
+              })();
+              const rightChoices = [...new Set(matchPairs.map((p) => String(p.right ?? '')))].sort();
+              return (
+                <div className="match-following-grid">
+                  {matchPairs.map((pair, pIdx) => {
+                    const leftKey = String(pair.left ?? '');
+                    return (
+                      <div key={pIdx} className="match-following-row">
+                        <strong>{leftKey}</strong>
+                        <select
+                          className="input"
+                          aria-label={`Match for ${leftKey}`}
+                          value={currentMap[leftKey] ?? ''}
+                          onChange={(event) => {
+                            const updated = JSON.stringify({ ...currentMap, [leftKey]: event.target.value });
+                            setAnswers((current) => ({ ...current, [question.id]: updated }));
+                            save.mutate({ questionId: question.id, answer: updated });
+                          }}
+                        >
+                          <option value="">Select match…</option>
+                          {rightChoices.map((choice) => <option key={choice} value={choice}>{choice}</option>)}
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })() : stringOptions.length > 0 && question.type === 'MCQ_MULTIPLE' ? (() => {
+              const selectedList: string[] = Array.isArray(rawAnswer)
+                ? rawAnswer.map(String)
+                : typeof rawAnswer === 'string' && rawAnswer
+                  ? (() => { try { const p = JSON.parse(rawAnswer); return Array.isArray(p) ? p.map(String) : [rawAnswer]; } catch { return [rawAnswer]; } })()
+                  : [];
+              return (
+                <div className="approval-list">
+                  {stringOptions.map((opt, oIdx) => {
+                    const checked = selectedList.includes(opt);
+                    return (
+                      <label key={oIdx} className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            const next = JSON.stringify(checked ? selectedList.filter((item) => item !== opt) : [...selectedList, opt]);
+                            setAnswers((current) => ({ ...current, [question.id]: next }));
+                            save.mutate({ questionId: question.id, answer: next });
+                          }}
+                        />
+                        <span>{opt}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              );
+            })() : stringOptions.length > 0 ? (
+              <div className="approval-list">
+                {stringOptions.map((opt, oIdx) => (
+                  <label key={oIdx} className="checkbox-row">
+                    <input
+                      type="radio"
+                      name={`question-${question.id}`}
+                      checked={String(rawAnswer ?? '') === opt}
+                      onChange={() => {
+                        setAnswers((current) => ({ ...current, [question.id]: opt }));
+                        save.mutate({ questionId: question.id, answer: opt });
+                      }}
+                    />
+                    <span>{opt}</span>
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <Field label="Your answer">
+                <textarea
+                  className="input"
+                  value={typeof rawAnswer === 'string' ? rawAnswer : rawAnswer == null ? '' : formatReviewAnswer(rawAnswer)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setAnswers((current) => ({ ...current, [question.id]: value }));
+                    save.mutate({ questionId: question.id, answer: value });
+                  }}
+                />
+              </Field>
+            )}
+          </article>
+        );
+      }) : <p>This attempt has been submitted.</p>}
       {attempt.status === 'IN_PROGRESS' && <Button disabled={submit.isPending} onClick={() => { if (seconds === 0 || window.confirm('Submit this assessment now?')) submit.mutate(); }}>{submit.isPending ? 'Submitting…' : seconds === 0 ? 'Retry automatic submission' : 'Submit assessment'}</Button>}
     </>}
   </section></div>;
@@ -1571,13 +1761,64 @@ export function StudentAssessmentResultPage() {
   return <div className="portal-layout"><PortalSidebar role="STUDENT" /><section className="portal-content">
     <PageHeader title="Assessment result" backTo={returnTo} breadcrumbs={['My Course', 'Assessments', 'Result']} />
     {query.error && <p className="notice notice-error" role="alert">{formatError(query.error)}</p>}
-    {result && <div className="card"><h2>{result.assessment.title}</h2><p>{result.score}/{result.assessment.totalMarks} · {result.percentage?.toFixed(1)}% · {result.passed ? 'Passed' : 'Not passed'}</p>
-      <p>Time taken: {result.timeTakenSeconds ?? '—'} seconds</p>
-      <h3>Attempt history</h3>{result.history.map((item) => <p key={item.id}>{new Date(item.startedAt).toLocaleString()} · {item.status} · {item.score ?? 'Results pending'}</p>)}
-      {result.questions.map((question, index) => <article key={question.id}><h3>{index + 1}. {question.prompt}</h3><p>Your answer: {JSON.stringify(question.answer)}</p>
-        {question.correctAnswer !== undefined && <p>Correct answer: {JSON.stringify(question.correctAnswer)}</p>}
-        {question.explanation && <p>{question.explanation}</p>}
-      </article>)}
-    </div>}
+    {result && (
+      <div className="approval-list">
+        <section className="card">
+          <div className="row-actions" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <p className="eyebrow">ASSESSMENT SUMMARY</p>
+              <h2>{result.assessment.title}</h2>
+            </div>
+            <span className={`status-pill ${result.passed ? 'status-approved' : 'status-suspended'}`}>
+              {result.passed ? 'Passed' : 'Not passed'}
+            </span>
+          </div>
+          <div className="stats-grid" style={{ marginTop: '12px' }}>
+            <div className="card" style={{ padding: '14px' }}>
+              <p className="eyebrow">SCORE</p>
+              <h3>{result.score ?? 0} / {result.assessment.totalMarks}</h3>
+            </div>
+            <div className="card" style={{ padding: '14px' }}>
+              <p className="eyebrow">PERCENTAGE</p>
+              <h3>{result.percentage != null ? `${result.percentage.toFixed(1)}%` : '—'}</h3>
+            </div>
+            <div className="card" style={{ padding: '14px' }}>
+              <p className="eyebrow">TIME TAKEN</p>
+              <h3>
+                {result.timeTakenSeconds != null
+                  ? `${Math.floor(result.timeTakenSeconds / 60)}m ${result.timeTakenSeconds % 60}s`
+                  : '—'}
+              </h3>
+            </div>
+          </div>
+          {result.history.length > 0 && (
+            <div style={{ marginTop: '16px' }}>
+              <p className="eyebrow">ATTEMPT HISTORY</p>
+              <div className="approval-list">
+                {result.history.map((item) => (
+                  <p className="muted" key={item.id}>
+                    {new Date(item.startedAt).toLocaleString()} · {item.status} · {item.score != null ? `${item.score} marks` : 'Results pending'}
+                  </p>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {result.questions.map((question, index) => (
+          <article className="card" key={question.id}>
+            <p className="eyebrow">QUESTION {index + 1}</p>
+            <h3>{question.prompt}</h3>
+            <p><strong>Your answer:</strong> {formatReviewAnswer(question.answer)}</p>
+            {question.correctAnswer !== undefined && (
+              <p><strong>Correct answer:</strong> {formatReviewAnswer(question.correctAnswer)}</p>
+            )}
+            {question.explanation && (
+              <p className="muted" style={{ marginTop: '6px' }}><strong>Explanation:</strong> {question.explanation}</p>
+            )}
+          </article>
+        ))}
+      </div>
+    )}
   </section></div>;
 }

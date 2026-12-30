@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import {
   NotificationAudience, NotificationCampaignStatus, NotificationType, OrganizationStatus, Role,
 } from '@prisma/client';
@@ -22,7 +23,7 @@ function scope(actor: Actor) {
     if (!actor.organizationId) throw new HttpError(403, 'An organization-scoped account is required');
     return actor.organizationId;
   }
-  if (actor.role !== Role.SUPER_ADMIN) throw new HttpError(403, 'Administrator access is required');
+  if (!isPlatformRole(actor.role)) throw new HttpError(403, 'Administrator access is required');
   return undefined;
 }
 
@@ -121,7 +122,7 @@ export async function listCampaigns(actor: Actor) {
 }
 
 export async function listOrganizations(actor: Actor) {
-  if (actor.role !== Role.SUPER_ADMIN) throw new HttpError(403, 'Only Super Admin can target an organization');
+  if (!isPlatformRole(actor.role)) throw new HttpError(403, 'Only Super Admin can target an organization');
   return prisma.organization.findMany({
     where: { isSystem: false, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
     select: { id: true, name: true },

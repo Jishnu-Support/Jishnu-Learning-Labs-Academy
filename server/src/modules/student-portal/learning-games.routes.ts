@@ -19,7 +19,7 @@ organizationLearningGamesRouter.put('/reorder', validateBody(reorderLearningGame
 organizationLearningGamesRouter.patch('/:gameId', validateParams(gameIdParamsSchema), validateBody(updateLearningGameSchema), controller.updateOrganizationGame);
 
 export const globalLearningGamesRouter = Router();
-globalLearningGamesRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN));
+globalLearningGamesRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN));
 globalLearningGamesRouter.get('/', controller.listGlobalGames);
 globalLearningGamesRouter.post('/', validateBody(createLearningGameSchema), controller.createGlobalGame);
 globalLearningGamesRouter.put('/reorder', validateBody(reorderLearningGamesSchema), controller.reorderGlobalGames);

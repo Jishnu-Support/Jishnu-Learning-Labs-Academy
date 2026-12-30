@@ -2,7 +2,9 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { PageHeader } from '../components/page-header';
+import { PortalSidebar } from '../components/portal-sidebar';
 import { SuperAdminPeopleTabs } from '../components/super-admin-people-tabs';
+import { useAuth } from '../auth/auth-context';
 import { Button } from '../components/ui/button';
 import { ApiError, api } from '../lib/api';
 
@@ -175,8 +177,12 @@ export function SuperAdminTutorCreatePage() {
     }
   };
 
+  const { user } = useAuth();
+
   return (
-    <section>
+    <div className="portal-layout">
+      <PortalSidebar role={user?.role ?? 'SUPER_ADMIN'} />
+      <section className="portal-content">
       <p className="eyebrow">SUPER ADMIN PORTAL</p>
       <PageHeader title="Create Tutor" backTo="/super-admin/organizations/tutors" breadcrumbs={['Dashboard', 'Organizations', 'Tutors', 'Create']} />
       <SuperAdminPeopleTabs />
@@ -304,6 +310,7 @@ export function SuperAdminTutorCreatePage() {
           </section>
         </div>
       )}
-    </section>
+      </section>
+    </div>
   );
 }

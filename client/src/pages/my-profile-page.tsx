@@ -1,7 +1,9 @@
+import { isPlatformRole } from '../types';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../auth/auth-context';
 import { PageHeader } from '../components/page-header';
+import { PortalSidebar } from '../components/portal-sidebar';
 import { Toast } from '../components/feedback';
 import { Button } from '../components/ui/button';
 import { api, apiBlob, ApiError } from '../lib/api';
@@ -156,7 +158,7 @@ export function MyProfilePage() {
     },
     enabled: user?.role === 'TUTOR' && Boolean(user.id),
   });
-  const isProfileAdmin = user?.role === 'ORG_ADMIN' || user?.role === 'SUPER_ADMIN';
+  const isProfileAdmin = user?.role === 'ORG_ADMIN' || isPlatformRole(user?.role);
   const adminProfileQuery = useQuery({
     queryKey: ['admin-profile'],
     queryFn: () => api<{ profile: AdminProfile }>('/profiles/me'),
@@ -208,7 +210,7 @@ export function MyProfilePage() {
         address: adminForm.address || null,
         ...(user?.role === 'ORG_ADMIN' ? { organizationName: adminForm.organizationName } : {}),
         ...(emailChanged ? { currentPassword: adminCurrentPassword } : {}),
-        ...(user?.role === 'SUPER_ADMIN' ? {
+        ...(isPlatformRole(user?.role) ? {
           qualification: adminForm.qualification || null,
           qualificationOther: adminForm.qualification === 'Other' ? adminForm.qualificationOther : null,
           ...(adminForm.aadhaarNumber ? { aadhaarNumber: adminForm.aadhaarNumber } : {}),
@@ -400,7 +402,9 @@ export function MyProfilePage() {
   ));
 
   return (
-    <section className="portal-content profile-page">
+    <div className="portal-layout">
+      <PortalSidebar role={user?.role ?? 'STUDENT'} />
+      <section className="portal-content profile-page">
       <PageHeader title="My Profile" backTo={roleHomeRoute(user?.role ?? 'STUDENT')} breadcrumbs={['Workspace', 'My Profile']} hasUnsavedChanges={isDirty} />
       <div className="card profile-summary"><h2>{user?.name}</h2><p>{user?.email}</p><p className="muted">{user?.role === 'TUTOR' ? 'Tutor' : user?.role}</p>
         {isStudent && profileQuery.data && <p>Learner category: {profileQuery.data.profile.learnerCategory ? learnerCategoryLabels[profileQuery.data.profile.learnerCategory] : 'Not specified'}</p>}
@@ -508,7 +512,7 @@ export function MyProfilePage() {
               <textarea className="input textarea" maxLength={500} value={adminForm.address} aria-invalid={Boolean(profileFieldError('address'))} onChange={(event) => setAdminForm((form) => ({ ...form, address: event.target.value }))} />
               {profileFieldError('address') && <span className="field-error">{profileFieldError('address')}</span>}
             </label>
-            {user?.role === 'SUPER_ADMIN' && <>
+            {isPlatformRole(user?.role) && <>
               <label className="field form-grid-span">
                 <span>Search qualifications</span>
                 <input className="input" value={qualificationSearch} onChange={(event) => setQualificationSearch(event.target.value)} placeholder="Search by qualification" />
@@ -556,7 +560,7 @@ export function MyProfilePage() {
           </div>
           {saveAdminProfile.error && <p className="notice notice-error" role="alert">{saveAdminProfile.error instanceof ApiError ? saveAdminProfile.error.message : 'Your profile could not be saved.'}</p>}
           <Button disabled={saveAdminProfile.isPending || !adminProfileIsValid} onClick={() => saveAdminProfile.mutate()}>{saveAdminProfile.isPending ? 'Saving…' : 'Save profile'}</Button>
-          {user?.role === 'SUPER_ADMIN' && <section className="profile-password-section">
+          {isPlatformRole(user?.role) && <section className="profile-password-section">
             <h3>Change password</h3>
             <div className="form-grid">
               {([
@@ -592,6 +596,7 @@ export function MyProfilePage() {
         <Button disabled={save.isPending || query.isLoading || Boolean(query.error)} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save preferences'}</Button>
       </section>
       {toast && <Toast message={toast} onDismiss={() => setToast('')} />}
-    </section>
+      </section>
+    </div>
   );
 }

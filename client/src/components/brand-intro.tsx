@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
@@ -70,7 +70,7 @@ function markShownThisSession() {
 }
 
 function brandForUser(user: ReturnType<typeof useAuth>['user']): BrandDetails {
-  if (!user || user.role === 'SUPER_ADMIN' || !user.organization || user.organization.isPlatformOwner) {
+  if (!user || user.role === 'SUPER_ADMIN' || user.role === 'COMPANY_ADMIN' || !user.organization || user.organization.isPlatformOwner) {
     return { variant: 'OWNER' };
   }
   if (user.organization.isSystem) return { variant: 'PARTNER' };
@@ -118,9 +118,12 @@ function WelcomeText({ text }: { text: string }) {
   return (
     <p className="intro-welcome" aria-label={text} data-testid="intro-headline">
       {words.map((word, index) => (
-        <span key={`${word}-${index}`} aria-hidden="true" style={{ '--word-index': index } as CSSProperties}>
-          {word}{index < words.length - 1 ? ' ' : ''}
-        </span>
+        <Fragment key={`${word}-${index}`}>
+          <span aria-hidden="true" style={{ '--word-index': index } as CSSProperties}>
+            {word}
+          </span>
+          {index < words.length - 1 ? ' ' : ''}
+        </Fragment>
       ))}
     </p>
   );

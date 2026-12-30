@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button } from '../components/ui/button';
 import { PageHeader } from '../components/page-header';
+import { PortalSidebar } from '../components/portal-sidebar';
 import { api, ApiError } from '../lib/api';
 
 type Registration = {
@@ -41,7 +42,9 @@ export function ApprovalsPage() {
   if (students.error) return <p className="notice notice-error">{students.error instanceof ApiError ? students.error.message : 'Could not load student registrations.'}</p>;
   const registrations = students.data?.registrations ?? [];
   return (
-    <section>
+    <div className="portal-layout">
+      <PortalSidebar role="TUTOR" />
+      <section className="portal-content">
       <p className="eyebrow">TUTOR PORTAL</p>
       <PageHeader title="Student registrations" backTo="/tutor" breadcrumbs={['Dashboard', 'Student Registrations']} />
       <p className="muted">Review registrations for your organization. Identification numbers and parent details are not visible in this review.</p>
@@ -70,6 +73,7 @@ export function ApprovalsPage() {
           </article>
         ))}</div>}
       {selected && <div className="dialog-backdrop"><section className="dialog card" role="dialog" aria-modal="true" aria-labelledby="reject-title"><p className="eyebrow">REGISTRATION DECISION</p><h2 id="reject-title">Reject {selected.user.name}?</h2><label className="field"><span>Reason (optional)</span><textarea className="input textarea" value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} /></label><div className="row-actions"><Button variant="secondary" onClick={() => setSelected(null)}>Cancel</Button><Button variant="danger" disabled={mutation.isPending} onClick={() => mutation.mutate({ registration: selected, action: 'reject', rejectionReason: reason })}>Confirm rejection</Button></div></section></div>}
-    </section>
+      </section>
+    </div>
   );
 }

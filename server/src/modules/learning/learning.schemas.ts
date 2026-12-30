@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const questionTypes = ['MCQ_SINGLE', 'MCQ_MULTIPLE', 'TRUE_FALSE', 'MATCH', 'FILL_BLANK', 'FILL_IN_BLANK', 'SHORT_ANSWER', 'SCENARIO', 'PRACTICAL_APPLICATION'] as const;
+const questionTypes = ['MCQ_SINGLE', 'MCQ_MULTIPLE', 'TRUE_FALSE', 'MATCH', 'FILL_BLANK', 'FILL_IN_BLANK', 'SHORT_ANSWER', 'ONE_WORD', 'TWO_WORD', 'DESCRIPTIVE', 'SCENARIO', 'PRACTICAL_APPLICATION'] as const;
 const difficulties = ['BEGINNER', 'INTERMEDIATE', 'ADVANCED'] as const;
 
 const questionObject = z.object({
@@ -14,6 +14,8 @@ const questionObject = z.object({
   difficulty: z.enum(difficulties),
   marks: z.number().int().min(1).max(100),
   explanation: z.string().trim().max(4000).nullable().optional(),
+  rubric: z.string().trim().max(4000).nullable().optional(),
+  maxWords: z.number().int().min(1).max(5000).nullable().optional(),
   published: z.boolean().default(true),
 });
 
@@ -53,6 +55,7 @@ function validateQuestion(
     }
   }
   if ((value.type === 'FILL_BLANK' || value.type === 'FILL_IN_BLANK' || value.type === 'SHORT_ANSWER' ||
+      value.type === 'ONE_WORD' || value.type === 'TWO_WORD' || value.type === 'DESCRIPTIVE' ||
       value.type === 'SCENARIO' || value.type === 'PRACTICAL_APPLICATION') &&
       !(typeof value.correctAnswer === 'string' || (Array.isArray(value.correctAnswer) && value.correctAnswer.length > 0))) {
     context.addIssue({ code: 'custom', message: 'Provide accepted answer text', path: ['correctAnswer'] });
@@ -84,7 +87,7 @@ export const generatedAssessmentQuestionSchema = z.object({
   }
 });
 
-export const questionIdSchema = z.object({ questionId: z.string().cuid() });
+export const questionIdSchema = z.object({ questionId: z.string().trim().min(1).max(120) });
 export const questionImportIdSchema = z.object({ importId: z.string().min(1).max(64) });
 export const createQuestionImportSchema = z.object({
   courseId: z.string().cuid(),
@@ -94,7 +97,7 @@ export const createQuestionImportSchema = z.object({
   ),
 });
 export const questionImportListQuerySchema = z.object({ courseId: z.string().cuid().optional() });
-export const assessmentIdSchema = z.object({ assessmentId: z.string().cuid() });
+export const assessmentIdSchema = z.object({ assessmentId: z.string().trim().min(1).max(120) });
 export const teacherAssessmentListSchema = z.object({
   courseId: z.string().cuid().optional(),
   kind: z.enum(['MOCK_TEST', 'FINAL_REVIEW']).optional(),
@@ -145,7 +148,7 @@ export const assessmentScheduleSchema = z.object({
     context.addIssue({ code: 'custom', message: 'Duration cannot exceed the opening window', path: ['durationMinutes'] });
   }
 });
-export const assessmentQuestionIdSchema = z.object({ assessmentId: z.string().cuid(), questionId: z.string().cuid() });
+export const assessmentQuestionIdSchema = z.object({ assessmentId: z.string().trim().min(1).max(120), questionId: z.string().trim().min(1).max(120) });
 export const attemptIdSchema = z.object({ attemptId: z.string().cuid() });
 export const questionImportPageParamsSchema = z.object({
   importId: z.string().min(1).max(64),

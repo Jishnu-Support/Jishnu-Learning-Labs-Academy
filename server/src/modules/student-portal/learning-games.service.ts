@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import { Role } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
@@ -30,7 +31,7 @@ function requireOrganizationManager(actor: Actor) {
 }
 
 function requireSuperAdmin(actor: Actor) {
-  if (actor.role !== Role.SUPER_ADMIN) throw new HttpError(403, 'Super Admin access is required');
+  if (!isPlatformRole(actor.role)) throw new HttpError(403, 'Super Admin access is required');
 }
 
 export function gameMatchesCourse(course: { code: string; title: string; category?: string | null }, game: { skillTags: string[]; courseCodes: string[] }): boolean {

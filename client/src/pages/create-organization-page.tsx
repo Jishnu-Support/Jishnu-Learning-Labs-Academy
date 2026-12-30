@@ -7,7 +7,9 @@ import { useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { Field } from '../components/field';
 import { PageHeader } from '../components/page-header';
+import { PortalSidebar } from '../components/portal-sidebar';
 import { SuperAdminPeopleTabs } from '../components/super-admin-people-tabs';
+import { useAuth } from '../auth/auth-context';
 import { Button } from '../components/ui/button';
 import { api, ApiError } from '../lib/api';
 
@@ -149,10 +151,13 @@ export function CreateOrganizationPage() {
     return () => window.clearTimeout(timer);
   }, [mutation.isSuccess, navigate]);
 
+  const { user } = useAuth();
   const fieldError = (key: keyof CreateOrganizationValues) => form.formState.errors[key]?.message;
 
   return (
-    <section className="create-organization-page">
+    <div className="portal-layout">
+      <PortalSidebar role={user?.role ?? 'SUPER_ADMIN'} />
+      <section className="portal-content create-organization-page">
       <p className="eyebrow">SUPER ADMIN PORTAL</p>
       <PageHeader title="Create Organization" backTo="/super-admin/organizations" breadcrumbs={['Dashboard', 'Organizations', 'Create']} hasUnsavedChanges={form.formState.isDirty} />
       <SuperAdminPeopleTabs />
@@ -284,6 +289,7 @@ export function CreateOrganizationPage() {
           <p className="muted">Returning to the Organizations list…</p>
         </section>
       </div>}
-    </section>
+      </section>
+    </div>
   );
 }

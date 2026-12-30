@@ -4,10 +4,11 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/auth-context';
 import { Field } from '../components/field';
 import { PageHeader } from '../components/page-header';
+import { CourseCurriculumEditor } from '../components/course-curriculum-editor';
 import { PortalSidebar } from '../components/portal-sidebar';
 import { Button } from '../components/ui/button';
 import { ApiError, api, apiUrl } from '../lib/api';
-import type { Role } from '../types';
+import { isPlatformRole, type  Role  } from '../types';
 import { NotesPage } from './notes-page';
 import { MediaPage } from './media-page';
 import { PracticeQuestionBankPage, TeacherAssessmentsPage } from './learning-pages';
@@ -48,6 +49,7 @@ type CourseAssessmentReport = {
 
 const tutorCourseTabs = [
   { key: 'overview', label: 'Overview' },
+  { key: 'curriculum', label: 'Curriculum' },
   { key: 'syllabus', label: 'Syllabus' },
   { key: 'materials', label: 'Publish Study Material' },
   { key: 'youtube', label: 'YouTube Links' },
@@ -145,7 +147,7 @@ function CourseSyllabusEditor({ apiBase, courseId }: { apiBase: string; courseId
 }
 
 function courseListPath(role: Role, organizationId?: string) {
-  return role === 'ORG_ADMIN' ? '/org-admin/courses' : role === 'SUPER_ADMIN'
+  return role === 'ORG_ADMIN' ? '/org-admin/courses' : isPlatformRole(role)
     ? `/super-admin/organizations/${encodeURIComponent(organizationId ?? '')}/courses`
     : '/tutor/courses';
 }
@@ -157,20 +159,20 @@ function safeReturnTo(value: string | null, base: string) {
 }
 
 function notesPath(role: Role, organizationId?: string) {
-  return role === 'ORG_ADMIN' ? '/org-admin/materials' : role === 'SUPER_ADMIN'
+  return role === 'ORG_ADMIN' ? '/org-admin/materials' : isPlatformRole(role)
     ? `/super-admin/organizations/${encodeURIComponent(organizationId ?? '')}/materials`
     : '/tutor/materials';
 }
 
 export function CourseDetailPage() {
   const { user } = useAuth();
-  const role: Role = user?.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : user?.role === 'ORG_ADMIN' ? 'ORG_ADMIN' : 'TUTOR';
+  const role: Role = isPlatformRole(user?.role) ? 'SUPER_ADMIN' : user?.role === 'ORG_ADMIN' ? 'ORG_ADMIN' : 'TUTOR';
   const { courseId = '', organizationId } = useParams();
   const base = courseListPath(role, organizationId);
-  const organizationApiPrefix = role === 'SUPER_ADMIN'
+  const organizationApiPrefix = isPlatformRole(role)
     ? `/super-admin/organizations/${encodeURIComponent(organizationId ?? '')}`
     : '';
-  const apiBase = role === 'SUPER_ADMIN' ? `${organizationApiPrefix}/courses` : '/courses';
+  const apiBase = isPlatformRole(role) ? `${organizationApiPrefix}/courses` : '/courses';
   const managerBase = `${organizationApiPrefix}/portal/manage`;
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -212,7 +214,7 @@ export function CourseDetailPage() {
     queryFn: () => api<{ sessions: Array<{ id: string; title: string; startsAt: string; durationMinutes: number; status: string }> }>(
       `${managerBase}/sessions?${new URLSearchParams({ courseId })}`,
     ),
-    enabled: (role === 'TUTOR' || role === 'SUPER_ADMIN') && activeTab === 'overview' && Boolean(courseId),
+    enabled: (role === 'TUTOR' || isPlatformRole(role)) && activeTab === 'overview' && Boolean(courseId),
   });
   const invalidate = async () => {
     await Promise.all([
@@ -275,7 +277,7 @@ export function CourseDetailPage() {
     reorderMutation.mutate(next.map(({ id }) => id));
   };
 
-  if (role === 'TUTOR' || role === 'SUPER_ADMIN') {
+  if (role === 'TUTOR' || isPlatformRole(role)) {
     const selectTab = (tab: string) => setSearchParams((current) => {
       const next = new URLSearchParams(current);
       next.set('tab', tab);
@@ -352,13 +354,14 @@ export function CourseDetailPage() {
                 </form>}
               </section>
             </section>}
+            {activeTab === 'curriculum' && <CourseCurriculumEditor courseId={course.id} />}
             {activeTab === 'materials' && <NotesPage embeddedCourseId={course.id} apiPrefix={organizationApiPrefix} />}
             {activeTab === 'youtube' && <MediaPage embeddedCourseId={course.id} embeddedSource="YOUTUBE" apiPrefix={organizationApiPrefix} />}
             {activeTab === 'video' && <MediaPage embeddedCourseId={course.id} embeddedType="VIDEO" apiPrefix={organizationApiPrefix} />}
             {activeTab === 'audio' && <MediaPage embeddedCourseId={course.id} embeddedType="AUDIO" apiPrefix={organizationApiPrefix} />}
             {activeTab === 'sessions' && <ExpertSessionsPage embeddedCourseId={course.id} apiPrefix={organizationApiPrefix} />}
-            {activeTab === 'practice' && <PracticeQuestionBankPage embeddedCourseId={course.id} apiPrefix={role === 'SUPER_ADMIN' ? organizationApiPrefix : ''} />}
-            {activeTab === 'assessment' && <TeacherAssessmentsPage embeddedCourseId={course.id} apiPrefix={role === 'SUPER_ADMIN' ? organizationApiPrefix : ''} />}
+            {activeTab === 'practice' && <PracticeQuestionBankPage embeddedCourseId={course.id} apiPrefix={isPlatformRole(role) ? organizationApiPrefix : ''} />}
+            {activeTab === 'assessment' && <TeacherAssessmentsPage embeddedCourseId={course.id} apiPrefix={isPlatformRole(role) ? organizationApiPrefix : ''} />}
             {activeTab === 'evaluation' && role === 'TUTOR' && <section className="card course-section">
               <h2>Evaluation report</h2>
               {assessmentReports.isLoading && <p className="loading" role="status">Loading course evaluations…</p>}

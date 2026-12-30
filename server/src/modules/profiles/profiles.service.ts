@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import bcrypt from 'bcrypt';
 import { Prisma, Role } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
@@ -50,7 +51,7 @@ export async function updateProfile(
   if (role === Role.ORG_ADMIN && (!organizationId || !input.organizationName)) {
     throw new HttpError(400, 'Organization details are required for this profile');
   }
-  if (role !== Role.SUPER_ADMIN && (input.aadhaarNumber || input.clearAadhaar || input.qualification !== undefined)) {
+  if (!isPlatformRole(role) && (input.aadhaarNumber || input.clearAadhaar || input.qualification !== undefined)) {
     throw new HttpError(403, 'Only Super Admin can update these profile fields');
   }
 

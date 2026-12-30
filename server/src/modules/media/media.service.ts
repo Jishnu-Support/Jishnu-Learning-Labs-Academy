@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import { EnrollmentStatus, MediaJobStatus, MediaSource, MediaStatus, MediaType, MediaVisibility, NotificationType, Prisma, Role } from '@prisma/client';
 import { fileTypeFromFile } from 'file-type';
 import { basename, extname } from 'node:path';
@@ -11,7 +12,7 @@ import { tryIssueStudentCertificate } from '../student-portal/student-portal.ser
 import type { CreateMediaInput, MediaListInput, UpdateMediaInput } from './media.schemas.js';
 import { expectedMediaMimeTypes, isAllowedUploadMimeType, youtubeVideoIdFromUrl } from './media.schemas.js';
 
-const managerRoles = [Role.TUTOR, Role.ORG_ADMIN, Role.SUPER_ADMIN] as const;
+const managerRoles = [Role.TUTOR, Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN] as const;
 
 type MediaActor = { organizationId: string | null; userId: string; role: Role };
 
@@ -70,7 +71,7 @@ function mediaWhere(actor: MediaActor, mediaId: string): Prisma.MediaItemWhereIn
     organizationId,
     id: mediaId,
     deletedAt: null,
-    ...(actor.role === Role.ORG_ADMIN || actor.role === Role.SUPER_ADMIN ? {} : { uploadedById: actor.userId }),
+    ...(actor.role === Role.ORG_ADMIN || isPlatformRole(actor.role) ? {} : { uploadedById: actor.userId }),
   };
 }
 
@@ -433,7 +434,7 @@ export async function listMedia(actor: MediaActor, filters: MediaListInput) {
     where: {
       organizationId,
       deletedAt: null,
-      ...(actor.role === Role.ORG_ADMIN || actor.role === Role.SUPER_ADMIN ? {} : { uploadedById: actor.userId }),
+      ...(actor.role === Role.ORG_ADMIN || isPlatformRole(actor.role) ? {} : { uploadedById: actor.userId }),
       ...(filters.courseId ? { courseId: filters.courseId } : {}),
       ...(filters.type ? { type: filters.type } : {}),
       ...(filters.status ? { status: filters.status } : {}),
@@ -453,7 +454,7 @@ export async function listMedia(actor: MediaActor, filters: MediaListInput) {
     where: { organizationId },
     _sum: { storageBytes: true },
   });
-  const storage = actor.role === Role.ORG_ADMIN || actor.role === Role.SUPER_ADMIN ? {
+  const storage = actor.role === Role.ORG_ADMIN || isPlatformRole(actor.role) ? {
     usedBytes: Number(aggregate._sum.storageBytes ?? 0n),
     quotaBytes: Number(storageQuotaBytes()),
     quotaGigabytes: env.MEDIA_STORAGE_QUOTA_GB,
@@ -498,8 +499,8 @@ export async function createMedia(actor: MediaActor, input: CreateMediaInput) {
       const created = await tx.mediaItem.create({
         data: {
           organizationId,
-          uploadedById: actor.role === Role.SUPER_ADMIN ? null : actor.userId,
-          uploadedBySuperAdminId: actor.role === Role.SUPER_ADMIN ? actor.userId : null,
+          uploadedById: isPlatformRole(actor.role) ? null : actor.userId,
+          uploadedBySuperAdminId: isPlatformRole(actor.role) ? actor.userId : null,
           courseId: input.courseId,
           topicId: input.topicId ?? null,
           title: input.title,
@@ -558,8 +559,8 @@ export async function createMedia(actor: MediaActor, input: CreateMediaInput) {
       const media = await tx.mediaItem.create({
         data: {
           organizationId,
-          uploadedById: actor.role === Role.SUPER_ADMIN ? null : actor.userId,
-          uploadedBySuperAdminId: actor.role === Role.SUPER_ADMIN ? actor.userId : null,
+          uploadedById: isPlatformRole(actor.role) ? null : actor.userId,
+          uploadedBySuperAdminId: isPlatformRole(actor.role) ? actor.userId : null,
           courseId: input.courseId,
           topicId: input.topicId ?? null,
           title: input.title,

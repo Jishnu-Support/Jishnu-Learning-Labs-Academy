@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
-import { Role } from '@prisma/client';
 import { env } from '../../config/env.js';
 import { authenticate, requireRoles } from '../../middleware/authenticate.js';
 import { HttpError } from '../../utils/http-error.js';
+import { PLATFORM_ROLES } from '../../utils/roles.js';
 import * as controller from './people.controller.js';
 
 export const superAdminPeopleRouter = Router();
@@ -30,7 +30,7 @@ const createLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-superAdminPeopleRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN));
+superAdminPeopleRouter.use(authenticate, requireRoles(...PLATFORM_ROLES));
 superAdminPeopleRouter.get('/people/options', controller.options);
 superAdminPeopleRouter.get('/tutors', controller.listTutors);
 superAdminPeopleRouter.post('/tutors', createLimiter, proofUpload, mapProofUploadError, controller.createTutor);

@@ -36,7 +36,7 @@ orgAdminCustomizationRouter.post('/advertisements/:advertisementId/status', vali
 orgAdminCustomizationRouter.delete('/advertisements/:advertisementId', validateQuery(organizationQuerySchema), validateParams(advertisementIdSchema), controller.deleteAdvertisement);
 
 export const superAdminCustomizationRouter = Router();
-superAdminCustomizationRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN));
+superAdminCustomizationRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN));
 superAdminCustomizationRouter.get('/fields', validateQuery(organizationQuerySchema), controller.listFields);
 superAdminCustomizationRouter.post('/fields', validateQuery(organizationQuerySchema), validateBody(fieldDefinitionSchema), controller.upsertField);
 superAdminCustomizationRouter.patch('/fields/:fieldId/published', validateQuery(organizationQuerySchema), validateParams(fieldDefinitionIdSchema), validateBody(publishFieldSchema), controller.publishField);

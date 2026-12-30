@@ -24,7 +24,14 @@ export async function canAccessContent(input: {
       studentId: input.userId,
       courseId: input.courseId,
       status: EnrollmentStatus.ACTIVE,
-      ...(profile.learnerCategory ? { course: { learnerCategory: profile.learnerCategory } } : {}),
+      ...(profile.learnerCategory ? {
+        course: {
+          OR: [
+            { eligibleLearnerCategories: { has: profile.learnerCategory } },
+            { learnerCategory: profile.learnerCategory },
+          ],
+        },
+      } : {}),
     },
     select: { id: true },
   });
@@ -57,7 +64,14 @@ export async function assertActiveCourseEnrollment(organizationId: string, userI
       organizationId,
       studentId: userId,
       courseId,
-      ...(profile.learnerCategory ? { course: { learnerCategory: profile.learnerCategory } } : {}),
+      ...(profile.learnerCategory ? {
+        course: {
+          OR: [
+            { eligibleLearnerCategories: { has: profile.learnerCategory } },
+            { learnerCategory: profile.learnerCategory },
+          ],
+        },
+      } : {}),
     },
     select: { status: true },
   });

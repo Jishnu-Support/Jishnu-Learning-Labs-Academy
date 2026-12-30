@@ -1,7 +1,8 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { useAuth } from '../auth/auth-context';
 import { PageHeader } from '../components/page-header';
+import { PortalSidebar } from '../components/portal-sidebar';
 import { Button } from '../components/ui/button';
 import { api, apiBlob, downloadBlob, ApiError } from '../lib/api';
 
@@ -34,7 +35,25 @@ type StudentHistory = {
   student: { name: string; studentProfile: { studentId: string } | null };
   course: { code: string; title: string };
   assessment: { title: string; totalMarks: number; passMark: number };
-  attempts: Array<{ id: string; status: string; startedAt: string; submittedAt: string | null; score: number | null; percentage: number | null; passed: boolean | null; flagged: boolean; _count: { events: number } }>;
+  attempts: Array<{
+    id: string;
+    status: string;
+    startedAt: string;
+    submittedAt: string | null;
+    score: number | null;
+    percentage: number | null;
+    passed: boolean | null;
+    flagged: boolean;
+    _count: { events: number };
+    answers?: Array<{
+      id: string;
+      questionId: string;
+      answer: unknown;
+      score: number | null;
+      aiScore: number | null;
+      aiFeedback: string | null;
+    }>;
+  }>;
 };
 
 const reportTabs: Array<{ label: string; value: ReportStatus }> = [
@@ -93,6 +112,7 @@ export function AssessmentReportsPage() {
     queryKey: ['learning', 'assessment-reports', queryString],
     queryFn: () => api<ReportData>(`/learning/reports?${queryString}`),
   });
+  const queryClient = useQueryClient();
   const history = useQuery({
     queryKey: ['learning', 'assessment-report-student', selected?.assessmentId, selected?.studentId],
     queryFn: () => {
@@ -100,6 +120,25 @@ export function AssessmentReportsPage() {
       return api<StudentHistory>(`/learning/reports/students/${encodeURIComponent(selected!.studentId)}?${params}`);
     },
     enabled: Boolean(selected),
+  });
+  const [overrideScores, setOverrideScores] = useState<Record<string, string>>({});
+  const aiEvaluateMutation = useMutation({
+    mutationFn: (attemptId: string) => api(`/tutor/attempts/${encodeURIComponent(attemptId)}/ai-evaluate`, { method: 'POST' }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['learning', 'assessment-report-student'] });
+      queryClient.invalidateQueries({ queryKey: ['learning', 'assessment-reports'] });
+    },
+  });
+  const overrideMutation = useMutation({
+    mutationFn: ({ attemptId, answerId, score }: { attemptId: string; answerId: string; score: number }) =>
+      api(`/tutor/attempts/${encodeURIComponent(attemptId)}/answers/${encodeURIComponent(answerId)}/score`, {
+        method: 'PATCH',
+        body: JSON.stringify({ score }),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['learning', 'assessment-report-student'] });
+      queryClient.invalidateQueries({ queryKey: ['learning', 'assessment-reports'] });
+    },
   });
   const report = reports.data;
   const assessments = report?.filters.assessments.filter((item) => !courseId || item.courseId === courseId) ?? [];
@@ -136,7 +175,9 @@ export function AssessmentReportsPage() {
   }
 
   return (
-    <section className="portal-content assessment-reports">
+    <div className="portal-layout">
+      <PortalSidebar role={user?.role ?? 'ORG_ADMIN'} />
+      <section className="portal-content assessment-reports">
       <div className="report-print-header"><h1>Assessment Reports</h1><p>Jishnu Learning Labs</p></div>
       <div className="report-screen-header">
         <PageHeader title="Assessment Reports" backTo={dashboardPath(role)} breadcrumbs={['Learning', 'Assessment Reports']} />
@@ -225,13 +266,52 @@ export function AssessmentReportsPage() {
             {history.isError && <p className="notice notice-error" role="alert">{formatError(history.error)}</p>}
             {history.data && <>
               <p className="muted">{history.data.course.code} — {history.data.course.title} · Pass mark {history.data.assessment.passMark} / {history.data.assessment.totalMarks}</p>
-              {!history.data.attempts.length ? <p className="empty-state card">No attempts recorded.</p> : <div className="table-scroll"><table className="data-table"><thead><tr><th>Attempt</th><th>Status</th><th>Started</th><th>Submitted</th><th>Score</th><th>Result</th><th>Events</th></tr></thead><tbody>
-                {history.data.attempts.map((attempt, index) => <tr key={attempt.id}><td>{history.data!.attempts.length - index}</td><td>{attempt.status.replace('_', ' ')}</td><td>{formatDate(attempt.startedAt)}</td><td>{formatDate(attempt.submittedAt)}</td><td>{attempt.score === null ? '—' : `${attempt.score.toFixed(1)} / ${history.data!.assessment.totalMarks}`}</td><td>{attempt.percentage === null ? '—' : `${attempt.percentage.toFixed(1)}% · ${attempt.passed ? 'Pass' : 'Fail'}`}</td><td>{attempt._count.events}{attempt.flagged ? ' · Flagged' : ''}</td></tr>)}
-              </tbody></table></div>}
+              {!history.data.attempts.length ? <p className="empty-state card">No attempts recorded.</p> : <>
+                <div className="table-scroll"><table className="data-table"><thead><tr><th>Attempt</th><th>Status</th><th>Started</th><th>Submitted</th><th>Score</th><th>Result</th><th>Events</th><th>AI Evaluation</th></tr></thead><tbody>
+                  {history.data.attempts.map((attempt, index) => <tr key={attempt.id}><td>{history.data!.attempts.length - index}</td><td>{attempt.status.replace('_', ' ')}</td><td>{formatDate(attempt.startedAt)}</td><td>{formatDate(attempt.submittedAt)}</td><td>{attempt.score === null ? '—' : `${attempt.score.toFixed(1)} / ${history.data!.assessment.totalMarks}`}</td><td>{attempt.percentage === null ? '—' : `${attempt.percentage.toFixed(1)}% · ${attempt.passed ? 'Pass' : 'Fail'}`}</td><td>{attempt._count.events}{attempt.flagged ? ' · Flagged' : ''}</td><td><Button type="button" variant="secondary" disabled={aiEvaluateMutation.isPending} onClick={() => aiEvaluateMutation.mutate(attempt.id)}>AI Evaluate</Button></td></tr>)}
+                </tbody></table></div>
+                {history.data.attempts[0]?.answers?.length ? (
+                  <div className="approval-list" style={{ marginTop: '14px' }}>
+                    <h3>Latest Attempt Answers &amp; Tutor Override</h3>
+                    {history.data.attempts[0].answers.map((ans, idx) => (
+                      <div className="card" style={{ padding: '12px' }} key={ans.id}>
+                        <p><strong>Q{idx + 1}:</strong> {typeof ans.answer === 'string' ? ans.answer : JSON.stringify(ans.answer)}</p>
+                        {ans.aiFeedback && <p className="muted">{ans.aiFeedback}</p>}
+                        <div className="row-actions">
+                          <span>Score: {ans.score ?? '—'}{ans.aiScore != null ? ` (AI: ${ans.aiScore})` : ''}</span>
+                          <input
+                            className="input"
+                            style={{ width: '90px' }}
+                            type="number"
+                            step="0.5"
+                            min={0}
+                            placeholder="Marks"
+                            value={overrideScores[ans.id] ?? String(ans.score ?? '')}
+                            onChange={(e) => setOverrideScores((prev) => ({ ...prev, [ans.id]: e.target.value }))}
+                          />
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={overrideMutation.isPending}
+                            onClick={() => overrideMutation.mutate({
+                              attemptId: history.data!.attempts[0]!.id,
+                              answerId: ans.id,
+                              score: Number(overrideScores[ans.id] ?? ans.score ?? 0),
+                            })}
+                          >
+                            Override
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </>}
             </>}
           </section>
         </div>
       )}
-    </section>
+      </section>
+    </div>
   );
 }

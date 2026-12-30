@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import {
   AccountStatus,
   AssessmentStatus,
@@ -34,6 +35,7 @@ type CourseInput = {
   endDate: string;
   minimumAttendancePercent: number;
   requiresAssessmentPass: boolean;
+  requirePaymentBeforeAccess?: boolean;
   instructorIds: string[];
   registrationVisibilityEnabled?: boolean;
 };
@@ -582,7 +584,7 @@ export async function getStudentCourseSyllabus(organizationId: string, studentId
 
 export async function createCourse(organizationId: string, actorId: string, role: Role, input: CourseInput) {
   if (isoDate(input.endDate) < isoDate(input.startDate)) throw new HttpError(400, 'End date must be on or after the start date');
-  if (role !== Role.ORG_ADMIN && role !== Role.SUPER_ADMIN && input.registrationMonthlyFee !== undefined) {
+  if (role !== Role.ORG_ADMIN && !isPlatformRole(role) && input.registrationMonthlyFee !== undefined) {
     throw new HttpError(403, 'Only an organization administrator can set the registration fee');
   }
   if (role === Role.TUTOR && input.instructorIds.some((id) => id !== actorId)) {
@@ -603,8 +605,8 @@ export async function createCourse(organizationId: string, actorId: string, role
       const created = await tx.course.create({
         data: {
           organizationId,
-          createdById: role === Role.SUPER_ADMIN ? null : actorId,
-          createdBySuperAdminId: role === Role.SUPER_ADMIN ? actorId : null,
+          createdById: isPlatformRole(role) ? null : actorId,
+          createdBySuperAdminId: isPlatformRole(role) ? actorId : null,
           status: input.registrationVisibilityEnabled ? CourseStatus.PUBLISHED : CourseStatus.DRAFT,
           code: input.code,
           title: input.title,
@@ -619,6 +621,7 @@ export async function createCourse(organizationId: string, actorId: string, role
           endDate: isoDate(input.endDate),
           minimumAttendancePercent: input.minimumAttendancePercent,
           requiresAssessmentPass: input.requiresAssessmentPass,
+          requirePaymentBeforeAccess: input.requirePaymentBeforeAccess ?? false,
         },
       });
       await tx.courseInstructor.createMany({
@@ -669,13 +672,13 @@ export async function updateCourse(
       courseId,
     );
   }
-  if (role !== Role.ORG_ADMIN && role !== Role.SUPER_ADMIN && input.instructorIds !== undefined) {
+  if (role !== Role.ORG_ADMIN && !isPlatformRole(role) && input.instructorIds !== undefined) {
     throw new HttpError(403, 'Only an organization administrator can reassign course Tutors');
   }
-  if (role !== Role.ORG_ADMIN && role !== Role.SUPER_ADMIN && input.eligibleLearnerCategories !== undefined) {
+  if (role !== Role.ORG_ADMIN && !isPlatformRole(role) && input.eligibleLearnerCategories !== undefined) {
     throw new HttpError(403, 'Only an organization administrator can change course learner categories');
   }
-  if (role !== Role.ORG_ADMIN && role !== Role.SUPER_ADMIN && input.registrationMonthlyFee !== undefined) {
+  if (role !== Role.ORG_ADMIN && !isPlatformRole(role) && input.registrationMonthlyFee !== undefined) {
     throw new HttpError(403, 'Only an organization administrator can set the registration fee');
   }
   const nextStartDate = input.startDate ? isoDate(input.startDate) : existing.startDate;
@@ -702,6 +705,7 @@ export async function updateCourse(
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.thumbnailUrl !== undefined ? { thumbnailUrl: input.thumbnailUrl } : {}),
           ...(input.category !== undefined ? { category: input.category } : {}),
+          ...(input.requirePaymentBeforeAccess !== undefined ? { requirePaymentBeforeAccess: input.requirePaymentBeforeAccess } : {}),
           ...(input.eligibleLearnerCategories !== undefined ? {
             eligibleLearnerCategories: input.eligibleLearnerCategories,
             learnerCategory: input.learnerCategory ?? input.eligibleLearnerCategories[0]!,
@@ -1064,7 +1068,7 @@ export async function getStudentCourse(organizationId: string, studentId: string
       } : {},
     },
     include: {
-      instructors: { select: { instructor: { select: { name: true } } }, orderBy: { assignedAt: 'asc' } },
+      instructors: { select: { instructor: { select: { id: true, name: true } } }, orderBy: { assignedAt: 'asc' } },
       topics: { orderBy: { order: 'asc' } },
       enrollments: {
         where: { studentId, status: { in: [EnrollmentStatus.ACTIVE, EnrollmentStatus.PENDING, EnrollmentStatus.COMPLETED] } },
@@ -1085,12 +1089,22 @@ export async function getStudentCourse(organizationId: string, studentId: string
   if (!course) throw new HttpError(404, 'Course not found');
   const activeEnrollment = course.enrollments.some((enrollment) => enrollment.status === EnrollmentStatus.ACTIVE);
   const completedEnrollment = course.enrollments.some((enrollment) => enrollment.status === EnrollmentStatus.COMPLETED);
+  let paymentLocked = false;
+  if (course.requirePaymentBeforeAccess && !course.isFree && (activeEnrollment || completedEnrollment)) {
+    const paidFee = await prisma.payment.findFirst({
+      where: { organizationId, studentId, courseId, status: 'PAID' },
+      select: { id: true },
+    });
+    paymentLocked = !paidFee;
+  }
+  const canViewContent = (activeEnrollment || completedEnrollment) && !paymentLocked;
   const coveredTopics = course.topics.filter((topic) => topic.covered).length;
   return {
     ...course,
     description: course.description,
-    topics: activeEnrollment || completedEnrollment ? course.topics : [],
-    notes: activeEnrollment ? await prisma.note.findMany({
+    paymentLocked,
+    topics: canViewContent ? course.topics : [],
+    notes: canViewContent && activeEnrollment ? await prisma.note.findMany({
       where: {
         organizationId,
         courseId,
@@ -1102,7 +1116,7 @@ export async function getStudentCourse(organizationId: string, studentId: string
       orderBy: { updatedAt: 'desc' },
     }) : [],
     progressPercent: course.topics.length === 0 ? 0 : Math.round((coveredTopics / course.topics.length) * 100),
-    assessments: completedEnrollment ? [] : await prisma.assessment.findMany({
+    assessments: completedEnrollment || paymentLocked ? [] : await prisma.assessment.findMany({
       where: { organizationId, courseId, status: AssessmentStatus.PUBLISHED },
       select: { id: true, title: true, instructions: true, totalMarks: true, passMark: true, durationMinutes: true, opensAt: true, closesAt: true },
       orderBy: { createdAt: 'asc' },
@@ -1110,7 +1124,7 @@ export async function getStudentCourse(organizationId: string, studentId: string
   };
 }
 
-export async function enrollStudent(organizationId: string, studentId: string, actorId: string, courseId: string) {
+export async function enrollStudent(organizationId: string, studentId: string, actorId: string, courseId: string, selectedTutorId?: string) {
   const learnerCategory = requireStudentLearnerCategory(await getStudentLearnerCategory(organizationId, studentId));
   const course = await prisma.course.findFirst({
     where: {
@@ -1129,6 +1143,13 @@ export async function enrollStudent(organizationId: string, studentId: string, a
   if (!course.eligibleLearnerCategories.includes(learnerCategory)) {
     throw new HttpError(403, 'This course is not available for your learner category');
   }
+  if (selectedTutorId) {
+    const validTutor = await prisma.courseInstructor.findFirst({
+      where: { organizationId, courseId, instructorId: selectedTutorId },
+      select: { courseId: true },
+    });
+    if (!validTutor) throw new HttpError(400, 'Selected tutor is not assigned to this course');
+  }
   const existing = await prisma.enrollment.findUnique({
     where: { organizationId_courseId_studentId: { organizationId, courseId, studentId } },
   });
@@ -1139,14 +1160,14 @@ export async function enrollStudent(organizationId: string, studentId: string, a
       const enrollment = existing
         ? await tx.enrollment.update({
           where: { id: existing.id },
-          data: { status, enrolledAt: new Date(), completedAt: null },
-          select: { id: true, status: true, enrolledAt: true },
+          data: { status, enrolledAt: new Date(), completedAt: null, ...(selectedTutorId ? { selectedTutorId } : {}) },
+          select: { id: true, status: true, enrolledAt: true, selectedTutorId: true },
         })
         : await tx.enrollment.create({
-          data: { organizationId, courseId, studentId, status },
-          select: { id: true, status: true, enrolledAt: true },
+          data: { organizationId, courseId, studentId, status, ...(selectedTutorId ? { selectedTutorId } : {}) },
+          select: { id: true, status: true, enrolledAt: true, selectedTutorId: true },
         });
-      await audit(tx, organizationId, actorId, 'COURSE_ENROLLED', 'Enrollment', enrollment.id, { courseId, status });
+      await audit(tx, organizationId, actorId, 'COURSE_ENROLLED', 'Enrollment', enrollment.id, { courseId, status, selectedTutorId });
       return enrollment;
     });
   } catch (error) {

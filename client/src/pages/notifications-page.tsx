@@ -1,7 +1,9 @@
+import { isPlatformRole } from '../types';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../auth/auth-context';
 import { PageHeader } from '../components/page-header';
+import { PortalSidebar } from '../components/portal-sidebar';
 import { Button } from '../components/ui/button';
 import { api, apiUrl, ApiError } from '../lib/api';
 import { roleHomeRoute } from '../lib/auth-routes';
@@ -51,8 +53,8 @@ function labelForType(type: NotificationType) {
 export function NotificationsPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const canManageCampaigns = user?.role === 'ORG_ADMIN' || user?.role === 'SUPER_ADMIN';
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const canManageCampaigns = user?.role === 'ORG_ADMIN' || isPlatformRole(user?.role);
+  const isSuperAdmin = isPlatformRole(user?.role);
   const [campaignId, setCampaignId] = useState('');
   const [campaignForm, setCampaignForm] = useState<CampaignForm>({
     title: '', body: '', type: 'SYSTEM', audience: 'ALL', organizationId: '', scheduledAt: '',
@@ -133,7 +135,9 @@ export function NotificationsPage() {
   const backTo = roleHomeRoute(user?.role ?? 'STUDENT');
 
   return (
-    <section className="portal-content notification-page">
+    <div className="portal-layout">
+      <PortalSidebar role={user?.role ?? 'STUDENT'} />
+      <section className="portal-content notification-page">
       <PageHeader title="Notifications" backTo={backTo} breadcrumbs={['Workspace', 'Notifications']} />
       {isSuperAdmin && <div className="media-tabs" role="tablist" aria-label="Super Admin notifications">
         <button className={`tab-button${adminTab === 'INBOX' ? ' active' : ''}`} role="tab" aria-selected={adminTab === 'INBOX'} onClick={() => setAdminTab('INBOX')}>Inbox</button>
@@ -207,6 +211,7 @@ export function NotificationsPage() {
         <Button variant="secondary" disabled={page >= notifications.data.pagination.totalPages} onClick={() => setPage((value) => value + 1)}>Next</Button>
       </div>}
       </>}
-    </section>
+      </section>
+    </div>
   );
 }

@@ -36,6 +36,10 @@ const envSchema = z.object({
   AZURE_OPENAI_API_KEY: z.string().default(''),
   AZURE_OPENAI_DEPLOYMENT: z.string().default(''),
   AZURE_OPENAI_API_VERSION: z.string().min(1).default('2024-10-21'),
+  OPENAI_API_KEY: z.string().default(''),
+  OPENAI_MODEL: z.string().default('gpt-4o-mini'),
+  GEMINI_API_KEY: z.string().default(''),
+  GEMINI_MODEL: z.string().default('gemini-2.0-flash'),
 }).superRefine((value, context) => {
   if (value.NODE_ENV === 'production' && !value.PII_ENCRYPTION_KEY) {
     context.addIssue({ code: 'custom', path: ['PII_ENCRYPTION_KEY'], message: 'PII_ENCRYPTION_KEY is required in production' });

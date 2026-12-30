@@ -27,7 +27,7 @@ orgAdminApprovalsRouter.post(
 );
 
 export const superAdminApprovalsRouter = Router();
-superAdminApprovalsRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN));
+superAdminApprovalsRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN));
 superAdminApprovalsRouter.get('/students', controller.listStudentRegistrations);
 superAdminApprovalsRouter.get('/tutors', controller.listTutorRegistrations);
 superAdminApprovalsRouter.post('/students/:studentId/approve', validateParams(studentParamSchema), controller.approveStudent);

@@ -40,6 +40,15 @@ export const listPending: RequestHandler = async (_req, res) => {
   res.json({ data: { organizations } });
 };
 
+export const listPublicOrganizations: RequestHandler = async (_req, res) => {
+  res.json({ data: await service.listPublicOrganizations() });
+};
+
+export const setDefaultOrganization: RequestHandler = async (req, res) => {
+  const organization = await service.setDefaultOrganization(req.params.organizationId as string, req.auth!.userId);
+  res.json({ data: { organization } });
+};
+
 export const publicBrand: RequestHandler = async (req, res) => {
   const parsed = publicBrandQuerySchema.safeParse(req.query);
   if (!parsed.success) throw parsed.error;

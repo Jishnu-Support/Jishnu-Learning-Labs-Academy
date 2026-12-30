@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../types';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -143,7 +144,7 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const client = useQueryClient();
-  const manager = user?.role === 'ORG_ADMIN' || user?.role === 'TUTOR' || user?.role === 'SUPER_ADMIN';
+  const manager = user?.role === 'ORG_ADMIN' || user?.role === 'TUTOR' || isPlatformRole(user?.role);
   const managerBase = `${apiPrefix}/portal/manage`;
   const courseBase = `${apiPrefix}/courses`;
   const courseFilter = embeddedCourseId ?? searchParams.get('courseId') ?? '';
@@ -156,12 +157,14 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
   const [form, setForm] = useState({
     courseId: embeddedCourseId ?? '', title: '', description: '', startsAt: '', durationMinutes: '60',
     freePreview: false, meetingPlatform: 'PLATFORM_ROOM' as ExpertSession['meetingPlatform'], meetingLink: '',
+    deliveryMode: 'ONLINE' as 'ONLINE' | 'OFFLINE' | 'HYBRID', venue: '',
     meetingId: '', passcode: '', status: 'SCHEDULED' as 'DRAFT' | 'SCHEDULED',
     audienceType: user?.role === 'TUTOR' ? 'SELECTED_TUTOR' : 'ALL' as 'ALL' | 'SELECTED_TUTOR',
   });
   const resetForm = () => setForm({
     courseId: embeddedCourseId ?? '', title: '', description: '', startsAt: '', durationMinutes: '60',
-    freePreview: false, meetingPlatform: 'PLATFORM_ROOM', meetingLink: '', meetingId: '', passcode: '',
+    freePreview: false, meetingPlatform: 'PLATFORM_ROOM', meetingLink: '',
+    deliveryMode: 'ONLINE', venue: '', meetingId: '', passcode: '',
     status: 'SCHEDULED', audienceType: user?.role === 'TUTOR' ? 'SELECTED_TUTOR' : 'ALL',
   });
   const courses = useQuery({
@@ -212,6 +215,8 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
       startsAt: dateTimeInput(session.startsAt),
       durationMinutes: String(session.durationMinutes),
       freePreview: Boolean(session.freePreview),
+      deliveryMode: ((session as { deliveryMode?: 'ONLINE' | 'OFFLINE' | 'HYBRID' }).deliveryMode ?? 'ONLINE'),
+      venue: (session as { venue?: string | null }).venue ?? '',
       meetingPlatform: session.meetingPlatform,
       meetingLink: session.meetingLink ?? session.meetingUrl ?? '',
       meetingId: session.meetingId ?? '',
@@ -226,7 +231,7 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
     onSuccess: async (_result, variables) => {
       setTab(variables.kind === 'start' ? 'LIVE' : 'PAST');
       const selected = sessions.data?.sessions.find(({ id }) => id === variables.id);
-      if (variables.kind === 'start' && selected?.meetingPlatform === 'PLATFORM_ROOM' && user?.role !== 'SUPER_ADMIN') {
+      if (variables.kind === 'start' && selected?.meetingPlatform === 'PLATFORM_ROOM' && !isPlatformRole(user?.role)) {
         navigate(`${user?.role === 'TUTOR' ? '/tutor' : '/org-admin'}/sessions/${encodeURIComponent(variables.id)}/host`);
       }
       await client.invalidateQueries({ queryKey: ['expert-sessions'] });
@@ -257,7 +262,7 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
     PLATFORM_ROOM: 'Platform video room',
   };
   return <PortalPage embedded={Boolean(embeddedCourseId)}>
-    {!embeddedCourseId && <PageHeader title="Experts Session" backTo={manager ? (user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor' : '/org-admin') : '/student/courses'} breadcrumbs={['My Course', 'Experts Session']} />}
+    {!embeddedCourseId && <PageHeader title="Experts Session" backTo={manager ? (isPlatformRole(user?.role) ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor' : '/org-admin') : '/student/courses'} breadcrumbs={['My Course', 'Experts Session']} />}
     {manager && <form className="card form-grid" onSubmit={(event) => { event.preventDefault(); schedule.mutate(); }}>
       <h2 className="form-grid-span">{editingId ? 'Edit Expert Session' : 'Schedule an Expert Session'}</h2>
       {!embeddedCourseId && <label className="field"><span>Course</span><select className="input" required value={form.courseId} onChange={(event) => setForm({ ...form, courseId: event.target.value })}><option value="">Select a course</option>{courses.data?.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></label>}
@@ -265,9 +270,15 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
       <label className="field"><span>Start time</span><input className="input" type="datetime-local" required value={form.startsAt} onChange={(event) => setForm({ ...form, startsAt: event.target.value })} /></label>
       <label className="field"><span>Duration (minutes)</span><input className="input" type="number" min={5} max={240} required value={form.durationMinutes} onChange={(event) => setForm({ ...form, durationMinutes: event.target.value })} /></label>
       <label className="field form-grid-span"><span>Description</span><textarea className="input" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
-      <label className="field"><span>Meeting platform</span><select className="input" value={form.meetingPlatform} onChange={(event) => setForm({ ...form, meetingPlatform: event.target.value as ExpertSession['meetingPlatform'] })}>
-        <option value="GOOGLE_MEET">Google Meet</option><option value="ZOOM">Zoom</option><option value="MICROSOFT_TEAMS">Microsoft Teams</option><option value="OTHER">Other link</option><option value="PLATFORM_ROOM">Platform video room</option>
+      <label className="field"><span>Session Mode</span><select className="input" value={form.deliveryMode} onChange={(event) => setForm({ ...form, deliveryMode: event.target.value as 'ONLINE' | 'OFFLINE' | 'HYBRID' })}>
+        <option value="ONLINE">Online</option><option value="OFFLINE">Offline (In-person)</option><option value="HYBRID">Hybrid (Online + Offline)</option>
       </select></label>
+      {(form.deliveryMode === 'OFFLINE' || form.deliveryMode === 'HYBRID') && (
+        <label className="field"><span>Venue / Classroom Address</span><input className="input" required placeholder="e.g. Room 204, Main Campus" value={form.venue} onChange={(event) => setForm({ ...form, venue: event.target.value })} /></label>
+      )}
+      {form.deliveryMode !== 'OFFLINE' && <label className="field"><span>Meeting platform</span><select className="input" value={form.meetingPlatform} onChange={(event) => setForm({ ...form, meetingPlatform: event.target.value as ExpertSession['meetingPlatform'] })}>
+        <option value="GOOGLE_MEET">Google Meet</option><option value="ZOOM">Zoom</option><option value="MICROSOFT_TEAMS">Microsoft Teams</option><option value="OTHER">Other link</option><option value="PLATFORM_ROOM">Platform video room</option>
+      </select></label>}
       {form.meetingPlatform !== 'PLATFORM_ROOM' && <label className="field"><span>Meeting link</span><input className="input" type="url" required placeholder="https://…" value={form.meetingLink} onChange={(event) => setForm({ ...form, meetingLink: event.target.value })} /></label>}
       {form.meetingPlatform !== 'PLATFORM_ROOM' && <label className="field"><span>Meeting ID (optional)</span><input className="input" value={form.meetingId} onChange={(event) => setForm({ ...form, meetingId: event.target.value })} /></label>}
       {form.meetingPlatform !== 'PLATFORM_ROOM' && <label className="field"><span>Passcode (optional)</span><input className="input" value={form.passcode} onChange={(event) => setForm({ ...form, passcode: event.target.value })} /></label>}
@@ -314,12 +325,12 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
       </div>
         {manager ? <div className="button-row">
           {['DRAFT', 'SCHEDULED'].includes(session.status) && <Button variant="secondary" onClick={() => editSession(session)}>Edit</Button>}
-          {session.status === 'SCHEDULED' && user?.role !== 'SUPER_ADMIN' && <Button disabled={action.isPending} onClick={() => action.mutate({ id: session.id, kind: 'start' })}>Start session</Button>}
-          {session.status === 'LIVE' && session.meetingPlatform === 'PLATFORM_ROOM' && user?.role !== 'SUPER_ADMIN' && <Link className="button" to={`${user?.role === 'TUTOR' ? '/tutor' : '/org-admin'}/sessions/${session.id}/host`}>Open room</Link>}
+          {session.status === 'SCHEDULED' && !isPlatformRole(user?.role) && <Button disabled={action.isPending} onClick={() => action.mutate({ id: session.id, kind: 'start' })}>Start session</Button>}
+          {session.status === 'LIVE' && session.meetingPlatform === 'PLATFORM_ROOM' && !isPlatformRole(user?.role) && <Link className="button" to={`${user?.role === 'TUTOR' ? '/tutor' : '/org-admin'}/sessions/${session.id}/host`}>Open room</Link>}
           {session.status === 'LIVE' && session.meetingPlatform !== 'PLATFORM_ROOM' && session.meetingLink && <a className="button" href={session.meetingLink} target="_blank" rel="noopener noreferrer">Open meeting</a>}
-          {session.status === 'LIVE' && user?.role !== 'SUPER_ADMIN' && <Button variant="secondary" onClick={() => action.mutate({ id: session.id, kind: 'complete' })}>Mark completed</Button>}
+          {session.status === 'LIVE' && !isPlatformRole(user?.role) && <Button variant="secondary" onClick={() => action.mutate({ id: session.id, kind: 'complete' })}>Mark completed</Button>}
           {['DRAFT', 'SCHEDULED'].includes(session.status) && <Button variant="secondary" onClick={() => { if (window.confirm('Cancel this session? Enrolled students will no longer be able to join.')) action.mutate({ id: session.id, kind: 'cancel' }); }}>Cancel</Button>}
-          {session.status !== 'CANCELLED' && <Link className="button button-secondary" to={user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/sessions/${session.id}/attendees` : `${user?.role === 'TUTOR' ? '/tutor' : '/org-admin'}/sessions/${session.id}/attendees`}>Attendees</Link>}
+          {session.status !== 'CANCELLED' && <Link className="button button-secondary" to={isPlatformRole(user?.role) ? `${apiPrefix}/sessions/${session.id}/attendees` : `${user?.role === 'TUTOR' ? '/tutor' : '/org-admin'}/sessions/${session.id}/attendees`}>Attendees</Link>}
         </div> : session.locked
           ? <div className="session-card-actions"><Button type="button" disabled>Join class</Button><Link className="button button-secondary" to="/student/payments">Pay My Fee</Link></div>
           : session.joinAvailable && session.meetingPlatform !== 'PLATFORM_ROOM' && session.meetingLink
@@ -341,7 +352,7 @@ export function ExpertSessionsPage({ embeddedCourseId, apiPrefix = '' }: { embed
 export function SessionAttendeesPage({ apiPrefix = '' }: { apiPrefix?: string } = {}) {
   const { sessionId } = useParams();
   const { user } = useAuth();
-  const sessionsPath = user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor/sessions' : '/org-admin/sessions';
+  const sessionsPath = isPlatformRole(user?.role) ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor/sessions' : '/org-admin/sessions';
   const managerBase = `${apiPrefix}/portal/manage`;
   const client = useQueryClient();
   const attendees = useQuery({
@@ -353,9 +364,30 @@ export function SessionAttendeesPage({ apiPrefix = '' }: { apiPrefix?: string } 
       api(`${managerBase}/sessions/${sessionId}/attendance/${studentId}`, { method: 'PUT', body: JSON.stringify({ status }) }),
     onSuccess: async () => { await client.invalidateQueries({ queryKey: ['expert-session-attendees', apiPrefix, sessionId] }); },
   });
+  const bulkMark = useMutation({
+    mutationFn: (status: 'PRESENT' | 'ABSENT') =>
+      api(`${managerBase}/sessions/${sessionId}/attendance/bulk`, {
+        method: 'POST',
+        body: JSON.stringify({
+          studentIds: (attendees.data?.attendees ?? []).map((a) => a.student.id),
+          status,
+        }),
+      }),
+    onSuccess: async () => { await client.invalidateQueries({ queryKey: ['expert-session-attendees', apiPrefix, sessionId] }); },
+  });
   return <PortalPage><PageHeader title="Session attendance" backTo={sessionsPath} breadcrumbs={['Experts Session', 'Attendance']} />
     {attendees.isError && <p className="notice notice-error" role="alert">{errorText(attendees.error)}</p>}
-    <div className="card"><h2>Attendees</h2><div className="course-list">{attendees.data?.attendees.map(({ student }) => <div className="attendance-row" key={student.id}>
+    <div className="card">
+      <div className="row-actions" style={{ justifyContent: 'space-between', marginBottom: '12px' }}>
+        <h2>Attendees</h2>
+        {(attendees.data?.attendees.length ?? 0) > 0 && (
+          <div className="button-row">
+            <Button type="button" variant="secondary" disabled={bulkMark.isPending} onClick={() => bulkMark.mutate('PRESENT')}>Mark All Present</Button>
+            <Button type="button" variant="secondary" disabled={bulkMark.isPending} onClick={() => bulkMark.mutate('ABSENT')}>Mark All Absent</Button>
+          </div>
+        )}
+      </div>
+      <div className="course-list">{attendees.data?.attendees.map(({ student }) => <div className="attendance-row" key={student.id}>
       <span>{student.name} · {student.studentProfile.studentId}{student.attendanceRecords[0]?.joinedAt && <small> · Joined {formatWhen(student.attendanceRecords[0].joinedAt)}</small>}</span><span>{student.attendanceRecords[0]?.status ?? 'Not marked'}</span>
       <div className="button-row">{['PRESENT', 'LATE', 'ABSENT'].map((status) => <Button key={status} variant="secondary" onClick={() => mark.mutate({ studentId: student.id, status })}>{status}</Button>)}</div>
     </div>)}</div>{mark.isError && <p className="notice notice-error" role="alert">{errorText(mark.error)}</p>}</div>
@@ -366,7 +398,7 @@ export function SessionHostPage({ apiPrefix = '' }: { apiPrefix?: string } = {})
   const { sessionId } = useParams();
   const { user } = useAuth();
   const navigate = useNavigate();
-  const sessionsPath = user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor/sessions' : '/org-admin/sessions';
+  const sessionsPath = isPlatformRole(user?.role) ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor/sessions' : '/org-admin/sessions';
   const managerBase = `${apiPrefix}/portal/manage`;
   const [room, setRoom] = useState<SessionRoom | null>(null);
   const host = useMutation({
@@ -436,7 +468,7 @@ export function LibraryPage({
   const { itemId } = useParams();
   const [searchParams] = useSearchParams();
   const client = useQueryClient();
-  const manager = user?.role === 'ORG_ADMIN' || user?.role === 'TUTOR' || user?.role === 'SUPER_ADMIN';
+  const manager = user?.role === 'ORG_ADMIN' || user?.role === 'TUTOR' || isPlatformRole(user?.role);
   const base = platformScope ? apiPrefix : manager ? `${apiPrefix}/portal/manage/library` : '/portal/student/library';
   const courseBase = `${apiPrefix}/courses`;
   const courseFilter = manager ? '' : embeddedCourseId ?? searchParams.get('courseId') ?? '';
@@ -446,7 +478,7 @@ export function LibraryPage({
   const [listView, setListView] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [coverFile, setCoverFile] = useState<File | null>(null);
-  const [form, setForm] = useState({ title: '', description: '', category: '', subject: '', courseId: '', freePreview: false });
+  const [form, setForm] = useState({ title: '', authorName: '', materialSubType: '', description: '', category: '', subject: '', courseId: '', freePreview: false });
   const [editingId, setEditingId] = useState('');
   const [assignmentItem, setAssignmentItem] = useState<LibraryItem | null>(null);
   const [assignmentOrganizationId, setAssignmentOrganizationId] = useState('');
@@ -511,6 +543,8 @@ export function LibraryPage({
     mutationFn: (published: boolean) => {
       const body = new FormData();
       body.append('title', form.title);
+      if (form.authorName.trim()) body.append('authorName', form.authorName.trim());
+      if (form.materialSubType) body.append('materialSubType', form.materialSubType);
       body.append('description', form.description);
       body.append('category', form.category);
       body.append('subject', form.subject);
@@ -523,7 +557,7 @@ export function LibraryPage({
       return api(`${base}`, { method: 'POST', body });
     },
     onSuccess: async () => {
-      setForm({ title: '', description: '', category: '', subject: '', courseId: '', freePreview: false });
+      setForm({ title: '', authorName: '', materialSubType: '', description: '', category: '', subject: '', courseId: '', freePreview: false });
       setFile(null);
       setCoverFile(null);
       await client.invalidateQueries({ queryKey: ['library'] });
@@ -543,7 +577,7 @@ export function LibraryPage({
     }),
     onSuccess: async () => {
       setEditingId('');
-      setForm({ title: '', description: '', category: '', subject: '', courseId: '', freePreview: false });
+      setForm({ title: '', authorName: '', materialSubType: '', description: '', category: '', subject: '', courseId: '', freePreview: false });
       await client.invalidateQueries({ queryKey: ['library'] });
       await client.invalidateQueries({ queryKey: ['library-item'] });
     },
@@ -590,6 +624,8 @@ export function LibraryPage({
     setEditingId(item.id);
     setForm({
       title: item.title,
+      authorName: (item as { authorName?: string | null }).authorName ?? '',
+      materialSubType: (item as { materialSubType?: string | null }).materialSubType ?? '',
       description: item.description,
       category: item.category,
       subject: item.subject ?? '',
@@ -626,7 +662,7 @@ export function LibraryPage({
   };
   const libraryTitle = kind === 'BOOK' ? 'Reference Books' : 'Teaching Library';
   const libraryPath = kind === 'BOOK' ? 'library' : 'teaching-library';
-  if (itemId) return <PortalPage><PageHeader title={detail.data?.item.title ?? (kind === 'BOOK' ? 'Reference Book' : 'Teaching Material')} backTo={manager ? (platformScope ? '/super-admin/platform-library' : user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/${libraryPath}` : user?.role === 'TUTOR' ? `/tutor/${libraryPath}` : `/org-admin/${libraryPath}`) : `/${user?.role === 'STUDENT' ? 'student' : 'tutor'}/${libraryPath}${courseFilter ? `?courseId=${encodeURIComponent(courseFilter)}` : ''}`} breadcrumbs={[libraryTitle, 'Viewer']} />
+  if (itemId) return <PortalPage><PageHeader title={detail.data?.item.title ?? (kind === 'BOOK' ? 'Reference Book' : 'Teaching Material')} backTo={manager ? (platformScope ? '/super-admin/platform-library' : isPlatformRole(user?.role) ? `${apiPrefix}/${libraryPath}` : user?.role === 'TUTOR' ? `/tutor/${libraryPath}` : `/org-admin/${libraryPath}`) : `/${user?.role === 'STUDENT' ? 'student' : 'tutor'}/${libraryPath}${courseFilter ? `?courseId=${encodeURIComponent(courseFilter)}` : ''}`} breadcrumbs={[libraryTitle, 'Viewer']} />
     {!embeddedCourseId && <DailyWisdomCards />}
     {detail.isError && <p role="alert" className="notice notice-error">{errorText(detail.error)}</p>}
     {detail.data && <article className="card library-reader"><div className="button-row"><span className="eyebrow">{detail.data.item.category} · {detail.data.item.kind}</span>{!manager && <Button variant="secondary" onClick={() => save.mutate(!detail.data?.item.saved)}>{detail.data.item.saved ? 'Remove from My List' : 'Save to My List'}</Button>}</div>
@@ -653,7 +689,7 @@ export function LibraryPage({
   const itemListPath = platformScope
     ? '/super-admin/platform-library'
     : manager
-      ? user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/${libraryPath}` : `/${user?.role === 'TUTOR' ? 'tutor' : 'org-admin'}/${libraryPath}`
+      ? isPlatformRole(user?.role) ? `${apiPrefix}/${libraryPath}` : `/${user?.role === 'TUTOR' ? 'tutor' : 'org-admin'}/${libraryPath}`
       : `/student/${libraryPath}`;
   const renderLibraryItem = (item: LibraryItem) => <article className="card library-content-card" key={item.id}>
     <ReferenceBookCover item={item} base={base} />
@@ -671,12 +707,12 @@ export function LibraryPage({
     <time className="library-content-date" dateTime={item.createdAt}>Added {new Date(item.createdAt).toLocaleDateString()}</time>
     <div className="button-row">
       {!manager && item.locked
-        ? <Link className="button" to="/student/payments">Pay My Fee</Link>
+        ? <Link className="button" to={embeddedCourseId ? `/student/payments?courseId=${encodeURIComponent(embeddedCourseId)}` : '/student/payments'}>Pay My Fee</Link>
         : <Link className="button button-secondary" to={`${itemListPath}/${item.id}${embeddedCourseId ? `?courseId=${encodeURIComponent(embeddedCourseId)}` : ''}`}>View</Link>}
       {item.canManage && <Button variant="secondary" onClick={() => beginEdit(item)}>Edit</Button>}
       {item.canManage && <Button variant="secondary" disabled={item.kind === 'BOOK' && !item.course && item.scope !== 'PLATFORM'} onClick={() => publish.mutate({ id: item.id, changes: { published: !item.published } })}>{item.published ? 'Unpublish' : 'Publish'}</Button>}
       {item.canManage && <Button variant="secondary" onClick={() => beginAssignment(item)}>Assignments</Button>}
-      {item.canManage && (user?.role === 'ORG_ADMIN' || user?.role === 'SUPER_ADMIN') && <Button variant="secondary" onClick={() => setUsageItemId(usageItemId === item.id ? '' : item.id)}>Usage</Button>}
+      {item.canManage && (user?.role === 'ORG_ADMIN' || isPlatformRole(user?.role)) && <Button variant="secondary" onClick={() => setUsageItemId(usageItemId === item.id ? '' : item.id)}>Usage</Button>}
       {item.canManage && <Button variant="danger" onClick={() => {
         if (window.confirm(`Delete "${item.title}"? It will be archived, not permanently removed.`)) remove.mutate(item.id);
       }}>Delete</Button>}
@@ -722,12 +758,22 @@ export function LibraryPage({
     {remove.isError && <p role="alert" className="notice notice-error">{errorText(remove.error)}</p>}
   </article>;
   return <PortalPage embedded={Boolean(embeddedCourseId)}>{!embeddedCourseId && <>
-    <PageHeader title={courseFilter ? `Course ${libraryTitle}` : libraryTitle} backTo={manager ? (platformScope ? '/super-admin' : user?.role === 'SUPER_ADMIN' ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor' : '/org-admin') : courseFilter ? `/student/courses/${encodeURIComponent(courseFilter)}` : '/student'} breadcrumbs={['Learn', courseFilter ? `Course ${libraryTitle}` : libraryTitle]} />
+    <PageHeader title={courseFilter ? `Course ${libraryTitle}` : libraryTitle} backTo={manager ? (platformScope ? '/super-admin' : isPlatformRole(user?.role) ? `${apiPrefix}/courses` : user?.role === 'TUTOR' ? '/tutor' : '/org-admin') : courseFilter ? `/student/courses/${encodeURIComponent(courseFilter)}` : '/student'} breadcrumbs={['Learn', courseFilter ? `Course ${libraryTitle}` : libraryTitle]} />
     {kind === 'BOOK' && <DailyWisdomCards />}
   </>}
     {manager && <form className="card form-grid library-create-form" onSubmit={(event) => { event.preventDefault(); if (editingId) update.mutate(); else create.mutate(false); }}>
       <h2 className="form-grid-span">{editingId ? `Edit ${kind === 'BOOK' ? 'Reference Book' : 'Teaching Material'}` : `Add ${kind === 'BOOK' ? 'Reference Book' : 'Teaching Material'}`}</h2>
       <label className="field"><span>Title</span><input required className="input" value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} /></label>
+      <label className="field"><span>{kind === 'BOOK' ? 'Author name' : 'Author / Source (optional)'}</span><input className="input" placeholder="e.g. Dr. A. P. J. Kalam" value={form.authorName} onChange={(event) => setForm({ ...form, authorName: event.target.value })} /></label>
+      <label className="field"><span>Material type</span><select className="input" value={form.materialSubType} onChange={(event) => setForm({ ...form, materialSubType: event.target.value })}>
+        <option value="">Standard</option>
+        <option value="SYLLABUS">Syllabus</option>
+        <option value="TEXTBOOK">Student Textbook</option>
+        <option value="PRESENTATION">Presentation (PPT/Slides)</option>
+        <option value="WORKBOOK">Workbook / Practical</option>
+        <option value="PRACTICAL">Practical Guide</option>
+        <option value="REFERENCE_BOOK">Reference Book</option>
+      </select></label>
       <label className="field"><span>Category</span><input required className="input" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} /></label>
       <label className="field"><span>Subject (optional)</span><input className="input" value={form.subject} onChange={(event) => setForm({ ...form, subject: event.target.value })} /></label>
       {!platformScope && <label className="field"><span>{kind === 'BOOK' ? 'Course (required to publish)' : 'Course (optional)'}</span><select className="input" value={form.courseId} onChange={(event) => setForm({ ...form, courseId: event.target.value })}><option value="">Unassigned</option>{courses.data?.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></label>}
@@ -738,7 +784,7 @@ export function LibraryPage({
       <label className="field checkbox-field form-grid-span"><input type="checkbox" checked={form.freePreview} onChange={(event) => setForm({ ...form, freePreview: event.target.checked })} /><span>Free preview (accessible without a subscription)</span></label>
       <div className="form-grid-span button-row"><Button type={editingId ? 'submit' : 'button'} disabled={create.isPending || update.isPending} onClick={editingId ? undefined : () => create.mutate(false)}>{create.isPending || update.isPending ? 'Saving…' : editingId ? 'Save changes' : `Save ${libraryTitle} as draft`}</Button>
         {!editingId && <Button type="button" disabled={create.isPending || update.isPending} onClick={() => create.mutate(true)}>{create.isPending ? 'Publishing…' : `Publish ${libraryTitle}`}</Button>}
-        {editingId && <Button type="button" variant="secondary" onClick={() => { setEditingId(''); setForm({ title: '', description: '', category: '', subject: '', courseId: '', freePreview: false }); }}>Cancel edit</Button>}</div>
+        {editingId && <Button type="button" variant="secondary" onClick={() => { setEditingId(''); setForm({ title: '', authorName: '', materialSubType: '', description: '', category: '', subject: '', courseId: '', freePreview: false }); }}>Cancel edit</Button>}</div>
       {create.isError && <p role="alert" className="notice notice-error form-grid-span">{errorText(create.error)}</p>}
       {update.isError && <p role="alert" className="notice notice-error form-grid-span">{errorText(update.error)}</p>}
       {create.isSuccess && <p className="notice notice-success form-grid-span">{libraryTitle} item {create.variables ? 'published' : 'saved as a draft'}.</p>}
@@ -779,7 +825,7 @@ export function LibraryPage({
             <h3>{item.title}</h3>
             <time className="library-content-date" dateTime={item.publishedAt ?? item.createdAt}>Published {new Date(item.publishedAt ?? item.createdAt).toLocaleDateString()}</time>
             {item.locked
-              ? <Link className="button" to="/student/payments">Pay My Fee</Link>
+              ? <Link className="button" to={embeddedCourseId ? `/student/payments?courseId=${encodeURIComponent(embeddedCourseId)}` : '/student/payments'}>Pay My Fee</Link>
               : <StudentMediaEmbed media={item} />}
             <div className="button-row"><span className="media-status">{item.completed ? 'Completed' : `${Math.round(item.progressPercent)}% complete`}</span>
               <Link className="button button-secondary" to={`/student/courses/${encodeURIComponent(item.course.id)}/media/${encodeURIComponent(item.id)}`}>Open full player</Link>

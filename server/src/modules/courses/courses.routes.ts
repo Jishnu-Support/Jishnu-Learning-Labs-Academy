@@ -64,7 +64,7 @@ export const studentCoursesRouter = studentRouter;
 export const superAdminCoursesRouter = Router({ mergeParams: true });
 superAdminCoursesRouter.use(
   authenticate,
-  requireRoles(Role.SUPER_ADMIN),
+  requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   selectActiveOrganizationForSuperAdmin,
 );
 superAdminCoursesRouter.get('/', controller.list);
@@ -80,5 +80,5 @@ superAdminCoursesRouter.post('/:courseId/topics', validateParams(courseIdSchema)
 superAdminCoursesRouter.patch('/:courseId/topics/reorder', validateParams(courseIdSchema), validateBody(reorderTopicsSchema), controller.reorderTopics);
 superAdminCoursesRouter.patch('/:courseId/topics/:topicId', validateParams(topicIdSchema), validateBody(updateTopicSchema), controller.updateTopic);
 export const superAdminPlatformCoursesRouter = Router();
-superAdminPlatformCoursesRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN));
+superAdminPlatformCoursesRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN));
 superAdminPlatformCoursesRouter.get('/', controller.listPlatform);

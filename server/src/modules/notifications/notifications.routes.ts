@@ -18,19 +18,19 @@ notificationsRouter.get('/preferences', controller.preferences);
 notificationsRouter.put('/preferences', validateBody(notificationPreferenceSchema), controller.updatePreferences);
 notificationsRouter.post('/:notificationId/read', validateParams(notificationParamSchema), controller.markRead);
 notificationsRouter.delete('/:notificationId', validateParams(notificationParamSchema), controller.remove);
-notificationsRouter.get('/campaigns', requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN), controller.listCampaigns);
-notificationsRouter.get('/campaigns/organizations', requireRoles(Role.SUPER_ADMIN), controller.listCampaignOrganizations);
-notificationsRouter.post('/campaigns', requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN), validateBody(notificationCampaignSchema), controller.createCampaign);
+notificationsRouter.get('/campaigns', requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN), controller.listCampaigns);
+notificationsRouter.get('/campaigns/organizations', requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN), controller.listCampaignOrganizations);
+notificationsRouter.post('/campaigns', requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN), validateBody(notificationCampaignSchema), controller.createCampaign);
 notificationsRouter.put(
   '/campaigns/:campaignId',
-  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN),
+  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   validateParams(notificationCampaignParamSchema),
   validateBody(notificationCampaignUpdateSchema),
   controller.updateCampaign,
 );
 notificationsRouter.delete(
   '/campaigns/:campaignId',
-  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN),
+  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   validateParams(notificationCampaignParamSchema),
   controller.deleteCampaign,
 );

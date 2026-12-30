@@ -9,7 +9,22 @@ export function RouteGuard({ roles }: { roles: Role[] }) {
   const currentPath = `${location.pathname}${location.search}`;
 
   if (loading) return <div className="loading">Checking your session…</div>;
-  if (!user) return <Navigate to={loginRouteFor(location.pathname, location.search)} replace state={{ returnTo: currentPath }} />;
+  if (!user) {
+    let manualLogout = false;
+    try {
+      manualLogout = window.sessionStorage.getItem('jll:manual-logout') === '1';
+      if (manualLogout) window.sessionStorage.removeItem('jll:manual-logout');
+    } catch {
+      manualLogout = false;
+    }
+    return (
+      <Navigate
+        to={loginRouteFor(location.pathname, location.search, !manualLogout)}
+        replace
+        state={manualLogout ? undefined : { returnTo: currentPath }}
+      />
+    );
+  }
   if (!roles.includes(user.role)) return <Navigate to={roleHomeRoute(user.role)} replace state={{ toast: 'You do not have access to that page' }} />;
   if (user.mustChangePassword && location.pathname !== '/change-password') return <Navigate to="/change-password" replace />;
   if (!user.mustChangePassword && location.pathname === '/change-password') return <Navigate to={roleHomeRoute(user.role)} replace />;

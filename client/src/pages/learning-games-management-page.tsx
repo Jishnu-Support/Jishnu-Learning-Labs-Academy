@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../types';
 import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { PageHeader } from '../components/page-header';
@@ -40,7 +41,7 @@ export function LearningGamesManagementPage() {
   const [editingId, setEditingId] = useState('');
   const [form, setForm] = useState<GameForm>(emptyForm);
   const [feedback, setFeedback] = useState('');
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const isSuperAdmin = isPlatformRole(user?.role);
   const base = isSuperAdmin ? '/super-admin/learning-games' : '/portal/manage/games';
   const gamesQuery = useQuery({ queryKey: ['managed-learning-games', base], queryFn: () => api<{ games: LearningGame[] }>(base) });
   const games = gamesQuery.data?.games ?? [];

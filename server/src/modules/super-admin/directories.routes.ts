@@ -35,7 +35,7 @@ const auditDirectoryAccess: RequestHandler = async (req, _res, next) => {
 export const superAdminDirectoriesRouter = Router({ mergeParams: true });
 superAdminDirectoriesRouter.use(
   authenticate,
-  requireRoles(Role.SUPER_ADMIN),
+  requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   selectActiveOrganizationForSuperAdmin,
   auditDirectoryAccess,
 );

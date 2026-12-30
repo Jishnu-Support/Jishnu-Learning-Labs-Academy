@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Activity, Award, Bell, BookOpen, BookOpenCheck, BookPlus, BriefcaseBusiness, CalendarCheck, CalendarDays, ChevronDown,
   ChartNoAxesColumn, CheckCircle2, ClipboardCheck, ClipboardList, CreditCard, FileQuestion, Gamepad2,
@@ -61,6 +61,13 @@ const iconByLabel: Record<string, LucideIcon> = {
   Audit: ShieldCheck,
   Organizations: Users,
   'Edit & Customize': SlidersHorizontal,
+  Marketplace: Sparkles,
+  'Learning Journeys': GraduationCap,
+  'Coding Sandbox': Activity,
+  'Doubts & Mentorship': ClipboardCheck,
+  'Cohorts & Placement': BriefcaseBusiness,
+  'Commerce & Bundles': WalletCards,
+  'Enterprise & Analytics': ChartNoAxesColumn,
 };
 
 const orgAdminGroups: OrgAdminMenuGroup[] = [
@@ -104,6 +111,7 @@ const orgAdminGroups: OrgAdminMenuGroup[] = [
     icon: ShieldCheck,
     links: [
       { href: '/my-profile', label: 'My Profile Details' },
+      { href: '/org-admin/admins', label: 'Organization Admins' },
       { href: '/org-admin/payments', label: 'Payments' },
     ],
   },
@@ -120,38 +128,79 @@ const orgAdminMenu: OrgAdminMenuEntry[] = [
   { type: 'link', link: { href: '/org-admin/approvals', label: 'My Approvals' } },
   { type: 'link', link: { href: '/org-admin/library', label: 'Library' } },
   { type: 'link', link: { href: '/org-admin/sessions', label: 'Experts Session' } },
+  { type: 'link', link: { href: '/org-admin/calendar', label: 'Calendar' } },
   { type: 'link', link: { href: '/notifications', label: 'Notifications' } },
   { type: 'link', link: { href: '/org-admin/edit-customize', label: 'Edit & Customize' } },
+  { type: 'link', link: { href: '/org-admin/journeys', label: 'Learning Journeys' } },
+  { type: 'link', link: { href: '/org-admin/placement', label: 'Cohorts & Placement' } },
+  { type: 'link', link: { href: '/org-admin/doubts', label: 'Doubts & Mentorship' } },
+  { type: 'link', link: { href: '/org-admin/commerce', label: 'Commerce & Bundles' } },
+  { type: 'link', link: { href: '/org-admin/enterprise', label: 'Enterprise & Analytics' } },
 ];
 
 const linksByRole: Partial<Record<Role, PortalLink[]>> = {
   TUTOR: [
     { href: '/tutor', label: 'Dashboard' },
-    { href: '/tutor/courses', label: 'My Course' },
-    { href: '/tutor/library', label: 'Reference Books' },
-    { href: '/tutor/teaching-library', label: 'Teaching Library' },
-    { href: '/tutor/games', label: 'Games' },
-    { href: '/tutor/sessions', label: 'Expert Sessions' },
-    { href: '/tutor/opportunities', label: 'Job Opportunities' },
-    { href: '/tutor/learning/games', label: 'Learning Games' },
-    { href: '/my-profile', label: 'My Profile' },
+    { href: '/tutor/courses', label: 'My Course', group: 'Teach' },
+    { href: '/tutor/sessions', label: 'Expert Sessions', group: 'Teach' },
+    { href: '/tutor/calendar', label: 'Calendar', group: 'Teach' },
+    { href: '/tutor/teaching-library', label: 'Teaching Library', group: 'Teach' },
+    { href: '/tutor/library', label: 'Reference Books', group: 'Teach' },
+    { href: '/tutor/sandbox', label: 'Coding Sandbox', group: 'Evaluate & Mentor' },
+    { href: '/tutor/doubts', label: 'Doubts & Mentorship', group: 'Evaluate & Mentor' },
+    { href: '/tutor/placement', label: 'Cohorts & Placement', group: 'Evaluate & Mentor' },
+    { href: '/tutor/games', label: 'Games', group: 'Evaluate & Mentor' },
+    { href: '/tutor/learning/games', label: 'Learning Games', group: 'Evaluate & Mentor' },
+    { href: '/tutor/marketplace', label: 'Marketplace', group: 'Growth & Account' },
+    { href: '/tutor/journeys', label: 'Learning Journeys', group: 'Growth & Account' },
+    { href: '/tutor/commerce', label: 'Commerce & Bundles', group: 'Growth & Account' },
+    { href: '/tutor/analytics', label: 'Enterprise & Analytics', group: 'Growth & Account' },
+    { href: '/tutor/opportunities', label: 'Job Opportunities', group: 'Growth & Account' },
+    { href: '/my-profile', label: 'My Profile', group: 'Growth & Account' },
   ],
   STUDENT: [
     { href: '/student', label: 'Dashboard' },
-    { href: '/student/courses', label: 'My Courses' },
-    { href: '/student/enroll-courses', label: 'Enroll New Courses' },
-    { href: '/student/completed-courses', label: 'My Completed Courses' },
-    { href: '/student/opportunities', label: 'Opportunities' },
-    { href: '/student/question-paper', label: 'Question Paper Generator' },
-    { href: '/student/library', label: 'Reference Books' },
-    { href: '/student/attendance', label: 'My Attendance' },
-    { href: '/student/achievement', label: 'My Achievement' },
-    { href: '/student/knowledge', label: 'Track My Knowledge' },
-    { href: '/student/payments', label: 'Pay My Fee' },
+    { href: '/student/courses', label: 'My Courses', group: 'Learn' },
+    { href: '/student/calendar', label: 'Calendar', group: 'Learn' },
+    { href: '/student/marketplace', label: 'Marketplace', group: 'Learn' },
+    { href: '/student/journeys', label: 'Learning Journeys', group: 'Learn' },
+    { href: '/student/enroll-courses', label: 'Enroll New Courses', group: 'Learn' },
+    { href: '/student/library', label: 'Reference Books', group: 'Learn' },
+    { href: '/student/sandbox', label: 'Coding Sandbox', group: 'Practice & Support' },
+    { href: '/student/doubts', label: 'Doubts & Mentorship', group: 'Practice & Support' },
+    { href: '/student/question-paper', label: 'Question Paper Generator', group: 'Practice & Support' },
+    { href: '/student/knowledge', label: 'Track My Knowledge', group: 'Practice & Support' },
+    { href: '/student/attendance', label: 'My Attendance', group: 'Progress & Account' },
+    { href: '/student/achievement', label: 'My Achievement', group: 'Progress & Account' },
+    { href: '/student/completed-courses', label: 'Completed Courses', group: 'Progress & Account' },
+    { href: '/student/placement', label: 'Cohorts & Placement', group: 'Progress & Account' },
+    { href: '/student/opportunities', label: 'Opportunities', group: 'Progress & Account' },
+    { href: '/student/payments', label: 'Pay My Fee', group: 'Progress & Account' },
+    { href: '/my-profile', label: 'My Profile', group: 'Progress & Account' },
+  ],
+  COMPANY_PARTNER: [
+    { href: '/company', label: 'Placement Hub' },
+    { href: '/company/calendar', label: 'Calendar' },
+    { href: '/notifications', label: 'Notifications' },
     { href: '/my-profile', label: 'My Profile' },
+  ],
+  COMPANY_ADMIN: [
+    { href: '/super-admin/dashboard', label: 'Overview' },
+    { href: '/super-admin/calendar', label: 'Calendar' },
+    { href: '/super-admin/approvals', label: 'My Approvals' },
+    { href: '/super-admin/payments', label: 'Payments' },
+    { href: '/super-admin/organizations', label: 'Organizations' },
+    { href: '/super-admin/platform-library', label: 'Platform Teaching Library' },
+    { href: '/super-admin/courses', label: 'Courses' },
+    { href: '/super-admin/opportunities', label: 'Job Openings' },
+    { href: '/super-admin/edit-customize', label: 'Edit & Customize' },
+    { href: '/super-admin/audit', label: 'Audit' },
+    { href: '/super-admin/learning/games', label: 'Learning Games' },
   ],
   SUPER_ADMIN: [
     { href: '/super-admin/dashboard', label: 'Overview' },
+    { href: '/super-admin/calendar', label: 'Calendar' },
+    { href: '/super-admin/admins', label: 'Company & Org Admins' },
     { href: '/super-admin/approvals', label: 'My Approvals' },
     { href: '/super-admin/payments', label: 'Payments' },
     { href: '/super-admin/organizations', label: 'Organizations' },
@@ -164,8 +213,13 @@ const linksByRole: Partial<Record<Role, PortalLink[]>> = {
   ],
 };
 
+const savedAsideScrollByRole = new Map<string, number>();
+const savedNavScrollByRole = new Map<string, number>();
+
 export function PortalSidebar({ role }: { role: Role }) {
   const { pathname } = useLocation();
+  const asideRef = useRef<HTMLElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
   const links = role === 'STUDENT'
     ? [...(linksByRole[role] ?? [])]
     : role === 'TUTOR'
@@ -178,6 +232,15 @@ export function PortalSidebar({ role }: { role: Role }) {
   useEffect(() => {
     setIsOpen(false);
   }, [role]);
+
+  useLayoutEffect(() => {
+    if (asideRef.current) {
+      asideRef.current.scrollTop = savedAsideScrollByRole.get(role) ?? 0;
+    }
+    if (navRef.current) {
+      navRef.current.scrollTop = savedNavScrollByRole.get(role) ?? 0;
+    }
+  }, [role, pathname]);
 
   if (!links) return null;
 
@@ -192,7 +255,15 @@ export function PortalSidebar({ role }: { role: Role }) {
   const linkTo = (href: string) => href === '/student/knowledge' && pathname === '/student/track-my-knowledge'
     ? '/student/track-my-knowledge'
     : href;
-  const navigationLabel = role === 'ORG_ADMIN' ? 'Organization Admin' : role === 'TUTOR' ? 'Tutor' : role.replace('_', ' ');
+  const navigationLabel = role === 'ORG_ADMIN'
+    ? 'Organization Admin'
+    : role === 'TUTOR'
+      ? 'Tutor'
+      : role === 'COMPANY_ADMIN'
+        ? 'Company Admin'
+        : role === 'SUPER_ADMIN'
+          ? 'Company Super Admin'
+          : role.replace('_', ' ');
 
   return (
     <>
@@ -200,7 +271,12 @@ export function PortalSidebar({ role }: { role: Role }) {
         <Menu size={18} aria-hidden="true" />
       </button>
       {isOpen && <button type="button" className="sidebar-backdrop" aria-label="Close navigation" onClick={() => setIsOpen(false)} />}
-      <aside className={`portal-sidebar ${isOpen ? 'open' : ''}`} aria-label={`${navigationLabel} navigation`}>
+      <aside
+        ref={asideRef}
+        className={`portal-sidebar ${isOpen ? 'open' : ''}`}
+        aria-label={`${navigationLabel} navigation`}
+        onScroll={(event) => savedAsideScrollByRole.set(role, event.currentTarget.scrollTop)}
+      >
         <div className="sidebar-header">
           <BrandLogo className="sidebar-logo" />
           <button type="button" className="sidebar-close" aria-label="Close navigation" onClick={() => setIsOpen(false)}>
@@ -208,7 +284,11 @@ export function PortalSidebar({ role }: { role: Role }) {
           </button>
         </div>
         <p className="eyebrow">WORKSPACE</p>
-        <nav className={`sidebar-menu${role === 'ORG_ADMIN' ? ' org-admin-sidebar-menu' : ''}`}>
+        <nav
+          ref={navRef}
+          className={`sidebar-menu${role === 'ORG_ADMIN' ? ' org-admin-sidebar-menu' : ''}`}
+          onScroll={(event) => savedNavScrollByRole.set(role, event.currentTarget.scrollTop)}
+        >
           {role === 'ORG_ADMIN' ? (
             <OrgAdminNavigation pathname={pathname} onNavigate={() => setIsOpen(false)} />
           ) : (

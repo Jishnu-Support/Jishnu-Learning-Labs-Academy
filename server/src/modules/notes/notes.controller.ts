@@ -80,8 +80,8 @@ export const view: RequestHandler = async (req, res, next) => {
   result.file.stream.pipe(res);
 };
 
-export const download: RequestHandler = async (req, res, next) => {
-  const file = await notesService.noteForDownload(getOrganizationId(req), noteId(req), req.auth!.userId, req.auth!.role);
+export const download: RequestHandler = async (_req, res, next) => {
+  const file = await notesService.noteForDownload();
   streamHeaders(res, file, 'attachment');
   res.setHeader('Content-Length', file.size);
   file.stream.on('error', next);

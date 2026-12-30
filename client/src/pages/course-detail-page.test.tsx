@@ -68,10 +68,11 @@ describe('CourseDetailPage', () => {
       </QueryClientProvider>,
     );
 
-    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(11));
+    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(12));
     const tabs = screen.getAllByRole('tab').map((tab) => tab.textContent);
     expect(tabs).toEqual([
       'Overview',
+      'Curriculum',
       'Syllabus',
       'Publish Study Material',
       'YouTube Links',

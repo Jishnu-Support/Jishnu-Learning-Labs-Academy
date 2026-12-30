@@ -6,7 +6,7 @@ import { profilePasswordChangeSchema, profileUpdateSchema } from './profiles.sch
 import * as service from './profiles.service.js';
 
 export const profilesRouter = Router();
-profilesRouter.use(authenticate, requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN));
+profilesRouter.use(authenticate, requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN));
 profilesRouter.get('/me', async (req, res) => {
   res.json({
     data: {

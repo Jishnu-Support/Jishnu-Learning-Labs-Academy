@@ -3,7 +3,9 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/ui/button';
+import { useAuth } from '../auth/auth-context';
 import { PageHeader } from '../components/page-header';
+import { PortalSidebar } from '../components/portal-sidebar';
 import { SuperAdminPeopleTabs } from '../components/super-admin-people-tabs';
 import { api, ApiError } from '../lib/api';
 
@@ -16,6 +18,7 @@ type Organization = {
   contactNumber: string;
   city: string;
   country: string;
+  isDefault?: boolean;
   isPlatformOwner: boolean;
   status: 'ACTIVE' | 'APPROVED' | 'PENDING' | 'REJECTED' | 'SUSPENDED';
   createdAt: string;
@@ -25,6 +28,7 @@ type Organization = {
 type Action = 'suspend' | 'reactivate' | 'approve' | 'reject';
 
 export function OrganizationApprovalsPage() {
+  const { user } = useAuth();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const [search, setSearch] = useState(searchParams.get('search') ?? '');
@@ -84,15 +88,27 @@ export function OrganizationApprovalsPage() {
       await queryClient.invalidateQueries({ queryKey: ['platform-organizations'] });
     },
   });
+  const defaultMutation = useMutation({
+    mutationFn: (organization: Organization) => api<{ organization: Organization }>(
+      `/super-admin/organizations/${encodeURIComponent(organization.id)}/default`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+    onSuccess: async (_data, organization) => {
+      setNotice(`${organization.name} is now the default organization.`);
+      await queryClient.invalidateQueries({ queryKey: ['platform-organizations'] });
+    },
+  });
   const requestAction = (organization: Organization, action: Action) => {
     setSelected({ organization, action });
     setReason('');
   };
-  if (query.isLoading) return <p className="loading">Loading organizations…</p>;
-  if (query.error) return <p className="notice notice-error">{query.error instanceof ApiError ? query.error.message : 'Could not load organizations.'}</p>;
+  if (query.isLoading) return <div className="portal-layout"><PortalSidebar role={user?.role ?? 'SUPER_ADMIN'} /><section className="portal-content"><p className="loading">Loading organizations…</p></section></div>;
+  if (query.error) return <div className="portal-layout"><PortalSidebar role={user?.role ?? 'SUPER_ADMIN'} /><section className="portal-content"><p className="notice notice-error">{query.error instanceof ApiError ? query.error.message : 'Could not load organizations.'}</p></section></div>;
   const organizations = query.data?.organizations ?? [];
   return (
-    <section>
+    <div className="portal-layout">
+      <PortalSidebar role={user?.role ?? 'SUPER_ADMIN'} />
+      <section className="portal-content">
       <p className="eyebrow">SUPER ADMIN PORTAL</p>
       <PageHeader title="Organizations" backTo="/super-admin/dashboard" breadcrumbs={['Dashboard', 'Organizations']} />
       <SuperAdminPeopleTabs />
@@ -120,6 +136,7 @@ export function OrganizationApprovalsPage() {
               {organization.counts.courses === 0 && <p className="notice notice-info" role="status">No courses added yet.</p>}
               <p className="muted">Tutor rating: {organization.tutorRating.averageRating === null ? 'No ratings' : `${organization.tutorRating.averageRating.toFixed(1)} / 5`} · {organization.tutorRating.reviewCount} reviews</p>
               {organization.isPlatformOwner && <span className="status-pill status-published">Platform owner</span>}
+              {organization.isDefault && <span className="status-pill status-active">Default organization</span>}
               {['ACTIVE', 'APPROVED'].includes(organization.status) && <div className="row-actions">
                 <Link className="button button-secondary" to={`/super-admin/organizations/${encodeURIComponent(organization.id)}/directories`}>Student & Tutor directories</Link>
                 <Link className="button button-secondary" to={`/super-admin/organizations/${encodeURIComponent(organization.id)}/courses`}>Manage courses</Link>
@@ -130,7 +147,12 @@ export function OrganizationApprovalsPage() {
               </div>}
             </div>
             <div className="row-actions">
-              {!organization.isPlatformOwner && (
+              {!organization.isDefault && ['ACTIVE', 'APPROVED'].includes(organization.status) && (
+                <Button variant="secondary" disabled={defaultMutation.isPending} onClick={() => defaultMutation.mutate(organization)}>
+                  Set as default
+                </Button>
+              )}
+              {!organization.isPlatformOwner && user?.role === 'SUPER_ADMIN' && (
                 <Button variant="secondary" disabled={ownerMutation.isPending} onClick={() => setOwnerCandidate(organization)}>
                   Set as platform owner
                 </Button>
@@ -190,6 +212,7 @@ export function OrganizationApprovalsPage() {
           </section>
         </div>
       )}
-    </section>
+      </section>
+    </div>
   );
 }

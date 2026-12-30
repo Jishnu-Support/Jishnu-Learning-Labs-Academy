@@ -6,6 +6,7 @@ import { validateBody, validateParams, validateQuery } from '../../middleware/va
 import { env } from '../../config/env.js';
 import * as controller from './organizations.controller.js';
 import {
+  defaultOrganizationActionSchema,
   organizationParamSchema,
   organizationRegistrationSchema,
   ratingSettingsSchema,
@@ -25,6 +26,7 @@ export function createOrganizationRegistrationLimiter(limit = env.NODE_ENV === '
   });
 }
 organizationsRouter.post('/register', createOrganizationRegistrationLimiter(), validateBody(organizationRegistrationSchema), controller.register);
+organizationsRouter.get('/public', createPublicBrandLimiter(), controller.listPublicOrganizations);
 
 export const organizationAdminSettingsRouter = Router();
 organizationAdminSettingsRouter.use(authenticate, requireOrganization, requireRoles(Role.ORG_ADMIN));
@@ -40,11 +42,13 @@ export function createPublicBrandLimiter(limit = env.NODE_ENV === 'test' ? 1000 
   });
 }
 
+import { PLATFORM_ROLES } from '../../utils/roles.js';
+
 export const publicBrandRouter = Router();
 publicBrandRouter.get('/brand', createPublicBrandLimiter(), validateQuery(publicBrandQuerySchema), controller.publicBrand);
 
 export const superAdminOrganizationsRouter = Router();
-superAdminOrganizationsRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN));
+superAdminOrganizationsRouter.use(authenticate, requireRoles(...PLATFORM_ROLES));
 superAdminOrganizationsRouter.post('/', validateBody(superAdminCreateOrganizationSchema), controller.createOrganization);
 superAdminOrganizationsRouter.get('/', controller.listOrganizations);
 superAdminOrganizationsRouter.get('/pending', controller.listPending);
@@ -59,7 +63,14 @@ superAdminOrganizationsRouter.post('/:organizationId/suspend', validateParams(or
 superAdminOrganizationsRouter.post('/:organizationId/reactivate', validateParams(organizationParamSchema), controller.reactivate);
 superAdminOrganizationsRouter.post(
   '/:organizationId/platform-owner',
+  requireRoles(Role.SUPER_ADMIN),
   validateParams(organizationParamSchema),
   validateBody(platformOwnerActionSchema),
   controller.setPlatformOwner,
+);
+superAdminOrganizationsRouter.post(
+  '/:organizationId/default',
+  validateParams(organizationParamSchema),
+  validateBody(defaultOrganizationActionSchema),
+  controller.setDefaultOrganization,
 );

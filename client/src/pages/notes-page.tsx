@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -8,7 +9,7 @@ import { PortalSidebar } from '../components/portal-sidebar';
 import { PageHeader } from '../components/page-header';
 import { ProtectedPdfViewer } from '../components/protected-pdf-viewer';
 import { Button } from '../components/ui/button';
-import { api, apiBlob, ApiError, downloadBlob } from '../lib/api';
+import { api, apiBlob, ApiError } from '../lib/api';
 
 type Note = {
   id: string;
@@ -38,7 +39,7 @@ function validationFieldErrors(error: unknown) {
 }
 
 function locationPathForRole(role: string): string {
-  if (role === 'SUPER_ADMIN') return '/super-admin/organizations';
+  if (isPlatformRole(role)) return '/super-admin/organizations';
   if (role === 'ORG_ADMIN') return '/org-admin/materials';
   if (role === 'TUTOR') return '/tutor/materials';
   return '/student/courses';
@@ -46,19 +47,31 @@ function locationPathForRole(role: string): string {
 
 function Watermark() {
   const { user } = useAuth();
-  if (user?.role !== 'STUDENT') return null;
-  const value = `${user?.name ?? 'Student'} · ${user?.studentId ?? ''}`;
+  const identifier = user?.studentId ?? user?.email ?? user?.role ?? '';
+  const value = [user?.name ?? 'User', identifier].filter(Boolean).join(' · ');
   return <div className="page-watermark" aria-hidden="true">{Array.from({ length: 9 }, (_, index) => <span key={index}>{value}</span>)}</div>;
 }
 
-function ProtectedImage({ blob }: { blob: Blob }) {
+function ProtectedImage({ blob, obscured = false }: { blob: Blob; obscured?: boolean }) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     const objectUrl = URL.createObjectURL(blob);
     setUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
   }, [blob]);
-  return <div className="protected-image">{url && <img src={url} alt="Study material attachment" />}<Watermark /></div>;
+  if (obscured) {
+    return <div className="secure-document-obscured" role="status">Study material hidden while this window is inactive or capture is attempted.</div>;
+  }
+  return (
+    <div
+      className="protected-image"
+      onContextMenu={(event) => event.preventDefault()}
+      onDragStart={(event) => event.preventDefault()}
+    >
+      {url && <img src={url} alt="Study material attachment" draggable={false} />}
+      <Watermark />
+    </div>
+  );
 }
 
 export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourseId?: string; apiPrefix?: string } = {}) {
@@ -66,7 +79,7 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
   const queryClient = useQueryClient();
   const role = user?.role ?? 'STUDENT';
   const isStudent = role === 'STUDENT';
-  const canCreate = ['ORG_ADMIN', 'TUTOR', 'SUPER_ADMIN'].includes(role);
+  const canCreate = ['ORG_ADMIN', 'TUTOR', 'SUPER_ADMIN', 'COMPANY_ADMIN'].includes(role);
   const notesBase = `${apiPrefix}/notes`;
   const coursesBase = `${apiPrefix}/courses`;
   const [searchParams, setSearchParams] = useSearchParams();
@@ -76,6 +89,7 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
   const savedFilter = searchParams.get('saved') ?? (isStudent ? 'all' : '');
   const [editing, setEditing] = useState<Note | null>(null);
   const [viewing, setViewing] = useState<Note | null>(null);
+  const [obscured, setObscured] = useState(false);
   const [viewState, setViewState] = useState<ViewerState>({ loading: false });
   const [pendingDelete, setPendingDelete] = useState<Note | null>(null);
   const [toast, setToast] = useState('');
@@ -88,7 +102,7 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
   const courseOptions = useQuery({
     queryKey: ['courses', role, apiPrefix],
     queryFn: () => api<{ courses: Array<{ id: string; title: string; code: string }> }>(coursesBase),
-    enabled: !embeddedCourseId && (role === 'ORG_ADMIN' || role === 'TUTOR' || role === 'SUPER_ADMIN'),
+    enabled: !embeddedCourseId && (role === 'ORG_ADMIN' || role === 'TUTOR' || isPlatformRole(role)),
   });
   useEffect(() => {
     setSearchParams((current) => {
@@ -186,10 +200,6 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
     },
     onError: (error) => setErrorMessage(error instanceof ApiError ? error.message : 'Study material could not be deleted.'),
   });
-  const downloadMutation = useMutation({
-    mutationFn: async (note: Note) => downloadBlob(await apiBlob(`${notesBase}/${note.id}/download`), note.originalName ?? 'note'),
-    onError: (error) => setErrorMessage(error instanceof ApiError ? error.message : 'File could not be downloaded.'),
-  });
   const savedMutation = useMutation({
     mutationFn: ({ note, save }: { note: Note; save: boolean }) =>
       api(`${notesBase}/${note.id}/saved`, { method: save ? 'PUT' : 'DELETE' }),
@@ -224,26 +234,66 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
   }, [notesBase, viewing]);
 
   useEffect(() => {
-    if (!viewing || !isStudent) return;
+    if (!viewing) {
+      setObscured(false);
+      return;
+    }
+    let captureTimer: number | undefined;
+    const triggerCaptureHide = () => {
+      setObscured(true);
+      if (captureTimer) window.clearTimeout(captureTimer);
+      captureTimer = window.setTimeout(() => {
+        if (!document.hidden && document.hasFocus()) setObscured(false);
+      }, 1500);
+    };
+    const updateVisibility = () => setObscured(document.hidden || !document.hasFocus());
+    const hideForPrint = () => setObscured(true);
+    const restoreAfterPrint = () => setObscured(false);
     const preventRestrictedShortcuts = (event: KeyboardEvent) => {
-      if (event.ctrlKey && ['p', 's'].includes(event.key.toLowerCase())) {
+      const key = event.key.toLowerCase();
+      const isPrintScreen = key === 'printscreen' || event.code === 'PrintScreen';
+      const isScreenshotCombo = (event.ctrlKey || event.metaKey) && event.shiftKey && ['s', '3', '4', '5'].includes(key);
+      const isRestrictedCombo = (event.ctrlKey || event.metaKey) && ['p', 's', 'c', 'x', 'u'].includes(key);
+      const isDevTools = event.key === 'F12' || ((event.ctrlKey || event.metaKey) && event.shiftKey && ['i', 'j', 'c'].includes(key));
+      if (isPrintScreen || isScreenshotCombo) {
+        event.preventDefault();
+        event.stopPropagation();
+        triggerCaptureHide();
+        if (isPrintScreen && navigator.clipboard?.writeText) void navigator.clipboard.writeText('').catch(() => undefined);
+      } else if (isRestrictedCombo || isDevTools) {
         event.preventDefault();
         event.stopPropagation();
       }
     };
+    updateVisibility();
+    document.addEventListener('visibilitychange', updateVisibility);
+    window.addEventListener('blur', updateVisibility);
+    window.addEventListener('focus', updateVisibility);
+    window.addEventListener('beforeprint', hideForPrint);
+    window.addEventListener('afterprint', restoreAfterPrint);
     window.addEventListener('keydown', preventRestrictedShortcuts, true);
-    return () => window.removeEventListener('keydown', preventRestrictedShortcuts, true);
-  }, [viewing, isStudent]);
+    window.addEventListener('keyup', preventRestrictedShortcuts, true);
+    return () => {
+      if (captureTimer) window.clearTimeout(captureTimer);
+      document.removeEventListener('visibilitychange', updateVisibility);
+      window.removeEventListener('blur', updateVisibility);
+      window.removeEventListener('focus', updateVisibility);
+      window.removeEventListener('beforeprint', hideForPrint);
+      window.removeEventListener('afterprint', restoreAfterPrint);
+      window.removeEventListener('keydown', preventRestrictedShortcuts, true);
+      window.removeEventListener('keyup', preventRestrictedShortcuts, true);
+    };
+  }, [viewing]);
 
   const notesList = notes.data?.notes ?? [];
   const subjects = [...new Set(notesList.map((note) => note.subject))].sort();
-  const canManage = (note: Note) => role === 'ORG_ADMIN' || role === 'SUPER_ADMIN' || note.author.id === user?.id;
+  const canManage = (note: Note) => role === 'ORG_ADMIN' || isPlatformRole(role) || note.author.id === user?.id;
   const isSaving = createMutation.isPending || updateMutation.isPending;
   const currentDashboard = embeddedCourseId
     ? role === 'TUTOR'
       ? `/tutor/courses/${encodeURIComponent(embeddedCourseId)}?tab=materials`
       : `/student/courses/${encodeURIComponent(embeddedCourseId)}/materials`
-    : role === 'ORG_ADMIN' ? '/org-admin' : role === 'TUTOR' ? '/tutor' : role === 'SUPER_ADMIN' ? '/super-admin/organizations' : '/student/courses';
+    : role === 'ORG_ADMIN' ? '/org-admin' : role === 'TUTOR' ? '/tutor' : isPlatformRole(role) ? '/super-admin/organizations' : '/student/courses';
   const listQuery = new URLSearchParams();
   for (const key of ['search', 'subject', 'courseId', 'saved']) {
     const value = searchParams.get(key);
@@ -328,8 +378,8 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
             <Field label="Subject / category" value={draft.subject} onChange={(event) => setDraft((value) => ({ ...value, subject: event.target.value }))} required maxLength={100} />
           </div>
           <label className="field"><span>Description (optional)</span><textarea className="input textarea" value={draft.description} onChange={(event) => setDraft((value) => ({ ...value, description: event.target.value }))} maxLength={10000} />{fieldErrors.description && <span className="field-error" role="alert">{fieldErrors.description}</span>}</label>
-          {!embeddedCourseId && (role === 'ORG_ADMIN' || role === 'TUTOR' || role === 'SUPER_ADMIN') && <label className="field"><span>Optional course</span><select className="input" aria-invalid={Boolean(fieldErrors.courseId)} value={draft.courseId} onChange={(event) => setDraft((value) => ({ ...value, courseId: event.target.value }))}><option value="">Not linked to a course</option>{(courseOptions.data?.courses ?? []).map((course) => <option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}</select>{fieldErrors.courseId && <span className="field-error" role="alert">{fieldErrors.courseId}</span>}</label>}
-          {(role === 'ORG_ADMIN' || role === 'TUTOR' || role === 'SUPER_ADMIN') && <label className="field checkbox-field"><input type="checkbox" checked={draft.freePreview} onChange={(event) => setDraft((value) => ({ ...value, freePreview: event.target.checked }))} /><span>Free preview (accessible without a subscription)</span></label>}
+          {!embeddedCourseId && (role === 'ORG_ADMIN' || role === 'TUTOR' || isPlatformRole(role)) && <label className="field"><span>Optional course</span><select className="input" aria-invalid={Boolean(fieldErrors.courseId)} value={draft.courseId} onChange={(event) => setDraft((value) => ({ ...value, courseId: event.target.value }))}><option value="">Not linked to a course</option>{(courseOptions.data?.courses ?? []).map((course) => <option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}</select>{fieldErrors.courseId && <span className="field-error" role="alert">{fieldErrors.courseId}</span>}</label>}
+          {(role === 'ORG_ADMIN' || role === 'TUTOR' || isPlatformRole(role)) && <label className="field checkbox-field"><input type="checkbox" checked={draft.freePreview} onChange={(event) => setDraft((value) => ({ ...value, freePreview: event.target.checked }))} /><span>Free preview (accessible without a subscription)</span></label>}
           {!editing && <label className="field"><span>Optional attachment (PDF, PNG, JPG, WEBP · maximum 20 MB)</span><input className="input file-input" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setAttachment(event.target.files?.[0] ?? null)} /></label>}
           {editing && <p className="muted">To replace an attachment, create a new note with the updated file.</p>}
           {errorMessage && <p className="notice notice-error" role="alert">{errorMessage}</p>}
@@ -360,10 +410,9 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
             <p className="note-author">By {note.author.name}{note.originalName ? ` · ${note.originalName}` : ''}</p>
             <div className="course-actions">
               {isStudent && note.locked
-                ? <Link className="button" to="/student/payments">Pay My Fee</Link>
+                ? <Link className="button" to={note.course?.id ? `/student/payments?courseId=${encodeURIComponent(note.course.id)}` : '/student/payments'}>Pay My Fee</Link>
                 : <Button variant="secondary" onClick={() => { setErrorMessage(''); setSearchParams((current) => { const next = new URLSearchParams(current); next.set('view', note.id); return next; }); }}>{isStudent ? 'View study material' : 'View'}</Button>}
               {isStudent && !note.locked && <Button variant="secondary" disabled={savedMutation.isPending} onClick={() => savedMutation.mutate({ note, save: !note.saved })}>{note.saved ? 'Remove from My List' : 'Save to My List'}</Button>}
-              {!isStudent && note.originalName && <Button variant="secondary" disabled={downloadMutation.isPending} onClick={() => downloadMutation.mutate(note)}>Download</Button>}
               {!isStudent && canManage(note) && <>
                 <Button variant="secondary" onClick={() => {
                   const values = { title: note.title, subject: note.subject, description: note.description ?? '', courseId: note.course?.id ?? '', freePreview: Boolean(note.freePreview) };
@@ -379,16 +428,18 @@ export function NotesPage({ embeddedCourseId, apiPrefix = '' }: { embeddedCourse
             </div>
           </article>
         ))}</div>}
-        {viewing && <div className="viewer-backdrop" onContextMenu={isStudent ? (event) => event.preventDefault() : undefined} onDragStart={isStudent ? (event) => event.preventDefault() : undefined} onSelect={(event) => { if (isStudent) event.preventDefault(); }}>
-          <section className={`note-viewer card ${isStudent ? 'student-viewer' : ''}`} role="dialog" aria-modal="true" aria-labelledby="note-view-title">
+        {viewing && <div className="viewer-backdrop" onContextMenu={(event) => event.preventDefault()} onCopy={(event) => event.preventDefault()} onCut={(event) => event.preventDefault()} onDragStart={(event) => event.preventDefault()} onSelect={(event) => event.preventDefault()}>
+          <section className="note-viewer card student-viewer" role="dialog" aria-modal="true" aria-labelledby="note-view-title">
             <div className="viewer-header"><PageHeader title={viewState.note?.title ?? viewing.title} backTo={noteListRoute} breadcrumbs={[canCreate ? 'Publish Study Materials' : 'Study Materials', viewing.title]} onBack={() => setSearchParams((current) => { const next = new URLSearchParams(current); next.delete('view'); return next; }, { replace: true })} /><Button variant="secondary" onClick={() => setSearchParams((current) => { const next = new URLSearchParams(current); next.delete('view'); return next; }, { replace: true })}>Close</Button></div>
             {viewState.loading && <p className="loading">Opening note…</p>}
             {viewState.error && <p className="notice notice-error" role="alert">{viewState.error}</p>}
-            {viewState.note && <div className="protected-text"><p>{viewState.note.description}</p>{isStudent && <Watermark />}</div>}
-            {viewState.blob?.type === 'application/pdf' && <ProtectedPdfViewer blob={viewState.blob} watermark={`${user?.name ?? 'Student'} · ${user?.studentId ?? ''}`} />}
-            {viewState.blob?.type.startsWith('image/') && <ProtectedImage blob={viewState.blob} />}
+            {viewState.note && (obscured
+              ? <div className="secure-document-obscured" role="status">Study material hidden while this window is inactive or capture is attempted.</div>
+              : <div className="protected-text"><p>{viewState.note.description}</p><Watermark /></div>)}
+            {viewState.blob?.type === 'application/pdf' && <ProtectedPdfViewer blob={viewState.blob} obscured={obscured} watermark={[user?.name ?? 'User', user?.studentId ?? user?.email ?? user?.role ?? ''].filter(Boolean).join(' · ')} />}
+            {viewState.blob?.type.startsWith('image/') && <ProtectedImage blob={viewState.blob} obscured={obscured} />}
             {viewState.blob && !viewState.blob.type.startsWith('image/') && viewState.blob.type !== 'application/pdf' && <p className="notice notice-error">This file type cannot be shown in the viewer.</p>}
-            {isStudent && <p className="viewer-disclaimer">Watermark and viewer controls are deterrents only. Browsers cannot fully prevent screenshots or saving content.</p>}
+            <p className="viewer-disclaimer">Downloads are disabled. Watermark and viewer controls are deterrents only; browsers cannot fully prevent OS-level screenshots or screen recording.</p>
           </section>
         </div>}
         {pendingDelete && <ConfirmDialog

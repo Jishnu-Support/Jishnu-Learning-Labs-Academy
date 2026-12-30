@@ -1,4 +1,5 @@
 import type { Request, RequestHandler } from 'express';
+import { z } from 'zod';
 import { ExpertSessionStatus } from '@prisma/client';
 import { getOrganizationId } from '../../middleware/authenticate.js';
 import { HttpError } from '../../utils/http-error.js';
@@ -71,6 +72,15 @@ export const attendees: RequestHandler = async (req, res) => {
 export const markAttendance: RequestHandler = async (req, res) => {
   const input = attendanceMarkSchema.parse(req.body);
   res.json({ data: { attendance: await service.markAttendance(actor(req), param(req, 'sessionId'), param(req, 'studentId'), input.status) } });
+};
+
+const bulkAttendanceSchema = attendanceMarkSchema.extend({
+  studentIds: z.array(z.string().min(1)).min(1),
+});
+
+export const bulkMarkAttendance: RequestHandler = async (req, res) => {
+  const input = bulkAttendanceSchema.parse(req.body);
+  res.json({ data: await service.bulkMarkAttendance(actor(req), param(req, 'sessionId'), input.studentIds, input.status) });
 };
 
 export const studentAttendance: RequestHandler = async (req, res) => {

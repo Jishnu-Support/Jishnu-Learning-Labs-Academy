@@ -350,3 +350,24 @@ export const practiceHistory: RequestHandler = async (req, res) => {
   const filters = practiceSetListQuerySchema.parse(req.query);
   res.json({ data: { sessions: await service.practiceHistory(actor(req), filters.courseId) } });
 };
+
+export const aiEvaluateAttempt: RequestHandler = async (req, res) => {
+  const result = await service.aiEvaluateAttemptAnswers(actor(req), param(req, 'attemptId'));
+  res.json({ data: result });
+};
+
+export const overrideAnswerScore: RequestHandler = async (req, res) => {
+  const score = Number(req.body?.score);
+  const result = await service.overrideAttemptAnswerScore(
+    actor(req),
+    param(req, 'attemptId'),
+    param(req, 'answerId'),
+    score,
+  );
+  res.json({ data: result });
+};
+
+export const recommendedPractice: RequestHandler = async (req, res) => {
+  const courseId = typeof req.query.courseId === 'string' && req.query.courseId.trim() ? req.query.courseId.trim() : undefined;
+  res.json({ data: await service.getRecommendedPracticeForStudent(req.auth!.organizationId!, req.auth!.userId, courseId) });
+};

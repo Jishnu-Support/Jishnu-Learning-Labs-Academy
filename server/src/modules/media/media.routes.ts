@@ -49,7 +49,7 @@ mediaRouter.post('/:mediaId/cancel', validateParams(mediaIdSchema), controller.c
 mediaRouter.delete('/:mediaId', validateParams(mediaIdSchema), controller.remove);
 
 export const superAdminMediaRouter = Router({ mergeParams: true });
-superAdminMediaRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN), selectActiveOrganizationForSuperAdmin);
+superAdminMediaRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN), selectActiveOrganizationForSuperAdmin);
 superAdminMediaRouter.get('/:mediaId/key', validateParams(mediaIdSchema), controller.key);
 superAdminMediaRouter.get('/limits', controller.limits);
 superAdminMediaRouter.get('/courses', controller.courses);

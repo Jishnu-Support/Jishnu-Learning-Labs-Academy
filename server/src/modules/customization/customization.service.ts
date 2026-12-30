@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import {
   CourseAdvertisementStatus,
   CustomizationStatus,
@@ -52,7 +53,7 @@ function organizationScope(actor: Actor, requestedOrganizationId?: string): stri
     if (!actor.organizationId) throw new HttpError(403, 'Organization-scoped account required');
     return actor.organizationId;
   }
-  if (actor.role !== Role.SUPER_ADMIN) throw new HttpError(403, 'Administrator access required');
+  if (!isPlatformRole(actor.role)) throw new HttpError(403, 'Administrator access required');
   return requestedOrganizationId ?? null;
 }
 
@@ -248,7 +249,7 @@ export async function upsertAdvertisement(
 ) {
   const scope = organizationScope(actor, organizationId);
   await assertOrganizationActorCourse(actor, scope, input.courseId);
-  if (actor.role === Role.SUPER_ADMIN && !scope) {
+  if (isPlatformRole(actor.role) && !scope) {
     const course = await prisma.course.findUnique({
       where: { id: input.courseId },
       select: { organizationId: true },

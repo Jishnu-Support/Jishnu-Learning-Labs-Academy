@@ -6,7 +6,9 @@ import { HttpError } from '../../utils/http-error.js';
 import { verifyAccessToken } from '../../utils/tokens.js';
 import { registrationFilesByField } from '../students/registration-documents.upload.js';
 import { registrationDocumentFields, type RegistrationDocumentField } from '../students/registration-documents.service.js';
+import { getOrganizationId } from '../../middleware/authenticate.js';
 import * as authService from './auth.service.js';
+import * as registrationLinksService from './registration-links.service.js';
 import { registrationCoursesQuerySchema, registrationOptionsQuerySchema, registrationStatusSchema } from './auth.schemas.js';
 
 const accessCookie = 'accessToken';
@@ -161,6 +163,10 @@ export const orgAdminLogin: RequestHandler = async (req, res) => {
   loginResponse(res, await authService.loginOrgAdmin(req.body, requestMeta(req)));
 };
 
+export const companyPartnerLogin: RequestHandler = async (req, res) => {
+  loginResponse(res, await authService.loginCompanyPartner(req.body, requestMeta(req)));
+};
+
 export const tutorLogin: RequestHandler = async (req, res) => {
   loginResponse(res, await authService.loginTutor(req.body, requestMeta(req)));
 };
@@ -233,4 +239,132 @@ export const changePassword: RequestHandler = async (req, res) => {
     req.body.newPassword,
   );
   res.json({ data: { message: 'Your password has been changed' } });
+};
+
+export const registerIndividualTutor: RequestHandler = async (req, res) => {
+  const result = await authService.registerIndividualTutor(req.body);
+  res.status(201).json({ data: result });
+};
+
+export const resolveInvite: RequestHandler = async (req, res) => {
+  const invite = await registrationLinksService.resolvePublicInvite(req.params.token as string);
+  res.json({
+    data: {
+      invite: {
+        targetRole: invite.targetRole,
+        organization: {
+          id: invite.organization.id,
+          name: invite.organization.name,
+          code: invite.organization.code,
+        },
+        tutor: invite.tutorProfile
+          ? {
+            id: invite.tutorProfile.id,
+            tutorId: invite.tutorProfile.tutorId,
+            name: invite.tutorProfile.user.name,
+            referralCode: invite.tutorProfile.referralCode,
+          }
+          : null,
+      },
+    },
+  });
+};
+
+export const createInvite: RequestHandler = async (req, res) => {
+  const invite = await registrationLinksService.createRegistrationInvite({
+    actorId: req.auth!.userId,
+    actorRole: req.auth!.role,
+    organizationId: getOrganizationId(req),
+    targetRole: req.body.targetRole,
+    maxUses: req.body.maxUses,
+    expiresInDays: req.body.expiresInDays,
+  });
+  res.status(201).json({ data: { invite } });
+};
+
+export const listInvites: RequestHandler = async (req, res) => {
+  const result = await registrationLinksService.listRegistrationInvites({
+    actorId: req.auth!.userId,
+    actorRole: req.auth!.role,
+    organizationId: getOrganizationId(req),
+  });
+  res.json({ data: result });
+};
+
+export const revokeInvite: RequestHandler = async (req, res) => {
+  const invite = await registrationLinksService.revokeRegistrationInvite({
+    inviteId: req.params.inviteId as string,
+    actorId: req.auth!.userId,
+    actorRole: req.auth!.role,
+    organizationId: getOrganizationId(req),
+  });
+  res.json({ data: { invite } });
+};
+
+export const listTutorOrgLinks: RequestHandler = async (req, res) => {
+  const links = await registrationLinksService.listTutorOrganizationLinks(req.auth!.userId);
+  res.json({ data: { links } });
+};
+
+export const requestTutorOrgLink: RequestHandler = async (req, res) => {
+  const link = await registrationLinksService.requestTutorOrganizationLink({
+    tutorUserId: req.auth!.userId,
+    organizationId: req.body.organizationId,
+    organizationCode: req.body.organizationCode,
+    inviteToken: req.body.inviteToken,
+  });
+  res.status(201).json({ data: { link } });
+};
+
+export const activateTutorOrgLink: RequestHandler = async (req, res) => {
+  await registrationLinksService.activateTutorOrganizationLink(
+    req.auth!.userId,
+    req.params.linkId as string,
+  );
+  const credentials = await authService.issueCredentialsForUser(req.auth!.userId, requestMeta(req));
+  loginResponse(res, credentials);
+};
+
+export const listOrgTutorLinks: RequestHandler = async (req, res) => {
+  const links = await registrationLinksService.listOrgTutorLinks(getOrganizationId(req));
+  res.json({ data: { links } });
+};
+
+export const approveOrgTutorLink: RequestHandler = async (req, res) => {
+  const link = await registrationLinksService.decideOrgTutorLink({
+    organizationId: getOrganizationId(req),
+    linkId: req.params.linkId as string,
+    actorId: req.auth!.userId,
+    approve: true,
+  });
+  res.json({ data: { link } });
+};
+
+export const rejectOrgTutorLink: RequestHandler = async (req, res) => {
+  const link = await registrationLinksService.decideOrgTutorLink({
+    organizationId: getOrganizationId(req),
+    linkId: req.params.linkId as string,
+    actorId: req.auth!.userId,
+    approve: false,
+  });
+  res.json({ data: { link } });
+};
+
+export const registerStudentByTutor: RequestHandler = async (req, res) => {
+  const organizationId = getOrganizationId(req);
+  const files = req.files as Partial<Record<string, Express.Multer.File[]>> | undefined;
+  const registration = await authService.registerStudentByTutor(
+    organizationId,
+    req.auth!.userId,
+    {
+      ...req.body,
+      registrationDocuments: Object.fromEntries(
+        Object.entries(files ?? {})
+          .filter(([field, items]) => field !== 'receipt' && items?.[0])
+          .map(([field, items]) => [field, items![0]!]),
+      ),
+      receipt: files?.receipt?.[0],
+    },
+  );
+  res.status(201).json({ data: registration });
 };

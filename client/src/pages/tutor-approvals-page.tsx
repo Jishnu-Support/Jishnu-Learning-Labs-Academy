@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button } from '../components/ui/button';
 import { PageHeader } from '../components/page-header';
+import { PortalSidebar } from '../components/portal-sidebar';
 import { api, ApiError } from '../lib/api';
 
 type Registration = {
@@ -50,7 +51,9 @@ export function TutorApprovalsPage() {
   if (query.error) return <p className="notice notice-error">{query.error instanceof ApiError ? query.error.message : 'Could not load registrations.'}</p>;
   const registrations = query.data?.registrations ?? [];
   return (
-    <section>
+    <div className="portal-layout">
+      <PortalSidebar role="ORG_ADMIN" />
+      <section className="portal-content">
       <p className="eyebrow">ORG ADMIN PORTAL</p>
       <PageHeader title="Tutor registrations" backTo="/org-admin" breadcrumbs={['Dashboard', 'Tutor Registrations']} />
       <p className="muted">Review Tutor registrations in your organization. Identification numbers are shown masked.</p>
@@ -96,6 +99,7 @@ export function TutorApprovalsPage() {
           </section>
         </div>
       )}
-    </section>
+      </section>
+    </div>
   );
 }

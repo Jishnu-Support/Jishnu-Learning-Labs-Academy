@@ -6,6 +6,12 @@ import { CreateOrganizationPage } from './create-organization-page';
 
 const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }));
 
+vi.mock('../auth/auth-context', () => ({
+  useAuth: () => ({
+    user: { id: 'sa-1', role: 'SUPER_ADMIN', name: 'Super Admin', email: 'sa@jishnu.local', organizationId: null },
+  }),
+}));
+
 vi.mock('../lib/api', () => ({
   ApiError: class ApiError extends Error {
     status: number;

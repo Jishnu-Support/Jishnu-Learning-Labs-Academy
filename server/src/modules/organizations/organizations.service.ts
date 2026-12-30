@@ -25,23 +25,26 @@ const organizationFields = {
   registrationNumber: true,
   website: true,
   status: true,
+  isDefault: true,
   rejectionReason: true,
   code: true,
   createdAt: true,
 } as const;
 
-function makeCode(name: string): string {
-  const slug = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
-  return `${slug || 'organization'}-${randomBytes(6).toString('hex')}`;
+function makeBaseSlug(name: string): string {
+  return name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'organization';
 }
 
 async function uniqueCode(tx: PrismaTypes.TransactionClient, name: string): Promise<string> {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const code = makeCode(name);
-    if (!(await tx.organization.findUnique({ where: { code }, select: { id: true } }))) return code;
+  const base = makeBaseSlug(name);
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    const code = attempt === 0 ? base : `${base}-${attempt + 1}`;
+    if (!(await tx.organization.findFirst({ where: { code: { equals: code, mode: 'insensitive' } }, select: { id: true } }))) {
+      return code;
+    }
   }
-  throw new HttpError(503, 'Unable to generate an organization code. Please try again.');
+  return `${base}-${randomBytes(2).toString('hex')}`;
 }
 
 async function createOrganizationCourses(
@@ -208,10 +211,34 @@ export async function createOrganizationBySuperAdmin(input: SuperAdminCreateOrga
 }
 
 export async function register(input: RegistrationInput, requireApproval = env.REQUIRE_ORG_APPROVAL) {
+  if (input.makeDefault && requireApproval) {
+    throw new HttpError(400, 'Pending organizations cannot be set as default before approval');
+  }
   const adminPasswordHash = await bcrypt.hash(input.password, 12);
   try {
     return await prisma.$transaction(async (tx) => {
-      const code = requireApproval ? null : await uniqueCode(tx, input.organizationName);
+      if (input.makeDefault) {
+        const existingDefault = await tx.organization.findFirst({
+          where: { isDefault: true },
+          select: { id: true },
+        });
+        if (existingDefault) {
+          throw new HttpError(409, 'A default organization already exists. Ask a Super Admin to change it.');
+        }
+      }
+      let code: string | null = null;
+      if (!requireApproval) {
+        if (input.organizationCode) {
+          const existingCode = await tx.organization.findFirst({
+            where: { code: { equals: input.organizationCode, mode: 'insensitive' } },
+            select: { id: true },
+          });
+          if (existingCode) throw new HttpError(409, 'This organization code is already in use. Choose another code.');
+          code = input.organizationCode.toLowerCase();
+        } else {
+          code = await uniqueCode(tx, input.organizationName);
+        }
+      }
       const organization = await tx.organization.create({
         data: {
           name: input.organizationName,
@@ -226,6 +253,7 @@ export async function register(input: RegistrationInput, requireApproval = env.R
           registrationNumber: input.registrationNumber || null,
           website: input.website || null,
           status: requireApproval ? OrganizationStatus.PENDING : OrganizationStatus.ACTIVE,
+          isDefault: Boolean(input.makeDefault && !requireApproval),
           pendingAdminPasswordHash: requireApproval ? adminPasswordHash : null,
         },
         select: organizationFields,
@@ -300,6 +328,8 @@ export async function listOrganizations(search?: string) {
       city: true,
       country: true,
       status: true,
+      code: true,
+      isDefault: true,
       isPlatformOwner: true,
       createdAt: true,
       _count: { select: { courses: true } },
@@ -327,6 +357,85 @@ export async function listOrganizations(search?: string) {
     },
     tutorRating: ratingByOrganization.get(organization.id) ?? { averageRating: null, reviewCount: 0 },
   }));
+}
+
+export async function listPublicOrganizations() {
+  const organizations = await prisma.organization.findMany({
+    where: {
+      status: OrganizationStatus.ACTIVE,
+      isSystem: false,
+      code: { not: null },
+    },
+    orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+    select: {
+      id: true,
+      name: true,
+      code: true,
+      isDefault: true,
+    },
+  });
+  const defaultOrganization = organizations.find((organization) => organization.isDefault) ?? null;
+  return { organizations, defaultOrganization };
+}
+
+export async function setDefaultOrganization(organizationId: string, actorId: string) {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const organization = await tx.organization.findUnique({
+        where: { id: organizationId },
+        select: { id: true, name: true, code: true, status: true, isDefault: true, isSystem: true },
+      });
+      if (!organization) throw new HttpError(404, 'Organization not found');
+      if (organization.isSystem) throw new HttpError(403, 'System organizations cannot be set as default');
+      if (organization.status !== OrganizationStatus.ACTIVE) {
+        throw new HttpError(400, 'Only active organizations can be set as the default organization');
+      }
+      if (organization.isDefault) return organization;
+
+      const previousDefault = await tx.organization.findFirst({
+        where: { isDefault: true },
+        select: { id: true, name: true },
+      });
+      if (previousDefault) {
+        await tx.organization.update({
+          where: { id: previousDefault.id },
+          data: { isDefault: false },
+        });
+        await tx.auditLog.create({
+          data: {
+            organizationId: previousDefault.id,
+            actorId,
+            action: 'DEFAULT_ORGANIZATION_UNSET',
+            targetType: 'Organization',
+            targetId: previousDefault.id,
+            metadata: { newDefaultOrganizationId: organization.id },
+          },
+        });
+      }
+
+      const updated = await tx.organization.update({
+        where: { id: organizationId },
+        data: { isDefault: true },
+        select: { id: true, name: true, code: true, isDefault: true },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId,
+          actorId,
+          action: 'DEFAULT_ORGANIZATION_SET',
+          targetType: 'Organization',
+          targetId: organizationId,
+          metadata: { previousDefaultOrganizationId: previousDefault?.id ?? null },
+        },
+      });
+      return updated;
+    }, { isolationLevel: 'Serializable' });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && (error.code === 'P2002' || error.code === 'P2034')) {
+      throw new HttpError(409, 'Another default organization was set at the same time. Refresh and try again.');
+    }
+    throw error;
+  }
 }
 
 export async function getPublicBrand(orgCode?: string) {

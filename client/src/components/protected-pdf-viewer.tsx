@@ -19,10 +19,10 @@ function PdfPage({ page, onRenderError }: { page: PDFPageProxy; onRenderError: (
     });
     return () => task.cancel();
   }, [onRenderError, page]);
-  return <canvas ref={canvasRef} />;
+  return <canvas ref={canvasRef} draggable={false} onContextMenu={(event) => event.preventDefault()} />;
 }
 
-export function ProtectedPdfViewer({ blob, watermark }: { blob: Blob; watermark: string }) {
+export function ProtectedPdfViewer({ blob, watermark, obscured = false }: { blob: Blob; watermark: string; obscured?: boolean }) {
   const [pages, setPages] = useState<PDFPageProxy[]>([]);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -48,7 +48,10 @@ export function ProtectedPdfViewer({ blob, watermark }: { blob: Blob; watermark:
   const handleRenderError = useCallback(() => setError('A page in this PDF could not be rendered.'), []);
   if (error) return <p className="notice notice-error" role="alert">{error}</p>;
   if (!pages.length) return <p className="loading">Preparing document viewer…</p>;
-  return <div className="pdf-pages">{pages.map((page, index) => (
+  if (obscured) {
+    return <div className="secure-document-obscured" role="status">Study material hidden while this window is inactive or capture is attempted.</div>;
+  }
+  return <div className="pdf-pages" onContextMenu={(event) => event.preventDefault()} onCopy={(event) => event.preventDefault()} onCut={(event) => event.preventDefault()} onDragStart={(event) => event.preventDefault()}>{pages.map((page, index) => (
     <div className="protected-page" key={index + 1}>
       <PdfPage page={page} onRenderError={handleRenderError} />
       <div className="page-watermark" aria-hidden="true">{Array.from({ length: 9 }, (_, markIndex) => <span key={markIndex}>{watermark}</span>)}</div>

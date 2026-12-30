@@ -4,6 +4,7 @@ import { emailSchema, organizationCodeSchema, phoneSchema } from '../../utils/va
 
 export const organizationRegistrationSchema = z.object({
   organizationName: z.string().trim().min(2).max(160),
+  organizationCode: organizationCodeSchema.optional().or(z.literal('')).transform((value) => value || undefined),
   organizationHeadName: z.string().trim().min(2).max(120),
   contactNumber: phoneSchema,
   email: emailSchema,
@@ -14,6 +15,7 @@ export const organizationRegistrationSchema = z.object({
   registrationNumber: z.string().trim().max(120).optional(),
   website: z.string().trim().url().max(255).optional().or(z.literal('')).transform((value) => value || undefined),
   password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+  makeDefault: z.boolean().optional().default(false),
 });
 
 export const superAdminCreateOrganizationSchema = z.object({
@@ -51,6 +53,7 @@ export const publicBrandQuerySchema = z.object({
 });
 
 export const platformOwnerActionSchema = z.object({}).strict();
+export const defaultOrganizationActionSchema = z.object({}).strict();
 
 export const rejectionSchema = z.object({
   reason: z.string().trim().min(1, 'Provide a rejection reason').max(1000),

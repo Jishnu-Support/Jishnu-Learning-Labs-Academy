@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import {
   AssessmentAttemptStatus, AssessmentStatus, EnrollmentStatus, PracticeQuestionImportStatus, PracticeSessionStatus,
   AssessmentKind, AssessmentUnlockMode, FinalReviewUnlockMode,
@@ -22,6 +23,7 @@ import {
   generatedAssessmentQuestionSchema, importedQuestionDraftSchema, questionSchema,
 } from './learning.schemas.js';
 import { extractPracticeQuestionDrafts, safeQuestionImportFileName } from './question-import-extraction.service.js';
+import { evaluateDescriptiveAnswer, evaluateDescriptiveAnswerWithAI } from './ai-evaluator.service.js';
 
 type Actor = { organizationId: string; userId: string; role: Role };
 type QuestionInput = {
@@ -60,7 +62,7 @@ type SnapshotQuestion = {
 };
 
 function assertTeacher(actor: Actor) {
-  if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.TUTOR && actor.role !== Role.SUPER_ADMIN) {
+  if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.TUTOR && !isPlatformRole(actor.role)) {
     throw new HttpError(403, 'You do not have permission to manage learning content');
   }
 }
@@ -355,9 +357,21 @@ function grade(question: SnapshotQuestion, submitted: unknown): number {
     const b = Array.isArray(submitted) ? submitted.map(normalize).sort() : [];
     return a.length === b.length && a.every((value, index) => value === b[index]) ? question.marks : 0;
   }
-  if (question.type === QuestionType.SHORT_ANSWER || question.type === QuestionType.SCENARIO ||
+  if (question.type === QuestionType.SHORT_ANSWER || question.type === QuestionType.ONE_WORD ||
+      question.type === QuestionType.TWO_WORD || question.type === QuestionType.SCENARIO ||
       question.type === QuestionType.PRACTICAL_APPLICATION) {
     return acceptedList(expected).some((value) => normalize(value) === normalize(submitted)) ? question.marks : 0;
+  }
+  if (question.type === QuestionType.DESCRIPTIVE) {
+    const result = evaluateDescriptiveAnswer({
+      prompt: question.prompt,
+      rubric: (question as { rubric?: string | null }).rubric ?? null,
+      expectedAnswer: expected,
+      studentAnswer: submitted,
+      maxMarks: question.marks,
+      maxWords: (question as { maxWords?: number | null }).maxWords ?? null,
+    });
+    return result.aiScore;
   }
   return normalize(expected) === normalize(submitted) ? question.marks : 0;
 }
@@ -382,6 +396,8 @@ function questionData(input: QuestionInput, organizationId: string, createdById:
     correctAnswer: json(input.correctAnswer),
     topic: input.topic,
     difficulty: input.difficulty,
+    rubric: (input as { rubric?: string | null }).rubric ?? null,
+    maxWords: (input as { maxWords?: number | null }).maxWords ?? null,
     marks: input.marks,
     explanation: input.explanation ?? null,
     published: input.published ?? true,
@@ -1155,15 +1171,13 @@ async function isAssessmentUnlocked(
   });
   for (const prerequisite of prerequisites) {
     const prerequisiteProgress = await getAssessmentProgress(organizationId, courseId, studentId, prerequisite.id);
-    if (!prerequisiteProgress?.completed) return false;
-    if (prerequisite.unlockMode === AssessmentUnlockMode.PASS) {
-      const required = prerequisite.passingPercentage > 0
-        ? prerequisite.passingPercentage
-        : prerequisite.totalMarks > 0
-          ? Math.ceil((prerequisite.passMark / prerequisite.totalMarks) * 100)
-          : 100;
-      if (!prerequisiteProgress.passed || (prerequisiteProgress.bestPercentage ?? 0) < required) return false;
-    }
+    if (!prerequisiteProgress?.completed || !prerequisiteProgress.passed) return false;
+    const required = prerequisite.passingPercentage > 0
+      ? prerequisite.passingPercentage
+      : prerequisite.totalMarks > 0
+        ? Math.ceil((prerequisite.passMark / prerequisite.totalMarks) * 100)
+        : 100;
+    if ((prerequisiteProgress.bestPercentage ?? 0) < required) return false;
   }
   return true;
 }
@@ -2194,34 +2208,38 @@ export async function studentAssessments(actor: Actor, courseId?: string, includ
       attempts: { where: { organizationId: actor.organizationId, studentId: actor.userId }, select: { id: true, status: true, startedAt: true, submittedAt: true, score: true, percentage: true, passed: true }, orderBy: { startedAt: 'desc' } },
     },
     orderBy: [{ opensAt: 'asc' }, { createdAt: 'desc' }],
-  }).then(async (items) => Promise.all(items.map(async (item) => ({
-    ...item,
-    progressionLocked: !(await isAssessmentUnlocked(
-      actor.organizationId,
-      item.course.id,
-      actor.userId,
-      item,
-    )),
-    locked: !await canAccessContent({
-      organizationId: actor.organizationId,
-      userId: actor.userId,
-      role: actor.role,
-      courseId: item.course.id,
-      published: true,
-    }),
-    attempts: item.attempts.map((attempt) => ({
-      ...attempt,
-      score: includeSubmittedScores && attempt.status !== AssessmentAttemptStatus.IN_PROGRESS
-        ? attempt.score
-        : item.resultReleaseMode === ResultReleaseMode.IMMEDIATE || item.resultsReleasedAt ? attempt.score : null,
-      percentage: includeSubmittedScores && attempt.status !== AssessmentAttemptStatus.IN_PROGRESS
-        ? attempt.percentage
-        : item.resultReleaseMode === ResultReleaseMode.IMMEDIATE || item.resultsReleasedAt ? attempt.percentage : null,
-    })),
-    availability: item.status === AssessmentStatus.CLOSED || (item.closesAt && item.closesAt < now)
-      ? 'CLOSED'
-      : item.opensAt && item.opensAt > now ? 'UPCOMING' : 'OPEN',
-  }))));
+  }).then(async (items) => Promise.all(items.map(async (item) => {
+    const hasPassed = item.attempts.some((attempt) => attempt.passed === true);
+    return {
+      ...item,
+      maxAttempts: hasPassed ? item.maxAttempts : Math.max(item.maxAttempts, 5),
+      progressionLocked: !(await isAssessmentUnlocked(
+        actor.organizationId,
+        item.course.id,
+        actor.userId,
+        item,
+      )),
+      locked: !await canAccessContent({
+        organizationId: actor.organizationId,
+        userId: actor.userId,
+        role: actor.role,
+        courseId: item.course.id,
+        published: true,
+      }),
+      attempts: item.attempts.map((attempt) => ({
+        ...attempt,
+        score: includeSubmittedScores && attempt.status !== AssessmentAttemptStatus.IN_PROGRESS
+          ? attempt.score
+          : item.resultReleaseMode === ResultReleaseMode.IMMEDIATE || item.resultsReleasedAt ? attempt.score : null,
+        percentage: includeSubmittedScores && attempt.status !== AssessmentAttemptStatus.IN_PROGRESS
+          ? attempt.percentage
+          : item.resultReleaseMode === ResultReleaseMode.IMMEDIATE || item.resultsReleasedAt ? attempt.percentage : null,
+      })),
+      availability: item.status === AssessmentStatus.CLOSED || (item.closesAt && item.closesAt < now)
+        ? 'CLOSED'
+        : item.opensAt && item.opensAt > now ? 'UPCOMING' : 'OPEN',
+    };
+  })));
 }
 
 export async function studentCourseAssessments(
@@ -2441,6 +2459,7 @@ async function submitAttempt(organizationId: string, attemptId: string, status: 
       where: { id: attempt.id },
       data: { status, activeKey: null, submittedAt: new Date(), score, percentage, passed: score >= attempt.assessment.passMark },
     });
+    let nextTestUnlocked = false;
     if (status === AssessmentAttemptStatus.SUBMITTED) {
       const assessment = await tx.assessment.findUnique({
         where: { id: attempt.assessmentId },
@@ -2500,13 +2519,14 @@ async function submitAttempt(organizationId: string, attemptId: string, status: 
               organizationId,
               courseId: assessment.courseId,
               kind: AssessmentKind.MOCK_TEST,
-              sequenceOrder: assessment.sequenceOrder + 1,
+              sequenceOrder: { gt: assessment.sequenceOrder },
               status: AssessmentStatus.PUBLISHED,
             },
-            select: { id: true },
+            orderBy: [{ sequenceOrder: 'asc' }, { createdAt: 'asc' }],
+            select: { id: true, manuallyLocked: true },
           });
-          if (next) {
-            const shouldUnlock = assessment.unlockMode === AssessmentUnlockMode.SUBMIT || completed;
+          if (next && !next.manuallyLocked) {
+            const shouldUnlock = completed;
             if (shouldUnlock) {
               await tx.assessmentProgress.upsert({
                 where: {
@@ -2530,6 +2550,7 @@ async function submitAttempt(organizationId: string, attemptId: string, status: 
                   overrideLocked: false,
                 },
               });
+              nextTestUnlocked = true;
             }
           }
         }
@@ -2614,7 +2635,7 @@ async function submitAttempt(organizationId: string, attemptId: string, status: 
         }
       }
     }
-    return submittedAttempt;
+    return { ...submittedAttempt, nextTestUnlocked };
   });
   if (submitted.passed) {
     await tryIssueStudentCertificate(organizationId, attempt.studentId, attempt.assessment.courseId);
@@ -2734,10 +2755,16 @@ export async function startAttempt(actor: Actor, assessmentId: string) {
       return safeAttempt(updated.id, actor.organizationId, actor.userId);
     }
   }
-  const count = await prisma.assessmentAttempt.count({
-    where: { organizationId: actor.organizationId, assessmentId, studentId: actor.userId, status: { in: [AssessmentAttemptStatus.SUBMITTED, AssessmentAttemptStatus.EXPIRED] } },
-  });
-  if (count >= assessment.maxAttempts) throw new HttpError(409, 'Maximum attempts reached');
+  const [count, passedCount] = await Promise.all([
+    prisma.assessmentAttempt.count({
+      where: { organizationId: actor.organizationId, assessmentId, studentId: actor.userId, status: { in: [AssessmentAttemptStatus.SUBMITTED, AssessmentAttemptStatus.EXPIRED] } },
+    }),
+    prisma.assessmentAttempt.count({
+      where: { organizationId: actor.organizationId, assessmentId, studentId: actor.userId, status: { in: [AssessmentAttemptStatus.SUBMITTED, AssessmentAttemptStatus.EXPIRED] }, passed: true },
+    }),
+  ]);
+  const effectiveMaxAttempts = passedCount > 0 ? assessment.maxAttempts : Math.max(assessment.maxAttempts, 5);
+  if (count >= effectiveMaxAttempts) throw new HttpError(409, 'Maximum attempts reached');
   const durationEnds = new Date(now.getTime() + assessment.durationMinutes * 60_000);
   const expiresAt = assessment.closesAt && assessment.closesAt < durationEnds ? assessment.closesAt : durationEnds;
   try {
@@ -3077,4 +3104,221 @@ export async function expireOverdueAttempts() {
   });
   for (const attempt of attempts) await submitAttempt(attempt.organizationId, attempt.id, AssessmentAttemptStatus.EXPIRED);
   return attempts.length;
+}
+
+export async function aiEvaluateAttemptAnswers(actor: Actor, attemptId: string) {
+  if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.TUTOR && !isPlatformRole(actor.role)) {
+    throw new HttpError(403, 'Instructor or administrator access is required');
+  }
+  const attempt = await prisma.assessmentAttempt.findFirst({
+    where: { id: attemptId, organizationId: actor.organizationId },
+    include: {
+      assessment: {
+        include: { questions: true },
+      },
+      answers: true,
+    },
+  });
+  if (!attempt) throw new HttpError(404, 'Assessment attempt not found');
+
+  const questionMap = new Map(attempt.assessment.questions.map((q) => [q.id, q]));
+  const evaluations: Array<{
+    answerId: string;
+    questionId: string;
+    aiScore: number;
+    aiFeedback: string;
+    matchedConcepts: string[];
+    missingConcepts: string[];
+  }> = [];
+
+  const pendingEvals: Array<{
+    answerId: string;
+    questionId: string;
+    result: Awaited<ReturnType<typeof evaluateDescriptiveAnswerWithAI>>;
+  }> = [];
+
+  for (const ans of attempt.answers) {
+    const q = questionMap.get(ans.questionId);
+    if (!q) continue;
+    if (
+      q.type === QuestionType.DESCRIPTIVE ||
+      q.type === QuestionType.SHORT_ANSWER ||
+      q.type === QuestionType.SCENARIO ||
+      q.type === QuestionType.PRACTICAL_APPLICATION
+    ) {
+      const result = await evaluateDescriptiveAnswerWithAI({
+        prompt: q.prompt,
+        rubric: q.rubric,
+        expectedAnswer: q.correctAnswer,
+        studentAnswer: ans.answer,
+        maxMarks: q.marks,
+        maxWords: q.maxWords,
+      });
+      pendingEvals.push({ answerId: ans.id, questionId: q.id, result });
+    }
+  }
+
+  await prisma.$transaction(async (tx) => {
+    for (const item of pendingEvals) {
+      await tx.assessmentAttemptAnswer.update({
+        where: { id: item.answerId },
+        data: {
+          aiScore: item.result.aiScore,
+          aiFeedback: item.result.aiFeedback,
+          aiEvaluatedAt: new Date(),
+          score: item.result.aiScore,
+        },
+      });
+      evaluations.push({
+        answerId: item.answerId,
+        questionId: item.questionId,
+        aiScore: item.result.aiScore,
+        aiFeedback: item.result.aiFeedback,
+        matchedConcepts: item.result.matchedConcepts,
+        missingConcepts: item.result.missingConcepts,
+      });
+    }
+
+    const refreshedAnswers = await tx.assessmentAttemptAnswer.findMany({ where: { attemptId: attempt.id } });
+    const totalScore = refreshedAnswers.reduce((sum, item) => sum + (item.score ?? 0), 0);
+    const totalMarks = attempt.assessment.totalMarks || 1;
+    const percentage = Math.round((totalScore / totalMarks) * 1000) / 10;
+    const passed = totalScore >= attempt.assessment.passMark;
+
+    await tx.assessmentAttempt.update({
+      where: { id: attempt.id },
+      data: { score: totalScore, percentage, passed },
+    });
+  });
+
+  const updatedAttempt = await prisma.assessmentAttempt.findUnique({
+    where: { id: attempt.id },
+    select: { passed: true },
+  });
+  if (updatedAttempt?.passed) {
+    await tryIssueStudentCertificate(attempt.organizationId, attempt.studentId, attempt.assessment.courseId).catch(() => null);
+  }
+
+  return { attemptId: attempt.id, evaluatedCount: evaluations.length, evaluations };
+}
+
+export async function overrideAttemptAnswerScore(
+  actor: Actor,
+  attemptId: string,
+  answerId: string,
+  score: number,
+) {
+  if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.TUTOR && !isPlatformRole(actor.role)) {
+    throw new HttpError(403, 'Instructor or administrator access is required');
+  }
+  if (!Number.isFinite(score) || score < 0) {
+    throw new HttpError(400, 'Score must be zero or positive');
+  }
+
+  const attempt = await prisma.assessmentAttempt.findFirst({
+    where: { id: attemptId, organizationId: actor.organizationId },
+    include: { assessment: { include: { questions: true } }, answers: true },
+  });
+  if (!attempt) throw new HttpError(404, 'Assessment attempt not found');
+
+  const answer = attempt.answers.find((a) => a.id === answerId);
+  if (!answer) throw new HttpError(404, 'Answer not found');
+
+  const question = attempt.assessment.questions.find((q) => q.id === answer.questionId);
+  if (question && score > question.marks) {
+    throw new HttpError(400, `Score cannot exceed question maximum marks (${question.marks})`);
+  }
+
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.assessmentAttemptAnswer.update({
+      where: { id: answerId },
+      data: { score },
+    });
+    const refreshedAnswers = await tx.assessmentAttemptAnswer.findMany({ where: { attemptId } });
+    const totalScore = refreshedAnswers.reduce((sum, item) => sum + (item.score ?? 0), 0);
+    const totalMarks = attempt.assessment.totalMarks || 1;
+    const percentage = Math.round((totalScore / totalMarks) * 1000) / 10;
+    const passed = totalScore >= attempt.assessment.passMark;
+
+    const updated = await tx.assessmentAttempt.update({
+      where: { id: attemptId },
+      data: { score: totalScore, percentage, passed },
+      select: { id: true, score: true, percentage: true, passed: true },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        action: 'ASSESSMENT_SCORE_OVERRIDDEN',
+        targetType: 'AssessmentAttemptAnswer',
+        targetId: answerId,
+        metadata: { attemptId, score, totalScore, passed },
+      },
+    });
+    return updated;
+  });
+
+  if (result.passed) {
+    await tryIssueStudentCertificate(attempt.organizationId, attempt.studentId, attempt.assessment.courseId).catch(() => null);
+  }
+  return result;
+}
+
+export async function getRecommendedPracticeForStudent(organizationId: string, studentId: string, courseIdFilter?: string) {
+  const enrollments = await prisma.enrollment.findMany({
+    where: {
+      organizationId,
+      studentId,
+      status: { in: ['ACTIVE', 'COMPLETED'] },
+      ...(courseIdFilter ? { courseId: courseIdFilter } : {}),
+    },
+    select: { courseId: true },
+  });
+  const courseIds = enrollments.map((e) => e.courseId);
+  if (!courseIds.length) return { weakTopics: [], questions: [] };
+
+  const recentSessions = await prisma.practiceSession.findMany({
+    where: { organizationId, studentId, courseId: { in: courseIds } },
+    orderBy: { startedAt: 'desc' },
+    take: 15,
+    select: { answers: true, questionIds: true },
+  });
+
+  const attemptedIds = new Set<string>();
+  for (const session of recentSessions) {
+    if (Array.isArray(session.questionIds)) {
+      for (const qid of session.questionIds) {
+        if (typeof qid === 'string') attemptedIds.add(qid);
+      }
+    }
+  }
+
+  const allQuestions = await prisma.practiceQuestion.findMany({
+    where: {
+      organizationId,
+      courseId: { in: courseIds },
+      published: true,
+      deletedAt: null,
+    },
+    select: {
+      id: true,
+      courseId: true,
+      type: true,
+      prompt: true,
+      options: true,
+      topic: true,
+      difficulty: true,
+      marks: true,
+      course: { select: { title: true, code: true } },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 60,
+  });
+
+  const unattempted = allQuestions.filter((q) => !attemptedIds.has(q.id));
+  const recommended = (unattempted.length >= 5 ? unattempted : allQuestions).slice(0, 12);
+  const weakTopics = [...new Set(recommended.map((q) => q.topic).filter(Boolean))].slice(0, 5);
+
+  return { weakTopics, questions: recommended };
 }

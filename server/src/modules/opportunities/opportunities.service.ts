@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import { JobApplicationStatus, JobOpeningStatus, Prisma, Role } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
@@ -167,7 +168,7 @@ export async function listManagedOpportunities(
   const pageSize = filters.pageSize ?? 12;
   const where: Prisma.JobOpeningWhereInput = {
     ...(tenantId === null ? {} : { organizationId: tenantId }),
-    ...(filters.organizationId && role === Role.SUPER_ADMIN ? { organizationId: filters.organizationId } : {}),
+    ...(filters.organizationId && isPlatformRole(role) ? { organizationId: filters.organizationId } : {}),
     ...(filters.search ? {
       OR: [
         { title: { contains: filters.search, mode: 'insensitive' } },
@@ -210,7 +211,7 @@ export async function listManagedOpportunities(
 }
 
 export async function getManagedOpening(organizationId: string | null, role: Role, jobOpeningId: string, actorId?: string) {
-  const tenantId = role === Role.SUPER_ADMIN ? null : requireOrganizationId(organizationId);
+  const tenantId = isPlatformRole(role) ? null : requireOrganizationId(organizationId);
   if (role === Role.TUTOR && !actorId) throw new HttpError(403, 'Tutor ownership is required');
   const opening = await prisma.jobOpening.findFirst({
     where: {

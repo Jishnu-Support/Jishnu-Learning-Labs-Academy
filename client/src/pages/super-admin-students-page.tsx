@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { PageHeader } from '../components/page-header';
+import { PortalSidebar } from '../components/portal-sidebar';
 import { SuperAdminPeopleTabs } from '../components/super-admin-people-tabs';
+import { useAuth } from '../auth/auth-context';
 import { Button } from '../components/ui/button';
 import { ApiError, api } from '../lib/api';
 
@@ -53,11 +55,14 @@ export function SuperAdminStudentsPage() {
       return api<PageResult>(`/super-admin/students?${params.toString()}`);
     },
   });
+  const { user } = useAuth();
   const result = query.data;
   const pageInfo = result?.pagination;
 
   return (
-    <section>
+    <div className="portal-layout">
+      <PortalSidebar role={user?.role ?? 'SUPER_ADMIN'} />
+      <section className="portal-content">
       <p className="eyebrow">SUPER ADMIN PORTAL</p>
       <PageHeader title="Students" backTo="/super-admin/dashboard" breadcrumbs={['Dashboard', 'Organizations', 'Students']} />
       <SuperAdminPeopleTabs />
@@ -140,6 +145,7 @@ export function SuperAdminStudentsPage() {
           </div>
         </>
       )}
-    </section>
+      </section>
+    </div>
   );
 }

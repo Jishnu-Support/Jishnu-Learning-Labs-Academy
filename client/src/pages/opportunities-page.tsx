@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../types';
 import { useMemo, useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -359,9 +360,9 @@ function StudentOpportunities() {
   );
 }
 
-function AdminOpportunities({ role, apiBase }: { role: 'ORG_ADMIN' | 'SUPER_ADMIN'; apiBase: string }) {
+function AdminOpportunities({ role, apiBase }: { role: 'ORG_ADMIN' | 'COMPANY_ADMIN' | 'SUPER_ADMIN'; apiBase: string }) {
   const queryClient = useQueryClient();
-  const isSuper = role === 'SUPER_ADMIN';
+  const isSuper = isPlatformRole(role);
   const [notice, setNotice] = useState('');
   const [draft, setDraft] = useState({ title: '', company: '', description: '', externalUrl: '' });
   const openings = useQuery({
@@ -589,10 +590,10 @@ export function OpportunitiesPage() {
   const { user } = useAuth();
   if (user?.role === 'STUDENT') return <StudentOpportunities />;
   if (user?.role === 'TUTOR') return <TutorOpportunities />;
-  if (user?.role === 'ORG_ADMIN' || user?.role === 'SUPER_ADMIN') {
-    const isSuper = user.role === 'SUPER_ADMIN';
+  if (user && (user.role === 'ORG_ADMIN' || isPlatformRole(user.role))) {
+    const isSuper = isPlatformRole(user.role);
     const apiBase = isSuper ? '/super-admin/opportunities' : '/org-admin/opportunities';
-    return <AdminOpportunities role={user.role} apiBase={apiBase} />;
+    return <AdminOpportunities role={user.role === 'ORG_ADMIN' ? 'ORG_ADMIN' : user.role === 'COMPANY_ADMIN' ? 'COMPANY_ADMIN' : 'SUPER_ADMIN'} apiBase={apiBase} />;
   }
   return null;
 }

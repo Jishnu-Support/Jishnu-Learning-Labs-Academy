@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../types';
 import Hls from 'hls.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
@@ -52,7 +53,7 @@ function ControlField({ label, children }: { label: string; children: ReactNode 
 }
 
 function dashboardPath(role: string) {
-  if (role === 'SUPER_ADMIN') return '/super-admin/organizations';
+  if (isPlatformRole(role)) return '/super-admin/organizations';
   if (role === 'ORG_ADMIN') return '/org-admin';
   if (role === 'TUTOR') return '/tutor';
   return '/org-admin';
@@ -205,7 +206,7 @@ export function MediaPage({
   const [searchParams] = useSearchParams();
   const mediaBase = `${apiPrefix}/media`;
   const mediaBaseUrl = `${apiUrl}${mediaBase}`;
-  const isAdmin = role === 'ORG_ADMIN' || role === 'SUPER_ADMIN';
+  const isAdmin = role === 'ORG_ADMIN' || isPlatformRole(role);
   const queryClient = useQueryClient();
   const defaultDraft = () => ({
     ...initialDraft,

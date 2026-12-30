@@ -67,6 +67,7 @@ function mayRefresh(path: string, response: Response): boolean {
     path !== '/auth/tutor/login' &&
     path !== '/auth/tutors/login' &&
     path !== '/auth/org-admin/login' &&
+    path !== '/auth/company/login' &&
     path !== '/auth/super-admin/login';
 }
 
@@ -94,14 +95,15 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     const refreshed = await refreshAfterUnauthorized();
     if (refreshed) {
       response = await fetch(`${apiUrl}${path}`, options);
-      if (response.status === 401) expireSession();
+      if (response.status === 401 && path === '/auth/me') expireSession();
     }
   }
   if (response.status === 204) return undefined as T;
   if (!response.ok) throw await responseError(response);
-  const body = (await response.json().catch(() => null)) as { data?: T } | null;
+  const body = (await response.json().catch(() => null)) as { data?: T } | T | null;
   rememberAccessTokenExpiry(body);
-  return body?.data as T;
+  if (body && typeof body === 'object' && 'data' in body) return body.data as T;
+  return body as T;
 }
 
 export async function apiBlob(path: string, init: RequestInit = {}): Promise<Blob> {

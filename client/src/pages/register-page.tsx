@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import { useAuth } from '../auth/auth-context';
 import { Field } from '../components/field';
@@ -51,14 +51,17 @@ const aadhaarSchema = z.string()
   .refine(isValidAadhaar, 'Aadhaar checksum is invalid');
 
 const schema = z.object({
+  organizationId: z.string().trim().optional(),
   organizationCode: z.string().trim().optional(),
+  referralCode: z.string().trim().optional(),
+  inviteToken: z.string().trim().optional(),
   studentId: z.string().trim().optional(),
   tutorId: z.string().trim().optional(),
   name: z.string().trim().min(2, 'Enter your full name').max(120),
   phone: z.string().trim().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit mobile number'),
   email: z.string().trim().email('Enter a valid email address').max(254),
-  fatherName: z.string().trim().min(2, 'Enter your father’s name').max(120),
-  motherName: z.string().trim().min(2, 'Enter your mother’s name').max(120),
+  fatherName: z.string().trim().max(120).optional(),
+  motherName: z.string().trim().max(120).optional(),
   aadhaarNumber: z.union([z.literal(''), aadhaarSchema]).optional(),
   apaarId: z.union([z.literal(''), z.string().regex(/^\d{12}$/, 'Enter a valid 12-digit APAAR ID')]).optional(),
   learnerCategory: z.enum(['SCHOOL', 'COLLEGE', 'PROFESSIONAL'], { message: 'Choose your learner category' }),
@@ -88,7 +91,7 @@ const learnerCategoryLabels: Record<LearnerCategory, string> = {
 };
 type Props = {
   role: Extract<Role, 'STUDENT' | 'TUTOR'>;
-  mode?: 'public' | 'admin';
+  mode?: 'public' | 'admin' | 'tutor';
   organizationCode?: string | null;
 };
 type RegistrationDocumentField =
@@ -156,8 +159,6 @@ const roleDetails = {
 const registrationDocumentsByCategory: Record<LearnerCategory, RegistrationDocument[]> = {
   SCHOOL: [
     { field: 'aadhaarCard', label: 'Aadhaar Card', required: true },
-    { field: 'schoolTenthMarksheet', label: '10th Marksheet', required: true },
-    { field: 'schoolCourseCertificate', label: 'Successfully Completed Course Certificate', required: false },
     { field: 'schoolStudentIdCard', label: 'Student ID Card', required: true },
   ],
   COLLEGE: [
@@ -183,10 +184,30 @@ const professionalRoleLabels = {
 export function RegisterPage({ role, mode = 'public', organizationCode }: Props) {
   const details = roleDetails[role];
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const inviteTokenParam = searchParams.get('invite') ?? '';
+  const referralParam = searchParams.get('ref') ?? '';
   const isStudentRegistration = role === 'STUDENT';
-  const isAdminRegistration = isStudentRegistration && mode === 'admin';
-  const backTo = isAdminRegistration ? '/org-admin/students' : details.login;
+  const isAdminRegistration = isStudentRegistration && (mode === 'admin' || mode === 'tutor');
+  const isTutorAssistedStudent = isStudentRegistration && mode === 'tutor';
+  const backTo = isTutorAssistedStudent ? '/tutor/students' : isAdminRegistration ? '/org-admin/students' : details.login;
   const goBack = () => navigate(backTo, { replace: true });
+  const [tutorSignupMode, setTutorSignupMode] = useState<'individual' | 'course'>(
+    role === 'TUTOR' && mode === 'public' && searchParams.get('mode') === 'individual' ? 'individual' : 'course',
+  );
+  const [individualTutorDone, setIndividualTutorDone] = useState<{ email: string; linkedOrgName?: string; linkStatus?: string } | null>(null);
+  const [individualTutorDraft, setIndividualTutorDraft] = useState({
+    name: '',
+    phone: '',
+    email: '',
+    password: '',
+    qualification: '',
+    subjects: '',
+    organizationId: '',
+    organizationCode: '',
+  });
+  const [individualTutorDocs, setIndividualTutorDocs] = useState<{ aadhaar?: File; marksheet?: File }>({});
+  const [individualTutorError, setIndividualTutorError] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [registrationConfirmation, setRegistrationConfirmation] = useState<RegistrationConfirmation | null>(null);
   const [adminConfirmation, setAdminConfirmation] = useState<AdminRegistrationConfirmation | null>(null);
@@ -203,6 +224,14 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
       if ((values.aadhaarNumber || values.apaarId) && !values.piiConsent) {
         context.addIssue({ code: 'custom', path: ['piiConsent'], message: 'Consent is required before saving identification numbers' });
       }
+      if (!isStudentRegistration || mode !== 'public') {
+        if (!values.fatherName?.trim() || values.fatherName.trim().length < 2) {
+          context.addIssue({ code: 'custom', path: ['fatherName'], message: 'Enter your father’s name' });
+        }
+        if (!values.motherName?.trim() || values.motherName.trim().length < 2) {
+          context.addIssue({ code: 'custom', path: ['motherName'], message: 'Enter your mother’s name' });
+        }
+      }
       if (isStudentRegistration) {
         if (!values.gender) context.addIssue({ code: 'custom', path: ['gender'], message: 'Choose your gender' });
         if (values.learnerCategory === 'COLLEGE') {
@@ -216,7 +245,7 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
             context.addIssue({ code: 'custom', path: ['passedOutYear'], message: 'Enter a valid passed out year' });
           }
           if (!values.professionalRole) context.addIssue({ code: 'custom', path: ['professionalRole'], message: 'Choose your current role' });
-          if (values.professionalRole === 'EMPLOYEE' && !values.organizationName?.trim()) {
+          if ((values.professionalRole === 'EMPLOYEE' || values.professionalRole === 'ENTREPRENEUR') && !values.organizationName?.trim()) {
             context.addIssue({ code: 'custom', path: ['organizationName'], message: 'Enter your organization name' });
           }
         }
@@ -226,7 +255,10 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
       }
     })),
     defaultValues: {
+      organizationId: '',
       organizationCode: '',
+      referralCode: referralParam,
+      inviteToken: inviteTokenParam,
       studentId: '',
       tutorId: '',
       name: '',
@@ -265,6 +297,60 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
   const [customFieldValues, setCustomFieldValues] = useState<Record<string, unknown>>({});
   const customFieldFiles = useRef<Record<string, File>>({});
   const documentInputRefs = useRef<Partial<Record<RegistrationDocumentField, HTMLInputElement | null>>>({});
+  const publicOrganizations = useQuery({
+    queryKey: ['public-organizations'],
+    queryFn: () => api<{
+      organizations: Array<{ id: string; name: string; code: string | null; isDefault: boolean }>;
+      defaultOrganization: { id: string; name: string; code: string | null } | null;
+    }>('/organizations/public'),
+    enabled: mode === 'public',
+    retry: false,
+  });
+  const inviteDetails = useQuery({
+    queryKey: ['registration-invite', inviteTokenParam],
+    queryFn: () => api<{
+      invite: {
+        targetRole: 'STUDENT' | 'TUTOR';
+        organization: { id: string; name: string; code: string | null };
+        tutor: { id: string; tutorId: string; name: string; referralCode: string | null } | null;
+      };
+    }>(`/auth/invites/${encodeURIComponent(inviteTokenParam)}`),
+    enabled: mode === 'public' && Boolean(inviteTokenParam),
+    retry: false,
+  });
+  const individualTutorMutation = useMutation({
+    mutationFn: () => api<{
+      user: { id: string; email: string; name: string };
+      link: { status: string; organization: { name: string } } | null;
+    }>('/auth/tutors/individual', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: individualTutorDraft.name,
+        phone: individualTutorDraft.phone,
+        email: individualTutorDraft.email,
+        password: individualTutorDraft.password,
+        qualification: individualTutorDraft.qualification || undefined,
+        ...(inviteTokenParam
+          ? { inviteToken: inviteTokenParam }
+          : individualTutorDraft.organizationCode
+            ? { organizationCode: individualTutorDraft.organizationCode }
+            : individualTutorDraft.organizationId
+              ? { organizationId: individualTutorDraft.organizationId }
+              : {}),
+      }),
+    }),
+    onSuccess: (data) => {
+      setIndividualTutorError('');
+      setIndividualTutorDone({
+        email: data.user.email,
+        linkedOrgName: data.link?.organization.name,
+        linkStatus: data.link?.status,
+      });
+    },
+    onError: (error) => {
+      setIndividualTutorError(error instanceof ApiError ? error.message : 'Individual tutor registration failed.');
+    },
+  });
   const learnerCategory = form.watch('learnerCategory');
   const selectedCourseId = form.watch('interestedCourseId');
   const paymentMethod = form.watch('paymentMethod');
@@ -378,6 +464,10 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
         apaarId: values.apaarId || undefined,
         learnerCategory: values.learnerCategory,
         ...(isStudentRegistration ? {
+          organizationId: values.organizationId || undefined,
+          organizationCode: values.organizationCode || undefined,
+          referralCode: values.referralCode || undefined,
+          inviteToken: values.inviteToken || inviteTokenParam || undefined,
           gender: values.gender,
           registerNumber: values.registerNumber,
           collegeName: values.collegeName,
@@ -409,7 +499,7 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
           if (file) body.append(field, file);
         }
       }
-      const endpoint = isAdminRegistration ? '/students/register' : details.endpoint;
+      const endpoint = isTutorAssistedStudent ? '/auth/tutors/students/register' : isAdminRegistration ? '/students/register' : details.endpoint;
       const result = await api<{
         registrationAccessToken?: string;
         registration?: RegistrationConfirmation;
@@ -501,10 +591,140 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
     );
   }
 
+  if (individualTutorDone) {
+    return (
+      <section className="narrow-card card registration-card">
+        <p className="eyebrow">INDIVIDUAL TUTOR REGISTRATION</p>
+        <PageHeader title="Registration completed successfully" backTo={details.login} onBack={goBack} breadcrumbs={['Tutor', 'Register']} />
+        <p className="notice notice-success" role="status">Your individual Tutor registration has been completed successfully. Account ({individualTutorDone.email}) is active.</p>
+        {individualTutorDone.linkedOrgName && (
+          <p className="notice notice-info" role="note">
+            Organization link to <strong>{individualTutorDone.linkedOrgName}</strong> is currently <strong>{individualTutorDone.linkStatus}</strong>.
+          </p>
+        )}
+        <p className="muted">You can sign in now and link to organizations anytime using your dashboard.</p>
+        <Link className="button button-primary" to={details.login}>Go to Tutor Sign In</Link>
+      </section>
+    );
+  }
+
   return (
     <section className="narrow-card card registration-card">
       <p className="eyebrow">{details.title.toUpperCase()} PORTAL</p>
       <PageHeader title="Create your account" backTo={backTo} onBack={goBack} breadcrumbs={[details.title, 'Register']} hasUnsavedChanges={form.formState.isDirty} />
+      {role === 'TUTOR' && mode === 'public' && (
+        <div className="row-actions" style={{ marginBottom: '16px' }}>
+          <Button
+            type="button"
+            variant={tutorSignupMode === 'individual' ? 'primary' : 'secondary'}
+            onClick={() => setTutorSignupMode('individual')}
+          >
+            Individual Tutor Signup
+          </Button>
+          <Button
+            type="button"
+            variant={tutorSignupMode === 'course' ? 'primary' : 'secondary'}
+            onClick={() => setTutorSignupMode('course')}
+          >
+            Course-linked Application
+          </Button>
+        </div>
+      )}
+      {inviteTokenParam && inviteDetails.data?.invite && (
+        <p className="notice notice-info" role="status">
+          Invitation link active for <strong>{inviteDetails.data.invite.organization.name}</strong>
+          {inviteDetails.data.invite.tutor ? ` (referred by ${inviteDetails.data.invite.tutor.name})` : ''}.
+        </p>
+      )}
+      {inviteTokenParam && inviteDetails.error && (
+        <p className="notice notice-error" role="alert">
+          {inviteDetails.error instanceof ApiError ? inviteDetails.error.message : 'Invitation link is invalid or expired.'}
+        </p>
+      )}
+      {role === 'TUTOR' && mode === 'public' && tutorSignupMode === 'individual' ? (
+        <form
+          className="form-stack"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (
+              !individualTutorDraft.name.trim() ||
+              !/^\d{10}$/.test(individualTutorDraft.phone.trim()) ||
+              !individualTutorDraft.email.trim() ||
+              individualTutorDraft.password.length < 8 ||
+              !individualTutorDraft.qualification.trim() ||
+              !individualTutorDraft.subjects.trim() ||
+              !individualTutorDocs.aadhaar ||
+              !individualTutorDocs.marksheet
+            ) {
+              setIndividualTutorError('Please fill in all required fields (Full name, 10-digit mobile, Email, Password, Qualification, Subjects Willing to Teach) and upload Aadhaar Card and Mark Sheets.');
+              return;
+            }
+            setIndividualTutorError('');
+            individualTutorMutation.mutate();
+          }}
+        >
+          <p className="muted">Register as an individual Tutor first, then link to any organization via dropdown, organization code, or invitation link.</p>
+          <div className="form-grid">
+            <Field label="Full name *" value={individualTutorDraft.name} onChange={(e) => setIndividualTutorDraft((v) => ({ ...v, name: e.target.value }))} required />
+            <Field label="Contact (10-digit mobile) *" type="tel" maxLength={10} value={individualTutorDraft.phone} onChange={(e) => setIndividualTutorDraft((v) => ({ ...v, phone: e.target.value }))} required />
+            <Field label="Email *" type="email" value={individualTutorDraft.email} onChange={(e) => setIndividualTutorDraft((v) => ({ ...v, email: e.target.value }))} required />
+            <Field label="Password *" type="password" value={individualTutorDraft.password} onChange={(e) => setIndividualTutorDraft((v) => ({ ...v, password: e.target.value }))} required />
+            <Field label="Qualification *" placeholder="e.g. M.Sc., B.Tech., Ph.D." value={individualTutorDraft.qualification} onChange={(e) => setIndividualTutorDraft((v) => ({ ...v, qualification: e.target.value }))} required />
+            <Field label="Subjects Willing to Teach *" placeholder="e.g. Python, AI, Mathematics" value={individualTutorDraft.subjects} onChange={(e) => setIndividualTutorDraft((v) => ({ ...v, subjects: e.target.value }))} required />
+            <label className="field">
+              <span>Aadhaar Card (Proof Document) *</span>
+              <input
+                className="input"
+                type="file"
+                accept=".pdf,.jpg,.jpeg,.png,.webp"
+                onChange={(e) => setIndividualTutorDocs((d) => ({ ...d, aadhaar: e.target.files?.[0] }))}
+                required
+              />
+            </label>
+            <label className="field">
+              <span>Mark Sheets / Qualification Proof *</span>
+              <input
+                className="input"
+                type="file"
+                accept=".pdf,.jpg,.jpeg,.png,.webp"
+                onChange={(e) => setIndividualTutorDocs((d) => ({ ...d, marksheet: e.target.files?.[0] }))}
+                required
+              />
+            </label>
+            {!inviteTokenParam && (
+              <>
+                <label className="field">
+                  <span>Link to organization (optional dropdown)</span>
+                  <select
+                    className="input"
+                    value={individualTutorDraft.organizationId}
+                    onChange={(e) => setIndividualTutorDraft((v) => ({ ...v, organizationId: e.target.value }))}
+                  >
+                    <option value="">Skip for now (link later)</option>
+                    {(publicOrganizations.data?.organizations ?? []).map((org) => (
+                      <option key={org.id} value={org.id}>
+                        {org.name}{org.isDefault ? ' (Default)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <Field
+                  label="Or enter organization code (optional)"
+                  value={individualTutorDraft.organizationCode}
+                  onChange={(e) => setIndividualTutorDraft((v) => ({ ...v, organizationCode: e.target.value }))}
+                />
+              </>
+            )}
+          </div>
+          {individualTutorError && <p className="notice notice-error" role="alert">{individualTutorError}</p>}
+          <Button type="submit" disabled={individualTutorMutation.isPending}>
+            {individualTutorMutation.isPending ? 'Creating account…' : 'Register as Individual Tutor'}
+          </Button>
+          <p className="form-foot">Already registered? <Link to={details.login}>Tutor sign in</Link></p>
+        </form>
+      ) : (
+      <>
       <p className="muted">{isAdminRegistration
         ? 'Register a student for your organization. The account will follow the existing approval and payment-verification workflow.'
         : role === 'STUDENT'
@@ -528,8 +748,12 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
           <Field label="Contact" type="tel" inputMode="numeric" maxLength={10} placeholder="10-digit mobile number" autoComplete="tel-national" {...form.register('phone')} error={form.formState.errors.phone?.message} />
           <Field label="Email" type="email" autoComplete="email" {...form.register('email')} error={form.formState.errors.email?.message} />
           {!isAdminRegistration && <Field label="Password" type="password" autoComplete="new-password" {...form.register('password')} error={form.formState.errors.password?.message} />}
-          <Field label="Mother’s Name" autoComplete="off" {...form.register('motherName')} error={form.formState.errors.motherName?.message} />
-          <Field label="Father’s Name" autoComplete="off" {...form.register('fatherName')} error={form.formState.errors.fatherName?.message} />
+          {(!isStudentRegistration || mode !== 'public') && (
+            <>
+              <Field label="Mother’s Name" autoComplete="off" {...form.register('motherName')} error={form.formState.errors.motherName?.message} />
+              <Field label="Father’s Name" autoComplete="off" {...form.register('fatherName')} error={form.formState.errors.fatherName?.message} />
+            </>
+          )}
         </div>
         <section className="registration-id-section" aria-labelledby="registration-id-title">
           <h2 id="registration-id-title">{isStudentRegistration ? 'Identity details' : 'Optional identity details'}</h2>
@@ -615,7 +839,7 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
                     </select>
                     {form.formState.errors.professionalRole?.message && <small className="field-error">{form.formState.errors.professionalRole.message}</small>}
                   </label>
-                  {form.watch('professionalRole') === 'EMPLOYEE' && (
+                  {(form.watch('professionalRole') === 'EMPLOYEE' || form.watch('professionalRole') === 'ENTREPRENEUR') && (
                     <Field label="Organization Name" autoComplete="organization" {...form.register('organizationName')} error={form.formState.errors.organizationName?.message} />
                   )}
                 </div>
@@ -770,7 +994,7 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
               <select className="input" {...form.register('paymentMethod')} disabled={isStudentRegistration && demoPaymentState === 'processing'}>
                 <option value="UPI">UPI (Demo)</option>
                 {isStudentRegistration && <option value="CASH">Cash (Demo)</option>}
-                <option value="CREDIT_CARD">{isStudentRegistration ? 'Card (Demo)' : 'Credit Card'}</option>
+                <option value="CREDIT_CARD">{isStudentRegistration ? 'Credit Card (Demo)' : 'Credit Card'}</option>
                 {!isStudentRegistration && <option value="DEBIT_CARD">Debit Card</option>}
                 <option value="NET_BANKING">{isStudentRegistration ? 'Net Banking (Demo)' : 'Net Banking'}</option>
               </select>
@@ -778,6 +1002,19 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
             </label>
             {isStudentRegistration ? (
               <>
+                {paymentMethod === 'UPI' && (
+                  <figure className="registration-sample-qr registration-payment-full">
+                    <img src="/registration/sample-upi-qr.svg" alt="Sample UPI QR code demo only" />
+                    <figcaption>Sample UPI QR - demo only. Scan or click Complete Demo Payment to simulate payment.</figcaption>
+                  </figure>
+                )}
+                {paymentMethod === 'CREDIT_CARD' && (
+                  <div className="form-grid registration-payment-full">
+                    <Field label="Cardholder Name (Demo)" placeholder="Demo Learner" autoComplete="off" />
+                    <Field label="Card Number (Demo)" placeholder="4242 •••• •••• 4242" maxLength={19} autoComplete="off" />
+                    <Field label="Expiry Date (MM/YY)" placeholder="12/28" maxLength={5} autoComplete="off" />
+                  </div>
+                )}
                 <div className="notice notice-info registration-payment-full">
                   <strong>Demo / Simulated Payment</strong>
                   <p>This only simulates a successful payment for testing. No money moves and no real payment credentials are collected. Registrations remain pending until an administrator verifies them.</p>
@@ -924,6 +1161,8 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
         <Button type="submit" disabled={mutation.isPending || selectedCourseUnavailable || identityUnavailable || (isAdminRegistration && !organizationCode) || !form.watch('termsAccepted') || !form.watch('reportedPaid') || !form.watch('transactionReference').trim() || Boolean(receiptError) || Boolean(resumeError) || Boolean(documentError)}>{mutation.isPending ? isStudentRegistration ? 'Submitting Registration…' : 'Submitting…' : isAdminRegistration ? 'Register Student' : 'Submit registration'}</Button>
       </form>
       <p className="form-foot">Already registered? <Link to={details.login}>Sign in</Link></p>
+      </>
+      )}
     </section>
   );
 }
@@ -931,4 +1170,9 @@ export function RegisterPage({ role, mode = 'public', organizationCode }: Props)
 export function AdminStudentRegistrationPage() {
   const { user } = useAuth();
   return <RegisterPage role="STUDENT" mode="admin" organizationCode={user?.organization?.code} />;
+}
+
+export function TutorStudentRegistrationPage() {
+  const { user } = useAuth();
+  return <RegisterPage role="STUDENT" mode="tutor" organizationCode={user?.organization?.code} />;
 }

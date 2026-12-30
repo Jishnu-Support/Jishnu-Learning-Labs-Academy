@@ -53,7 +53,7 @@ describe('Phase 1 portal shell', () => {
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
     expect(screen.getByLabelText('Username or email')).toBeInTheDocument();
     expect(screen.queryByLabelText('Organization Code')).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Platform Admin' })).toHaveAttribute('href', '/super-admin/login');
+    expect(screen.getByRole('link', { name: 'Company' })).toHaveAttribute('href', '/super-admin/login');
   });
 
   it('redirects legacy learning URLs to the selected course tab when the course is known', async () => {
@@ -69,11 +69,11 @@ describe('Phase 1 portal shell', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><AuthProvider><BrowserRouter><App /></BrowserRouter></AuthProvider></QueryClientProvider>);
 
-    expect(await screen.findByRole('region', { name: 'Development demo credentials' })).toBeInTheDocument();
+    expect(await screen.findByRole('group', { name: 'Development demo credentials' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Fill demo credentials' }));
 
     expect(screen.getByLabelText('Organization Code')).toHaveValue('jll-demo');
     expect(screen.getByLabelText('Email address')).toHaveValue('orgadmin@jll-demo.local');
-    expect(screen.getByLabelText('Password')).toHaveValue('Demo@123');
+    expect(screen.getByLabelText('Password')).toHaveValue(import.meta.env.VITE_DEMO_PASSWORD ?? 'Demo@123');
   });
 });

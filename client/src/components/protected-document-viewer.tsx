@@ -42,26 +42,64 @@ export function ProtectedDocumentViewer({ pageCount, pageUrlBase }: Props) {
   }, [page, pageUrlBase]);
 
   useEffect(() => {
+    let captureTimer: number | undefined;
+    const triggerCaptureHide = () => {
+      setObscured(true);
+      if (captureTimer) window.clearTimeout(captureTimer);
+      captureTimer = window.setTimeout(() => {
+        if (!document.hidden && document.hasFocus()) setObscured(false);
+      }, 1500);
+    };
     const updateVisibility = () => setObscured(document.hidden || !document.hasFocus());
     const hideForPrint = () => setObscured(true);
     const restoreAfterPrint = () => setObscured(false);
+    const handleCaptureKeys = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      const isPrintScreen = key === 'printscreen' || event.code === 'PrintScreen';
+      const isScreenshotCombo = (event.ctrlKey || event.metaKey) && event.shiftKey && ['s', '3', '4', '5'].includes(key);
+      const isRestrictedCombo = (event.ctrlKey || event.metaKey) && ['p', 's', 'c', 'x', 'u'].includes(key);
+      const isDevTools = event.key === 'F12' || ((event.ctrlKey || event.metaKey) && event.shiftKey && ['i', 'j', 'c'].includes(key));
+      if (isPrintScreen || isScreenshotCombo) {
+        event.preventDefault();
+        event.stopPropagation();
+        triggerCaptureHide();
+        if (isPrintScreen && navigator.clipboard?.writeText) void navigator.clipboard.writeText('').catch(() => undefined);
+      } else if (isRestrictedCombo || isDevTools) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
     document.addEventListener('visibilitychange', updateVisibility);
     window.addEventListener('blur', updateVisibility);
     window.addEventListener('focus', updateVisibility);
     window.addEventListener('beforeprint', hideForPrint);
     window.addEventListener('afterprint', restoreAfterPrint);
+    window.addEventListener('keydown', handleCaptureKeys, true);
+    window.addEventListener('keyup', handleCaptureKeys, true);
     return () => {
+      if (captureTimer) window.clearTimeout(captureTimer);
       document.removeEventListener('visibilitychange', updateVisibility);
       window.removeEventListener('blur', updateVisibility);
       window.removeEventListener('focus', updateVisibility);
       window.removeEventListener('beforeprint', hideForPrint);
       window.removeEventListener('afterprint', restoreAfterPrint);
+      window.removeEventListener('keydown', handleCaptureKeys, true);
+      window.removeEventListener('keyup', handleCaptureKeys, true);
     };
   }, []);
 
   const changeZoom = (amount: number) => setZoom((current) => Math.min(1.8, Math.max(0.6, Math.round((current + amount) * 10) / 10)));
   const blockKeyboardShortcuts = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if ((event.ctrlKey || event.metaKey) && ['p', 's', 'c', 'x'].includes(event.key.toLowerCase())) event.preventDefault();
+    const key = event.key.toLowerCase();
+    if (
+      key === 'printscreen'
+      || event.code === 'PrintScreen'
+      || event.key === 'F12'
+      || ((event.ctrlKey || event.metaKey) && ['p', 's', 'c', 'x', 'u'].includes(key))
+      || ((event.ctrlKey || event.metaKey) && event.shiftKey && ['s', '3', '4', '5', 'i', 'j', 'c'].includes(key))
+    ) {
+      event.preventDefault();
+    }
   };
 
   return <section

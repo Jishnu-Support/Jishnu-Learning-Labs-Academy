@@ -239,6 +239,10 @@ export async function getAssessmentReportStudent(actor: ReportActor, studentId: 
       passed: true,
       flagged: true,
       _count: { select: { events: true } },
+      answers: {
+        select: { id: true, questionId: true, answer: true, score: true, aiScore: true, aiFeedback: true },
+        orderBy: { answeredAt: 'asc' },
+      },
     },
     orderBy: { startedAt: 'desc' },
   });

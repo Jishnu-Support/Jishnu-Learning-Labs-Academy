@@ -289,11 +289,15 @@ export const studentSyllabus: RequestHandler = async (req, res) => {
 };
 
 export const studentEnroll: RequestHandler = async (req, res) => {
+  const selectedTutorId = typeof req.body?.selectedTutorId === 'string' && req.body.selectedTutorId.trim()
+    ? req.body.selectedTutorId.trim()
+    : undefined;
   const enrollment = await service.enrollStudent(
     getOrganizationId(req),
     req.auth!.userId,
     req.auth!.userId,
     courseId(req),
+    selectedTutorId,
   );
   res.status(201).json({ data: { enrollment } });
 };

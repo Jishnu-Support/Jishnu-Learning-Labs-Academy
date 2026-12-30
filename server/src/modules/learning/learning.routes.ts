@@ -23,7 +23,7 @@ import {
 import { assessmentReportStudentParamsSchema } from './assessment-reports.schemas.js';
 
 const teacherRouter = Router();
-teacherRouter.use(requireRoles(Role.ORG_ADMIN, Role.TUTOR, Role.SUPER_ADMIN));
+teacherRouter.use(requireRoles(Role.ORG_ADMIN, Role.TUTOR, Role.SUPER_ADMIN, Role.COMPANY_ADMIN));
 const questionImportUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 20 * 1024 * 1024, files: 1 },
@@ -102,6 +102,7 @@ studentRouter.post('/attempts/:attemptId/submit', submissionLimiter, validatePar
 studentRouter.post('/attempts/:attemptId/events', validateParams(attemptIdSchema), controller.attemptEvent);
 studentRouter.get('/attempts/:attemptId/result', validateParams(attemptIdSchema), controller.studentResult);
 studentRouter.post('/practice/start', submissionLimiter, validateBody(practiceStartSchema), controller.startPractice);
+studentRouter.get('/practice/recommended', controller.recommendedPractice);
 studentRouter.get('/practice/history', controller.practiceHistory);
 studentRouter.get('/practice-sets', controller.studentPracticeSets);
 studentRouter.post('/practice-sets/:setId/start', validateParams(practiceSetIdSchema), controller.startPracticeSet);
@@ -125,6 +126,8 @@ tutorAssessmentRouter.use(authenticate, requireOrganization, requireRoles(Role.O
 tutorAssessmentRouter.post('/assessments/:assessmentId/publish', validateParams(assessmentIdSchema), validateBody(publishAssessmentSchema), controller.publishAssessment);
 tutorAssessmentRouter.put('/assessments/:assessmentId/schedule', validateParams(assessmentIdSchema), validateBody(assessmentScheduleSchema), controller.updateAssessmentSchedule);
 tutorAssessmentRouter.post('/assessments/:assessmentId/unpublish', validateParams(assessmentIdSchema), controller.unpublishAssessment);
+tutorAssessmentRouter.post('/attempts/:attemptId/ai-evaluate', validateParams(attemptIdSchema), controller.aiEvaluateAttempt);
+tutorAssessmentRouter.patch('/attempts/:attemptId/answers/:answerId/score', controller.overrideAnswerScore);
 
 export const studentAssessmentReviewRouter = Router();
 studentAssessmentReviewRouter.use(authenticate, requireOrganization, requireRoles(Role.STUDENT));
@@ -133,7 +136,7 @@ studentAssessmentReviewRouter.get('/:assessmentId/review', validateParams(assess
 export const superAdminLearningRouter = Router({ mergeParams: true });
 superAdminLearningRouter.use(
   authenticate,
-  requireRoles(Role.SUPER_ADMIN),
+  requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   selectActiveOrganizationForSuperAdmin,
 );
 superAdminLearningRouter.use('/teacher', teacherRouter);

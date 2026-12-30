@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../types';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -167,8 +168,8 @@ function PreviewControl({ field }: { field: { label: string; type: FieldType; op
 
 export function EditCustomizePage() {
   const { user } = useAuth();
-  const role = user?.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ORG_ADMIN';
-  const isSuper = role === 'SUPER_ADMIN';
+  const role = isPlatformRole(user?.role) ? 'SUPER_ADMIN' : 'ORG_ADMIN';
+  const isSuper = isPlatformRole(role);
   const base = isSuper ? '/super-admin/customization' : '/org-admin/customization';
   const backTo = isSuper ? '/super-admin/dashboard' : '/org-admin';
   const queryClient = useQueryClient();

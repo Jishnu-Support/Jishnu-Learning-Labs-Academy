@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ConfirmDialog } from '../components/feedback';
 import { PageHeader } from '../components/page-header';
+import { CourseReviewsPanel } from '../components/course-reviews-panel';
 import { PortalSidebar } from '../components/portal-sidebar';
 import { StudentMediaEmbed, type StudentPlayableMedia } from '../components/student-media-embed';
 import { Button } from '../components/ui/button';
@@ -24,8 +25,9 @@ type Course = {
   endDate: string;
   minimumAttendancePercent: number;
   requiresAssessmentPass: boolean;
+  paymentLocked?: boolean;
   progressPercent: number;
-  instructors: Array<{ instructor: { name: string } }>;
+  instructors: Array<{ instructor: { id?: string; name: string } }>;
   topics: Array<{ id: string; title: string; plannedHours: number; order: number; covered: boolean; coveredAt: string | null }>;
   notes: Array<{ id: string; title: string; subject: string; description: string; originalName: string | null; updatedAt: string }>;
   enrollments: Array<{
@@ -125,8 +127,12 @@ export function StudentCourseDetailPage() {
     queryFn: () => api<{ tutor: PreferredTutor | null }>(`/tutors/preferred?courseId=${encodeURIComponent(courseId)}`),
     enabled: Boolean(query.data?.course.enrollments.some((item) => item.status === 'ACTIVE')),
   });
+  const [chosenTutorId, setChosenTutorId] = useState('');
   const mutation = useMutation({
-    mutationFn: (action: 'enroll' | 'drop') => api(`/student/courses/${courseId}/${action}`, { method: 'POST' }),
+    mutationFn: (action: 'enroll' | 'drop') => api(`/student/courses/${courseId}/${action}`, {
+      method: 'POST',
+      ...(action === 'enroll' && chosenTutorId ? { body: JSON.stringify({ selectedTutorId: chosenTutorId }) } : {}),
+    }),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['student-course', courseId] }),
@@ -169,20 +175,39 @@ export function StudentCourseDetailPage() {
       <h3>{item.title}</h3>
       <p className="muted">{item.completed ? 'Completed' : `${Math.round(item.progressPercent)}% complete`}{item.durationSeconds ? ` · ${Math.round(item.durationSeconds / 60)} min` : ''}</p>
       <time className="library-content-date" dateTime={item.publishedAt ?? item.createdAt}>Published {new Date(item.publishedAt ?? item.createdAt).toLocaleDateString()}</time>
-      {item.locked ? <Link className="button" to="/student/payments">Pay My Fee</Link> : <StudentMediaEmbed media={item} />}
+      {item.locked ? <Link className="button" to={`/student/payments?courseId=${encodeURIComponent(courseId)}`}>Pay My Fee</Link> : <StudentMediaEmbed media={item} />}
       {!item.locked && <Link className="button button-secondary" to={`/student/courses/${encodeURIComponent(courseId)}/media/${encodeURIComponent(item.id)}`}>{item.completed ? 'Replay in full player' : 'Open full player'}</Link>}
     </article>)}</div>
   </section>;
 
   const tabContent = () => {
     if (!hasCourseAccess) return <div className="card empty-state"><h2>Enroll to access course materials</h2><p>Course materials and progress are available to active enrollees.</p></div>;
+    if (course?.paymentLocked) {
+      return (
+        <div className="card empty-state">
+          <h2>Complete payment to unlock course content</h2>
+          <p>After payment is completed, your lessons, study materials, and assessments will display here.</p>
+          <Link className="button button-primary" to={`/student/payments?courseId=${encodeURIComponent(courseId)}`}>Pay My Fee</Link>
+        </div>
+      );
+    }
     if (completedEnrollment && !['overview', 'reports', 'certificate'].includes(activeTab)) {
       return <div className="card empty-state"><h2>Course completed</h2><p>Access to this course’s materials, practice, assessments, and sessions has ended.</p><Link className="button button-secondary" to={`/student/courses/${encodeURIComponent(courseId)}/certificate`}>View certificate</Link></div>;
     }
     switch (activeTab) {
       case 'overview':
         return <div className="course-overview-content">
-          <section className="card course-section"><h2>Course summary</h2><p>{course?.description || 'No course summary is available yet.'}</p>
+          <section className="card course-section">
+            <div className="list-heading">
+              <h2>Course summary</h2>
+              {activeEnrollment && (
+                <Link className="button button-primary" to={`/student/courses/${encodeURIComponent(courseId)}/player`}>
+                  Open Course Player
+                </Link>
+              )}
+            </div>
+            <p>{course?.description || 'No course summary is available yet.'}</p>
+            <CourseReviewsPanel courseId={courseId} canReview={Boolean(activeEnrollment)} />
             <div className="course-facts">
               <span><strong>Planned learning</strong>{course?.plannedHours ?? 0} hours</span>
               <span><strong>Learned</strong>{summary?.course.learnedHours ?? 0} hours</span>
@@ -224,8 +249,11 @@ export function StudentCourseDetailPage() {
             </>
             : syllabus.data && <div className="empty-state"><p>Syllabus not published yet</p></div>}
         </section>;
-      case 'videos':
-        return mediaContent('Videos', media.data?.items.filter((item) => item.type === 'VIDEO' && item.source !== 'YOUTUBE') ?? []);
+      case 'videos': {
+        const uploadedVideos = media.data?.items.filter((item) => item.type === 'VIDEO' && item.source !== 'YOUTUBE') ?? [];
+        const videoItems = uploadedVideos.length ? uploadedVideos : (media.data?.items.filter((item) => item.type === 'VIDEO') ?? []);
+        return mediaContent('Videos', videoItems);
+      }
       case 'audios':
         return mediaContent('Audios', media.data?.items.filter((item) => item.type === 'AUDIO') ?? []);
       case 'materials':
@@ -269,6 +297,19 @@ export function StudentCourseDetailPage() {
             {enrollment?.status === 'COMPLETED' && <span className="status-pill status-published">COURSE COMPLETED</span>}
             {enrollment?.status === 'ACTIVE' && <Button variant="danger" onClick={() => setConfirmDrop(true)}>Drop course</Button>}
             {enrollment?.status === 'PENDING' && <span className="status-pill status-pending">ENROLLMENT PENDING</span>}
+            {!enrollment && course.instructors.some((item) => item.instructor.id) && (
+              <select
+                className="input"
+                aria-label="Choose preferred tutor"
+                value={chosenTutorId}
+                onChange={(event) => setChosenTutorId(event.target.value)}
+              >
+                <option value="">Choose your tutor (optional)</option>
+                {course.instructors.map((item) => item.instructor.id ? (
+                  <option key={item.instructor.id} value={item.instructor.id}>{item.instructor.name}</option>
+                ) : null)}
+              </select>
+            )}
             {!enrollment && <Button disabled={mutation.isPending} onClick={() => mutation.mutate('enroll')}>{mutation.isPending ? 'Enrolling…' : 'Enroll in course'}</Button>}
           </div>
         </div>

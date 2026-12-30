@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes, useParams, useSearchParams } from 'react-router-dom';
+import { useAuth } from './auth/auth-context';
 import { RouteGuard } from './components/route-guard';
 import { Shell } from './components/shell';
 import { PageHeader } from './components/page-header';
@@ -27,7 +28,7 @@ import { NotesPage } from './pages/notes-page';
 import { OrganizationApprovalsPage } from './pages/organization-approvals-page';
 import { CreateOrganizationPage } from './pages/create-organization-page';
 import { OrganizationRegistrationPage } from './pages/organization-registration-page';
-import { AdminStudentRegistrationPage, RegisterPage } from './pages/register-page';
+import { AdminStudentRegistrationPage, RegisterPage, TutorStudentRegistrationPage } from './pages/register-page';
 import { StudentRegistrationStatusPage } from './pages/student-registration-status-page';
 import { TutorDetailsPage, TutorManagementPage } from './pages/tutor-page';
 import { StudentCourseDetailPage } from './pages/student-course-detail-page';
@@ -35,6 +36,16 @@ import { StudentCourseCatalogPage, StudentCoursesPage } from './pages/student-co
 import { StudentTutorsPage } from './pages/student-tutors-page';
 import { OrganizationTutorRatingsPage } from './pages/tutor-ratings-page';
 import { StudentMediaPlayerPage } from './pages/student-media-page';
+import { CoursePlayerPage } from './pages/course-player-page';
+import { MarketplacePage } from './pages/marketplace-page';
+import { CommerceManagementPage } from './pages/commerce-management-page';
+import { CodingSandboxPage } from './pages/coding-sandbox-page';
+import { DoubtsMentorshipPage } from './pages/doubts-mentorship-page';
+import { LearningJourneysPage } from './pages/learning-journeys-page';
+import { PlacementCohortsPage } from './pages/placement-cohorts-page';
+import { PublicVerifyPage } from './pages/public-verify-page';
+import { EnterpriseAnalyticsPage } from './pages/enterprise-analytics-page';
+import { ParentPortalPage } from './pages/parent-portal-page';
 import { QuestionPaperGeneratorPage } from './pages/question-paper-generator-page';
 import { TutorCourseAssessmentPage } from './pages/tutor-course-assessment-page';
 import { StudentPaymentsPage } from './pages/student-payments-page';
@@ -52,6 +63,11 @@ import { SuperAdminTutorsPage } from './pages/super-admin-tutors-page';
 import { SuperAdminStudentsPage } from './pages/super-admin-students-page';
 import { SuperAdminTutorCreatePage } from './pages/super-admin-tutor-create-page';
 import { SuperAdminStudentCreatePage } from './pages/super-admin-student-create-page';
+import { SuperAdminAdminsPage } from './pages/super-admin-admins-page';
+import { OrgAdminAdminsPage } from './pages/org-admin-admins-page';
+import { CompanyRegistrationPage } from './pages/company-registration-page';
+import { CalendarPage } from './pages/calendar-page';
+import { CompanyPartnerPortalPage } from './pages/company-partner-portal-page';
 import {
   PracticeQuestionBankPage, StudentAssessmentAttemptPage, StudentAssessmentResultPage,
   TeacherAssessmentsPage,
@@ -62,7 +78,17 @@ import {
   TrackKnowledgePage,
 } from './pages/student-portal-pages';
 
-const authenticatedRoles = ['STUDENT', 'TUTOR', 'ORG_ADMIN', 'SUPER_ADMIN'] as const;
+const authenticatedRoles = ['STUDENT', 'TUTOR', 'ORG_ADMIN', 'COMPANY_ADMIN', 'COMPANY_PARTNER', 'SUPER_ADMIN'] as const;
+
+function CompanyDashboard() {
+  const { user } = useAuth();
+  return <Dashboard role={user?.role === 'COMPANY_ADMIN' ? 'COMPANY_ADMIN' : 'SUPER_ADMIN'} />;
+}
+
+function CompanyApprovalsPage() {
+  const { user } = useAuth();
+  return <MyApprovalsPage role={user?.role === 'COMPANY_ADMIN' ? 'COMPANY_ADMIN' : 'SUPER_ADMIN'} />;
+}
 
 function TutorDashboard() {
   return <Dashboard role="TUTOR" />;
@@ -118,6 +144,10 @@ export function App() {
       <Route element={<Shell />}>
         <Route path="/" element={<Navigate to="/student/login" replace />} />
         <Route path="/organizations/register" element={<OrganizationRegistrationPage />} />
+        <Route path="/companies/register" element={<CompanyRegistrationPage mode="company" />} />
+        <Route path="/recruiters/register" element={<CompanyRegistrationPage mode="recruiter" />} />
+        <Route path="/verify/:code?" element={<PublicVerifyPage />} />
+        <Route path="/parent-portal" element={<ParentPortalPage />} />
         <Route path="/student/login" element={<LoginPage portal="student" />} />
         <Route path="/student/register" element={<RegisterPage role="STUDENT" />} />
         <Route path="/student/registration-status" element={<StudentRegistrationStatusPage />} />
@@ -125,6 +155,7 @@ export function App() {
         <Route path="/tutor/login" element={<LoginPage portal="tutor" />} />
         <Route path="/tutor/register" element={<RegisterPage role="TUTOR" />} />
         <Route path="/org-admin/login" element={<LoginPage portal="org-admin" />} />
+        <Route path="/company/login" element={<LoginPage portal="company" />} />
         <Route path="/super-admin/login" element={<LoginPage portal="super-admin" />} />
         <Route path="/unauthorized" element={<Unauthorized />} />
         <Route element={<RouteGuard roles={[...authenticatedRoles]} />}>
@@ -132,6 +163,7 @@ export function App() {
         </Route>
         <Route element={<RouteGuard roles={['STUDENT']} />}>
           <Route path="/student" element={<Dashboard role="STUDENT" />} />
+          <Route path="/student/calendar" element={<CalendarPage />} />
           <Route path="/student/courses" element={<StudentCoursesPage />} />
           <Route path="/student/enroll-courses" element={<StudentCourseCatalogPage />} />
           <Route path="/student/completed-courses" element={<StudentCompletedCoursesPage />} />
@@ -141,6 +173,12 @@ export function App() {
           <Route path="/student/question-paper" element={<QuestionPaperGeneratorPage />} />
           <Route path="/student/tutors" element={<StudentTutorsPage />} />
           <Route path="/student/payments" element={<StudentPaymentsPage />} />
+          <Route path="/student/marketplace" element={<MarketplacePage />} />
+          <Route path="/student/sandbox" element={<CodingSandboxPage />} />
+          <Route path="/student/doubts" element={<DoubtsMentorshipPage />} />
+          <Route path="/student/journeys" element={<LearningJourneysPage />} />
+          <Route path="/student/placement" element={<PlacementCohortsPage />} />
+          <Route path="/student/courses/:courseId/player" element={<CoursePlayerPage />} />
           <Route path="/student/courses/:courseId/:tab?" element={<StudentCourseDetailPage />} />
           <Route path="/student/courses/:courseId/media/:mediaId" element={<StudentMediaPlayerPage />} />
           <Route path="/student/media" element={<LegacyStudentLearningRedirect tab="media" />} />
@@ -174,15 +212,25 @@ export function App() {
           <Route path="/tutor/ratings" element={<Navigate to="/my-profile#ratings" replace />} />
           <Route path="/tutor/payments" element={<PaymentsManagementPage />} />
           <Route path="/tutor/students" element={<StudentsPage />} />
+          <Route path="/tutor/students/register" element={<TutorStudentRegistrationPage />} />
+          <Route path="/tutor/marketplace" element={<MarketplacePage />} />
+          <Route path="/tutor/commerce" element={<CommerceManagementPage />} />
+          <Route path="/tutor/sandbox" element={<CodingSandboxPage />} />
+          <Route path="/tutor/doubts" element={<DoubtsMentorshipPage />} />
+          <Route path="/tutor/journeys" element={<LearningJourneysPage />} />
+          <Route path="/tutor/placement" element={<PlacementCohortsPage />} />
+          <Route path="/tutor/analytics" element={<EnterpriseAnalyticsPage />} />
           <Route path="/tutor/tutors" element={<Navigate to="/my-profile" replace />} />
           <Route path="/tutor/materials" element={<NotesPage />} />
           <Route path="/tutor/notes" element={<Navigate to="/tutor/materials" replace />} />
+          <Route path="/tutor/attendance" element={<Navigate to="/tutor/calendar" replace />} />
           <Route path="/tutor/media" element={<MediaPage />} />
           <Route path="/tutor/library" element={<LibraryPage />} />
           <Route path="/tutor/library/:itemId" element={<LibraryPage />} />
           <Route path="/tutor/teaching-library" element={<LibraryPage kind="DOCUMENT" />} />
           <Route path="/tutor/teaching-library/:itemId" element={<LibraryPage kind="DOCUMENT" />} />
           <Route path="/tutor/sessions" element={<ExpertSessionsPage />} />
+          <Route path="/tutor/calendar" element={<CalendarPage />} />
           <Route path="/tutor/opportunities" element={<OpportunitiesPage />} />
           <Route path="/tutor/sessions/:sessionId/attendees" element={<SessionAttendeesPage />} />
           <Route path="/tutor/sessions/:sessionId/host" element={<SessionHostPage />} />
@@ -198,8 +246,13 @@ export function App() {
             <Route path="/tutor/courses/:courseId" element={<CourseDetailPage />} />
           </Route>
         </Route>
+        <Route element={<RouteGuard roles={['COMPANY_PARTNER']} />}>
+          <Route path="/company" element={<CompanyPartnerPortalPage />} />
+          <Route path="/company/calendar" element={<CalendarPage />} />
+        </Route>
         <Route element={<RouteGuard roles={['ORG_ADMIN']} />}>
           <Route path="/org-admin" element={<Dashboard role="ORG_ADMIN" />} />
+          <Route path="/org-admin/admins" element={<OrgAdminAdminsPage />} />
           <Route path="/org-admin/approvals" element={<MyApprovalsPage role="ORG_ADMIN" />} />
           <Route path="/org-admin/payments" element={<PaymentsManagementPage />} />
           <Route path="/org-admin/tutors/pending" element={<TutorApprovalsPage />} />
@@ -207,6 +260,11 @@ export function App() {
           <Route path="/org-admin/students/register" element={<AdminStudentRegistrationPage />} />
           <Route path="/org-admin/create-tutor" element={<TutorManagementPage />} />
           <Route path="/org-admin/students" element={<StudentsPage />} />
+          <Route path="/org-admin/commerce" element={<CommerceManagementPage />} />
+          <Route path="/org-admin/doubts" element={<DoubtsMentorshipPage />} />
+          <Route path="/org-admin/journeys" element={<LearningJourneysPage />} />
+          <Route path="/org-admin/placement" element={<PlacementCohortsPage />} />
+          <Route path="/org-admin/enterprise" element={<EnterpriseAnalyticsPage />} />
           <Route path="/org-admin/tutors" element={<TutorDetailsPage />} />
           <Route path="/org-admin/tutor-ratings" element={<OrganizationTutorRatingsPage />} />
           <Route path="/org-admin/materials" element={<NotesPage />} />
@@ -217,6 +275,7 @@ export function App() {
           <Route path="/org-admin/teaching-library" element={<LibraryPage kind="DOCUMENT" />} />
           <Route path="/org-admin/teaching-library/:itemId" element={<LibraryPage kind="DOCUMENT" />} />
           <Route path="/org-admin/sessions" element={<ExpertSessionsPage />} />
+          <Route path="/org-admin/calendar" element={<CalendarPage />} />
           <Route path="/org-admin/sessions/:sessionId/attendees" element={<SessionAttendeesPage />} />
           <Route path="/org-admin/sessions/:sessionId/host" element={<SessionHostPage />} />
           <Route path="/org-admin/learning/questions" element={<PracticeQuestionBankPage />} />
@@ -237,9 +296,13 @@ export function App() {
           <Route path="/my-profile" element={<MyProfilePage />} />
         </Route>
         <Route element={<RouteGuard roles={['SUPER_ADMIN']} />}>
+          <Route path="/super-admin/admins" element={<SuperAdminAdminsPage />} />
+        </Route>
+        <Route element={<RouteGuard roles={['SUPER_ADMIN', 'COMPANY_ADMIN']} />}>
           <Route path="/super-admin" element={<Navigate to="/super-admin/dashboard" replace />} />
-          <Route path="/super-admin/dashboard" element={<Dashboard role="SUPER_ADMIN" />} />
-          <Route path="/super-admin/approvals" element={<MyApprovalsPage role="SUPER_ADMIN" />} />
+          <Route path="/super-admin/dashboard" element={<CompanyDashboard />} />
+          <Route path="/super-admin/calendar" element={<CalendarPage />} />
+          <Route path="/super-admin/approvals" element={<CompanyApprovalsPage />} />
           <Route path="/super-admin/payments" element={<PaymentsManagementPage />} />
           <Route path="/super-admin/organizations/create" element={<CreateOrganizationPage />} />
           <Route path="/super-admin/organizations" element={<OrganizationApprovalsPage />} />

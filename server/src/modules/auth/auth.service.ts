@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcrypt';
 import {
-  AccountStatus, CourseStatus, LearnerCategory, NotificationType, OrganizationStatus, Prisma, RegistrationPaymentMethod,
-  RegistrationPaymentStatus, Role, StudentGender, StudentProfessionalRole, StudentStatus, type User,
+  AccountStatus, CourseStatus, LearnerCategory, NotificationType, OrganizationStatus, Prisma, RegistrationLinkSource, RegistrationPaymentMethod,
+  RegistrationPaymentStatus, Role, StudentGender, StudentProfessionalRole, StudentStatus, TutorLinkStatus, type User,
 } from '@prisma/client';
 import type { Express } from 'express';
 import { env } from '../../config/env.js';
@@ -22,6 +22,7 @@ import { removeRegistrationReceipt, saveRegistrationReceipt } from '../payments/
 import { removeResume, saveResume } from '../opportunities/resume.storage.js';
 import { recordUserLogin } from '../activity/activity-days.service.js';
 import { saveCustomRegistrationFiles } from '../customization/customization.service.js';
+import { getDefaultActiveOrganization, requestTutorOrganizationLink, resolvePublicInvite } from './registration-links.service.js';
 
 type RequestMeta = { ip: string | undefined; userAgent: string | undefined };
 type Credentials = { user: User; accessToken: string; refreshToken: string };
@@ -55,12 +56,6 @@ async function issueCredentials(user: User, meta: RequestMeta): Promise<Credenti
   const refreshToken = makeRefreshToken(user.id, user.role, sessionId, user.organizationId);
   await withRetryableTransaction(async () => {
     await prisma.$transaction(async (tx) => {
-      if (user.role === Role.STUDENT) {
-        await tx.session.updateMany({
-          where: { userId: user.id, organizationId: user.organizationId, revokedAt: null },
-          data: { revokedAt: new Date() },
-        });
-      }
       await tx.session.create({
         data: {
           id: sessionId,
@@ -302,8 +297,8 @@ type RegistrationDetails = {
   email: string;
   phone: string;
   password: string;
-  fatherName: string;
-  motherName: string;
+  fatherName?: string;
+  motherName?: string;
   aadhaarNumber?: string;
   apaarId?: string;
   learnerCategory: LearnerCategory;
@@ -316,7 +311,10 @@ type RegistrationDetails = {
 };
 
 type StudentRegistrationDetails = Omit<RegistrationDetails, 'organizationCode'> & {
+  organizationId?: string;
   organizationCode?: string;
+  referralCode?: string;
+  inviteToken?: string;
   studentId?: string;
   gender: StudentGender;
   registerNumber?: string;
@@ -342,8 +340,8 @@ function registrationProfileFields(
   courseTitle: string,
 ) {
   return {
-    fatherName: input.fatherName,
-    motherName: input.motherName,
+    fatherName: input.fatherName ?? '',
+    motherName: input.motherName ?? '',
     learnerCategory: input.learnerCategory,
     ...(input.gender !== undefined ? {
       gender: input.gender,
@@ -366,37 +364,102 @@ function registrationProfileFields(
 
 async function createStudentRegistration(
   input: StudentRegistrationDetails,
-  context: { organizationId?: string; actorId?: string } = {},
+  context: { organizationId?: string; actorId?: string; referredByTutorId?: string; linkSource?: RegistrationLinkSource } = {},
 ) {
   if (!env.ENABLE_AADHAAR_FIELD || !env.PII_ENCRYPTION_KEY) {
     throw new HttpError(503, 'Student registration requires enabled private Aadhaar document storage');
   }
-  const organization = context.organizationId
-    ? await prisma.organization.findFirst({
+  let resolvedOrganization: { id: string; code: string | null; name: string; currency: string } | null = null;
+  let referredByTutorId: string | null = context.referredByTutorId ?? null;
+  let linkSource: RegistrationLinkSource = context.linkSource ?? (context.actorId ? RegistrationLinkSource.DIRECT : RegistrationLinkSource.DEFAULT_ORG);
+  let consumedInviteId: string | null = null;
+
+  if (context.organizationId) {
+    resolvedOrganization = await prisma.organization.findFirst({
       where: {
         id: context.organizationId,
         isSystem: false,
         status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] },
       },
       select: { id: true, code: true, name: true, currency: true },
-    })
-    : input.organizationCode
-    ? await prisma.organization.findFirst({
+    });
+    if (!resolvedOrganization) throw new HttpError(404, 'Active organization not found');
+  } else if (input.inviteToken) {
+    const invite = await resolvePublicInvite(input.inviteToken);
+    if (invite.targetRole !== Role.STUDENT) throw new HttpError(400, 'This invitation link is not for student registration');
+    resolvedOrganization = {
+      id: invite.organization.id,
+      code: invite.organization.code,
+      name: invite.organization.name,
+      currency: invite.organization.currency,
+    };
+    referredByTutorId = invite.tutorProfile?.id ?? null;
+    linkSource = RegistrationLinkSource.INVITE;
+    consumedInviteId = invite.id;
+  } else if (input.referralCode) {
+    const trimmedReferral = input.referralCode.trim();
+    const tutorByReferral = await prisma.tutorProfile.findFirst({
+      where: {
+        referralCode: { equals: trimmedReferral, mode: 'insensitive' },
+        organization: { isSystem: false, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
+      },
+      select: {
+        id: true,
+        organization: { select: { id: true, code: true, name: true, currency: true } },
+      },
+    });
+    if (tutorByReferral) {
+      resolvedOrganization = tutorByReferral.organization;
+      referredByTutorId = tutorByReferral.id;
+      linkSource = RegistrationLinkSource.REFERRAL_CODE;
+    } else {
+      const orgByReferral = await prisma.organization.findFirst({
+        where: {
+          code: { equals: trimmedReferral, mode: 'insensitive' },
+          isSystem: false,
+          status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] },
+        },
+        select: { id: true, code: true, name: true, currency: true },
+      });
+      if (!orgByReferral) throw new HttpError(404, 'Invalid referral or organization code');
+      resolvedOrganization = orgByReferral;
+      linkSource = RegistrationLinkSource.REFERRAL_CODE;
+    }
+  } else if (input.organizationId) {
+    resolvedOrganization = await prisma.organization.findFirst({
+      where: {
+        id: input.organizationId,
+        isSystem: false,
+        status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] },
+      },
+      select: { id: true, code: true, name: true, currency: true },
+    });
+    if (!resolvedOrganization) throw new HttpError(404, 'Active organization not found');
+    linkSource = RegistrationLinkSource.DROPDOWN;
+  } else if (input.organizationCode) {
+    resolvedOrganization = await prisma.organization.findFirst({
       where: {
         code: { equals: input.organizationCode, mode: 'insensitive' },
         isSystem: false,
         status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] },
       },
       select: { id: true, code: true, name: true, currency: true },
-    })
-    : null;
-  if ((context.organizationId || input.organizationCode) && !organization) throw new HttpError(404, 'Active organization not found');
+    });
+    if (!resolvedOrganization) throw new HttpError(404, 'Active organization not found');
+    linkSource = RegistrationLinkSource.DROPDOWN;
+  } else {
+    resolvedOrganization = await getDefaultActiveOrganization();
+    if (resolvedOrganization) linkSource = RegistrationLinkSource.DEFAULT_ORG;
+  }
+
+  let organization = resolvedOrganization;
+  const strictOrgScope = organization && linkSource !== RegistrationLinkSource.DEFAULT_ORG;
   const course = await prisma.course.findFirst({
     where: {
       id: input.interestedCourseId,
-      ...registrationCourseWhere(input.learnerCategory, organization?.id),
-      ...(organization
-        ? { organizationId: organization.id }
+      ...registrationCourseWhere(input.learnerCategory, strictOrgScope ? organization?.id : undefined),
+      ...(strictOrgScope
+        ? { organizationId: organization!.id }
         : {
           organization: {
             is: { isSystem: false, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.APPROVED] } },
@@ -416,6 +479,9 @@ async function createStudentRegistration(
     },
   });
   if (!course) throw new HttpError(400, 'Choose a course available for registration');
+  if (!organization || linkSource === RegistrationLinkSource.DEFAULT_ORG) {
+    organization = course.organization;
+  }
   if (!course.eligibleLearnerCategories.includes(input.learnerCategory)) {
     throw new HttpError(400, 'Choose a course that matches your learner category');
   }
@@ -449,6 +515,9 @@ async function createStudentRegistration(
             create: {
               organizationId: selectedOrganization.id,
               studentId,
+              referredByTutorId,
+              registeredByUserId: context.actorId ?? null,
+              linkSource,
               status: StudentStatus.PENDING,
               ...registrationProfileFields(input, courseLabel),
             },
@@ -491,6 +560,12 @@ async function createStudentRegistration(
               fieldDefinitionId: definition.id,
               value: input.customFieldValues![definition.key] as Prisma.InputJsonValue,
             })),
+        });
+      }
+      if (consumedInviteId) {
+        await tx.registrationInvite.update({
+          where: { id: consumedInviteId },
+          data: { usedCount: { increment: 1 } },
         });
       }
       await tx.studentRegistrationDocument.createMany({
@@ -610,9 +685,76 @@ export async function registerStudentByOrgAdmin(
   const temporaryPassword = randomBytes(24).toString('base64url');
   const registration = await createStudentRegistration(
     { ...input, password: temporaryPassword },
-    { organizationId, actorId },
+    { organizationId, actorId, linkSource: RegistrationLinkSource.DIRECT },
   );
   return { ...registration, temporaryPassword };
+}
+
+export async function registerStudentByTutor(
+  organizationId: string,
+  actorId: string,
+  input: AdminStudentRegistrationDetails,
+) {
+  const tutorProfile = await prisma.tutorProfile.findFirst({
+    where: { userId: actorId, organizationId },
+    select: { id: true },
+  });
+  const temporaryPassword = randomBytes(24).toString('base64url');
+  const registration = await createStudentRegistration(
+    { ...input, password: temporaryPassword },
+    {
+      organizationId,
+      actorId,
+      referredByTutorId: tutorProfile?.id,
+      linkSource: RegistrationLinkSource.DIRECT,
+    },
+  );
+  return { ...registration, temporaryPassword };
+}
+
+export async function registerIndividualTutor(input: {
+  name: string;
+  phone: string;
+  email: string;
+  password: string;
+  qualification?: string;
+  organizationId?: string;
+  organizationCode?: string;
+  inviteToken?: string;
+}) {
+  const passwordHash = await bcrypt.hash(input.password, 12);
+  let user: { id: string; email: string; name: string; role: Role; status: AccountStatus; organizationId: string | null };
+  try {
+    user = await prisma.user.create({
+      data: {
+        organizationId: null,
+        email: input.email,
+        name: input.name,
+        phone: `+91${input.phone}`,
+        qualification: input.qualification || null,
+        passwordHash,
+        role: Role.TUTOR,
+        status: AccountStatus.APPROVED,
+      },
+      select: { id: true, email: true, name: true, role: true, status: true, organizationId: true },
+    });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'P2002') {
+      throw new HttpError(409, 'An independent tutor account with this email already exists');
+    }
+    throw error;
+  }
+
+  let link: Awaited<ReturnType<typeof requestTutorOrganizationLink>> | null = null;
+  if (input.inviteToken || input.organizationId || input.organizationCode) {
+    link = await requestTutorOrganizationLink({
+      tutorUserId: user.id,
+      organizationId: input.organizationId,
+      organizationCode: input.organizationCode,
+      inviteToken: input.inviteToken,
+    });
+  }
+  return { user, link };
 }
 
 export async function registerTutor(input: {
@@ -797,7 +939,30 @@ export function loginOrgAdmin(input: { organizationCode: string; email: string; 
   return loginTenant(Role.ORG_ADMIN, { ...input, identifier: input.email }, meta);
 }
 
-export async function loginTutor(input: { organizationCode: string; identifier: string; password: string }, meta: RequestMeta): Promise<Credentials> {
+export function loginCompanyPartner(input: { organizationCode: string; email: string; password: string }, meta: RequestMeta) {
+  return loginTenant(Role.COMPANY_PARTNER, { ...input, identifier: input.email }, meta);
+}
+
+export async function loginTutor(input: { organizationCode?: string; identifier: string; password: string }, meta: RequestMeta): Promise<Credentials> {
+  if (!input.organizationCode) {
+    const user = await prisma.user.findFirst({
+      where: {
+        role: Role.TUTOR,
+        organizationId: null,
+        email: { equals: input.identifier.trim(), mode: 'insensitive' },
+      },
+    });
+    if (!user || !(await bcrypt.compare(input.password, user.passwordHash))) {
+      await recordLogin(user?.id ?? null, null, meta, false);
+      throw new HttpError(401, 'Tutor email or password is incorrect');
+    }
+    if (!user.isActive || user.status !== AccountStatus.APPROVED) {
+      await recordLogin(user.id, null, meta, false);
+      throw new HttpError(403, statusMessage(user));
+    }
+    await recordLogin(user.id, null, meta, true);
+    return issueCredentials(user, meta);
+  }
   const organization = await prisma.organization.findFirst({
     where: { code: { equals: input.organizationCode, mode: 'insensitive' } },
     select: { id: true, status: true },
@@ -812,7 +977,25 @@ export async function loginTutor(input: { organizationCode: string; identifier: 
     if (organization.status === OrganizationStatus.PENDING) throw new HttpError(403, 'This organization is pending Super Admin approval.');
     throw new HttpError(403, 'This organization registration was rejected.');
   }
-  const user = await findTenantAccount(Role.TUTOR, organization.id, input.identifier);
+  let user = await findTenantAccount(Role.TUTOR, organization.id, input.identifier);
+  if (!user) {
+    const linked = await prisma.tutorOrganizationLink.findFirst({
+      where: {
+        organizationId: organization.id,
+        status: TutorLinkStatus.APPROVED,
+        OR: [
+          { tutorCode: { equals: input.identifier.trim(), mode: 'insensitive' } },
+          { tutorUser: { email: { equals: input.identifier.trim(), mode: 'insensitive' } } },
+        ],
+      },
+      include: { tutorUser: true },
+    });
+    if (linked) {
+      user = linked.tutorUser.organizationId === organization.id
+        ? linked.tutorUser
+        : await prisma.user.update({ where: { id: linked.tutorUser.id }, data: { organizationId: organization.id } });
+    }
+  }
   if (!user || !(await bcrypt.compare(input.password, user.passwordHash))) {
     await recordLogin(user?.id ?? null, organization.id, meta, false);
     throw new HttpError(401, 'Tutor ID/email or password is incorrect');
@@ -828,7 +1011,7 @@ export async function loginTutor(input: { organizationCode: string; identifier: 
 export async function loginSuperAdmin(input: { identifier: string; password: string }, meta: RequestMeta): Promise<Credentials> {
   const user = await prisma.user.findFirst({
     where: {
-      role: Role.SUPER_ADMIN,
+      role: { in: [Role.SUPER_ADMIN, Role.COMPANY_ADMIN] },
       organizationId: null,
       OR: [
         { username: { equals: input.identifier, mode: 'insensitive' } },
@@ -845,6 +1028,14 @@ export async function loginSuperAdmin(input: { identifier: string; password: str
     throw new HttpError(403, statusMessage(user));
   }
   await recordLogin(user.id, null, meta, true);
+  return issueCredentials(user, meta);
+}
+
+export async function issueCredentialsForUser(userId: string, meta: RequestMeta): Promise<Credentials> {
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user || !user.isActive || user.status !== AccountStatus.APPROVED) {
+    throw new HttpError(403, 'Account is not active');
+  }
   return issueCredentials(user, meta);
 }
 

@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AuthContext } from '../auth/auth-context';
 import { SuperAdminStudentCreatePage } from './super-admin-student-create-page';
 
 const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }));
@@ -21,12 +22,26 @@ function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={['/super-admin/organizations/students/create']}>
-        <Routes>
-          <Route path="/super-admin/organizations/students/create" element={<SuperAdminStudentCreatePage />} />
-          <Route path="/super-admin/organizations/students" element={<p>Students list</p>} />
-        </Routes>
-      </MemoryRouter>
+      <AuthContext.Provider value={{
+        user: {
+          id: 'sa-1',
+          name: 'Super Admin',
+          role: 'SUPER_ADMIN',
+          email: 'sa@test.local',
+          mustChangePassword: false,
+          organizationId: null,
+          organization: null,
+        },
+        loading: false,
+        logout: vi.fn(),
+      }}>
+        <MemoryRouter initialEntries={['/super-admin/organizations/students/create']}>
+          <Routes>
+            <Route path="/super-admin/organizations/students/create" element={<SuperAdminStudentCreatePage />} />
+            <Route path="/super-admin/organizations/students" element={<p>Students list</p>} />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>
     </QueryClientProvider>,
   );
 }

@@ -18,31 +18,31 @@ paymentsRouter.get('/student/:paymentId/receipt', requireOrganization, requireRo
 
 paymentsRouter.get(
   '/management/export.csv',
-  requireRoles(Role.TUTOR, Role.ORG_ADMIN, Role.SUPER_ADMIN),
+  requireRoles(Role.TUTOR, Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   validateQuery(paymentFiltersSchema),
   controller.managementExport,
 );
 paymentsRouter.get(
   '/management',
-  requireRoles(Role.TUTOR, Role.ORG_ADMIN, Role.SUPER_ADMIN),
+  requireRoles(Role.TUTOR, Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   validateQuery(paymentFiltersSchema),
   controller.managementData,
 );
 paymentsRouter.get(
   '/registration',
-  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN),
+  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   validateQuery(registrationPaymentFiltersSchema),
   controller.registrationPayments,
 );
 paymentsRouter.put(
   '/registration/:paymentId/confirm',
-  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN),
+  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   validateParams(paymentIdSchema),
   controller.confirmRegistrationPayment,
 );
 paymentsRouter.get(
   '/registration/:paymentId/receipt',
-  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN),
+  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   validateParams(paymentIdSchema),
   controller.registrationPaymentReceipt,
 );
@@ -88,14 +88,14 @@ paymentsRouter.put(
 );
 paymentsRouter.put(
   '/subscriptions/:subscriptionId/status',
-  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN),
+  requireRoles(Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   validateParams(subscriptionIdSchema),
   validateBody(subscriptionStatusSchema),
   controller.toggleSubscription,
 );
 paymentsRouter.put(
   '/platform/organizations/:organizationId/payments',
-  requireRoles(Role.SUPER_ADMIN),
+  requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   validateParams(organizationIdSchema),
   validateBody(organizationPaymentsToggleSchema),
   controller.toggleOrganizationPayments,

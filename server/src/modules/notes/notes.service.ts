@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import { basename, extname } from 'node:path';
 import { NotificationType, Prisma, Role } from '@prisma/client';
 import type { Express } from 'express';
@@ -96,11 +97,11 @@ async function notifyStudyMaterialPublished(
 
 function isVisible(note: { published: boolean; authorId: string }, userId: string, role: Role): boolean {
   if (role === Role.STUDENT) return note.published;
-  return note.published || note.authorId === userId || role === Role.ORG_ADMIN || role === Role.SUPER_ADMIN;
+  return note.published || note.authorId === userId || role === Role.ORG_ADMIN || isPlatformRole(role);
 }
 
 function requireNoteOwner(note: { authorId: string }, userId: string, role: Role): void {
-  if (role !== Role.ORG_ADMIN && role !== Role.SUPER_ADMIN && note.authorId !== userId) {
+  if (role !== Role.ORG_ADMIN && !isPlatformRole(role) && note.authorId !== userId) {
     throw new HttpError(403, 'You can manage only notes you created');
   }
 }
@@ -431,29 +432,6 @@ export async function noteForView(organizationId: string | null, noteId: string,
   };
 }
 
-export async function noteForDownload(organizationId: string | null, noteId: string, userId: string, role: Role) {
-  const tenantId = requireOrganizationId(organizationId);
-  if (role !== Role.ORG_ADMIN && role !== Role.SUPER_ADMIN && role !== Role.TUTOR) {
-    throw new HttpError(403, 'You do not have permission to download note files');
-  }
-  const note = await findNote(tenantId, noteId);
-  if (!isVisible(note, userId, role)) throw new HttpError(404, 'Note not found');
-  await validateNoteCourseAccess(tenantId, note, userId, role);
-  if (!note.storageKey) throw new HttpError(404, 'This note has no attached file');
-  const file = await localDiskStorage.open(note.storageKey);
-  await prisma.auditLog.create({
-    data: {
-      organizationId: tenantId,
-      actorId: userId,
-      action: 'NOTE_DOWNLOADED',
-      targetType: 'Note',
-      targetId: note.id,
-      metadata: {},
-    },
-  });
-  return {
-    ...file,
-    mimeType: note.mimeType ?? 'application/octet-stream',
-    originalName: note.originalName ?? 'note',
-  };
+export async function noteForDownload(): Promise<{ stream: NodeJS.ReadableStream; size: number; mimeType: string; originalName: string }> {
+  throw new HttpError(403, 'Study material downloads are disabled.');
 }

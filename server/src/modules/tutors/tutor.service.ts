@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import bcrypt from 'bcrypt';
 import { AccountStatus, CourseStatus, EnrollmentStatus, NotificationType, Prisma, Role, StudentStatus, SubscriptionStatus, TutorGameStatus } from '@prisma/client';
 import { fileTypeFromBuffer } from 'file-type';
@@ -106,13 +107,14 @@ export async function listAvailableTutors(organizationId: string | null, student
   if (courseId) {
     const enrollment = await prisma.enrollment.findFirst({
       where: { organizationId: tenantId, studentId, courseId, status: EnrollmentStatus.ACTIVE },
-      select: { id: true, course: { select: { learnerCategory: true } } },
+      select: { id: true, course: { select: { learnerCategory: true, eligibleLearnerCategories: true } } },
     });
     if (!enrollment) throw new HttpError(403, 'You must be actively enrolled in this course to choose a Tutor');
-    if (requiredCategory && requiredCategory !== enrollment.course.learnerCategory) {
+    const eligible = enrollment.course.eligibleLearnerCategories ?? [];
+    if (requiredCategory && !eligible.includes(requiredCategory) && requiredCategory !== enrollment.course.learnerCategory) {
       throw new HttpError(403, 'This course is not available for your learner category');
     }
-    requiredCategory = enrollment.course.learnerCategory;
+    requiredCategory = requiredCategory ?? enrollment.course.learnerCategory;
   }
   const profiles = await prisma.tutorProfile.findMany({
     where: {
@@ -543,7 +545,7 @@ export async function getTutor(organizationId: string | null, userId: string, ac
   if (!tutor) throw new HttpError(404, 'Tutor not found');
   const [summaries, ratingDetails, assignments] = await Promise.all([
     ratingSummaries(tenantId, [userId]),
-    actorRole === Role.ORG_ADMIN || actorRole === Role.SUPER_ADMIN || (actorRole === Role.TUTOR && actorId === userId)
+    actorRole === Role.ORG_ADMIN || isPlatformRole(actorRole) || (actorRole === Role.TUTOR && actorId === userId)
       ? listTutorReviews(tenantId, userId, actorId, actorRole)
       : Promise.resolve(null),
     prisma.courseInstructor.findMany({

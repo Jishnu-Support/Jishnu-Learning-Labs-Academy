@@ -32,8 +32,8 @@ const registrationFields = {
   email: emailSchema,
   phone: registrationPhone,
   password,
-  fatherName: z.string().trim().min(2, 'Enter your father’s name').max(120),
-  motherName: z.string().trim().min(2, 'Enter your mother’s name').max(120),
+  fatherName: z.string().trim().max(120).optional().default(''),
+  motherName: z.string().trim().max(120).optional().default(''),
   aadhaarNumber: optionalAadhaar,
   apaarId: optionalApaarId,
   learnerCategory: z.nativeEnum(LearnerCategory),
@@ -98,8 +98,12 @@ function validateStudentCategory(
   } else if (value.passedOutYear !== undefined || value.professionalRole || value.organizationName) {
     context.addIssue({ code: 'custom', path: ['learnerCategory'], message: 'Professional details are only valid for Professionals' });
   }
-  if (value.professionalRole !== StudentProfessionalRole.EMPLOYEE && value.organizationName) {
-    context.addIssue({ code: 'custom', path: ['organizationName'], message: 'Organization name is only required for employees' });
+  if (
+    value.professionalRole !== StudentProfessionalRole.EMPLOYEE &&
+    value.professionalRole !== StudentProfessionalRole.ENTREPRENEUR &&
+    value.organizationName
+  ) {
+    context.addIssue({ code: 'custom', path: ['organizationName'], message: 'Organization name is only required for employees or entrepreneurs' });
   }
 }
 
@@ -123,7 +127,10 @@ const studentRegistrationObject = z.object({
   ...registrationFields,
   ...studentCategoryFields,
   customFieldValues: z.record(z.string(), z.unknown()).optional().default({}),
+  organizationId: z.string().trim().min(1).max(64).optional(),
   organizationCode: organizationCodeSchema.optional(),
+  referralCode: z.string().trim().min(2).max(64).optional(),
+  inviteToken: z.string().trim().min(8).max(256).optional(),
   aadhaarNumber: optionalAadhaar,
   apaarId: optionalApaarId,
   studentId: z.string().trim().min(1).max(40).optional(),
@@ -149,16 +156,44 @@ export const studentRegistrationSchema = studentRegistrationObject
   .superRefine(validateStudentDocumentConsent);
 
 export const adminStudentRegistrationSchema = studentRegistrationObject
-  .omit({ organizationCode: true, password: true, studentId: true })
+  .omit({ organizationId: true, organizationCode: true, referralCode: true, inviteToken: true, password: true, studentId: true })
   .superRefine(validateRegistrationPrivacy)
   .superRefine(validateStudentCategory)
   .superRefine(validateStudentDocumentConsent);
 
 export const tutorRegistrationSchema = z.object({
   ...registrationFields,
+  organizationId: z.string().trim().min(1).max(64).optional(),
   organizationCode: organizationCodeSchema.optional(),
+  inviteToken: z.string().trim().min(8).max(256).optional(),
   tutorId: z.string().trim().max(40).optional(),
 }).superRefine(validateRegistrationPrivacy);
+
+export const individualTutorRegistrationSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  phone: registrationPhone,
+  email: emailSchema,
+  password,
+  qualification: z.string().trim().max(160).optional(),
+  organizationId: z.string().trim().min(1).max(64).optional(),
+  organizationCode: organizationCodeSchema.optional(),
+  inviteToken: z.string().trim().min(8).max(256).optional(),
+});
+
+export const tutorOrganizationLinkSchema = z.object({
+  organizationId: z.string().trim().min(1).max(64).optional(),
+  organizationCode: organizationCodeSchema.optional(),
+  inviteToken: z.string().trim().min(8).max(256).optional(),
+}).refine(
+  (value) => Boolean(value.organizationId || value.organizationCode || value.inviteToken),
+  'Select an organization, enter an organization code, or provide an invitation link',
+);
+
+export const createInviteSchema = z.object({
+  targetRole: z.enum(['STUDENT', 'TUTOR']).default('STUDENT'),
+  maxUses: z.coerce.number().int().positive().max(1000).optional(),
+  expiresInDays: z.coerce.number().int().positive().max(365).optional(),
+});
 
 export const studentLoginSchema = z.object({
   organizationCode: organizationCodeSchema,
@@ -173,7 +208,7 @@ export const portalLoginSchema = z.object({
 });
 
 export const tutorLoginSchema = z.object({
-  organizationCode: organizationCodeSchema,
+  organizationCode: organizationCodeSchema.optional(),
   identifier: z.string().trim().min(1).max(254),
   password: z.string().min(1).max(128),
 });

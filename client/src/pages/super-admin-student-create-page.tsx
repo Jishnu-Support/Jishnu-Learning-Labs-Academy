@@ -3,7 +3,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Toast } from '../components/feedback';
 import { PageHeader } from '../components/page-header';
+import { PortalSidebar } from '../components/portal-sidebar';
 import { SuperAdminPeopleTabs } from '../components/super-admin-people-tabs';
+import { useAuth } from '../auth/auth-context';
 import { Button } from '../components/ui/button';
 import { ApiError, api } from '../lib/api';
 
@@ -192,8 +194,12 @@ export function SuperAdminStudentCreatePage() {
     }
   };
 
+  const { user } = useAuth();
+
   return (
-    <section>
+    <div className="portal-layout">
+      <PortalSidebar role={user?.role ?? 'SUPER_ADMIN'} />
+      <section className="portal-content">
       <p className="eyebrow">SUPER ADMIN PORTAL</p>
       <PageHeader title="Create Student" backTo="/super-admin/organizations/students" breadcrumbs={['Dashboard', 'Organizations', 'Students', 'Create']} />
       <SuperAdminPeopleTabs />
@@ -366,6 +372,7 @@ export function SuperAdminStudentCreatePage() {
         </div>
       )}
       {toastMessage && <Toast message={toastMessage} onDismiss={() => setToastMessage('')} />}
-    </section>
+      </section>
+    </div>
   );
 }

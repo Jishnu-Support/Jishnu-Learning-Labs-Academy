@@ -1,0 +1,5 @@
+-- AlterEnum
+ALTER TYPE "Role" ADD VALUE IF NOT EXISTS 'COMPANY_PARTNER';
+
+-- AlterTable
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "companyPartnerId" TEXT;

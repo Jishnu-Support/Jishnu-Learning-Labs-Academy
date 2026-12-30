@@ -46,9 +46,10 @@ export function Shell() {
 
   const signOut = async () => {
     await logout();
-    const loginRoute = user?.role === 'SUPER_ADMIN' ? '/super-admin/login'
+    const loginRoute = (user?.role === 'SUPER_ADMIN' || user?.role === 'COMPANY_ADMIN') ? '/super-admin/login'
       : user?.role === 'ORG_ADMIN' ? '/org-admin/login'
-        : user?.role === 'TUTOR' ? '/tutor/login' : '/student/login';
+        : user?.role === 'COMPANY_PARTNER' ? '/company/login'
+          : user?.role === 'TUTOR' ? '/tutor/login' : '/student/login';
     navigate(loginRoute, { replace: true });
   };
   return (
@@ -60,16 +61,12 @@ export function Shell() {
             <BrandLogo className="topbar-logo" />
           </AppLink>
           <div className="topbar-actions">
-            {user && (user.organizationId || user.role === 'SUPER_ADMIN') && <NotificationBell />}
+            {user && (user.organizationId || user.role === 'SUPER_ADMIN' || user.role === 'COMPANY_ADMIN') && <NotificationBell />}
             {user && <span className="user-chip">{user.name} · {roleLabel(user.role)}</span>}
             {user && <Button variant="ghost" onClick={() => void signOut()}>Sign out</Button>}
           </div>
         </header>
         <main className={`page-wrap${isPortalSurface ? ' page-wrap-portal' : ''}`}><Outlet /></main>
-        <footer className="footer">
-          <span>Learn with clarity. Grow with confidence.</span>
-          <AppLink to="/super-admin/login">Platform Admin</AppLink>
-        </footer>
       </div>
     </BrandIntroGate>
   );

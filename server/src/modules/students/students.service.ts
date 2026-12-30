@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import bcrypt from 'bcrypt';
 import { AccountStatus, EnrollmentStatus, Prisma, Role, StudentStatus } from '@prisma/client';
 import { fileTypeFromBuffer } from 'file-type';
@@ -138,7 +139,7 @@ export async function listStudents(organizationId: string | null, input: Student
 
 export async function getStudent(organizationId: string | null, studentId: string, actorRole: Role, actorId: string) {
   const tenantId = requireOrganizationId(organizationId);
-  const canViewAdminDetails = actorRole === Role.ORG_ADMIN || actorRole === Role.SUPER_ADMIN;
+  const canViewAdminDetails = actorRole === Role.ORG_ADMIN || isPlatformRole(actorRole);
   const profile = await prisma.studentProfile.findFirst({
     where: {
       organizationId: tenantId,

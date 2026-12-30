@@ -45,6 +45,8 @@ const sessionFieldsSchema = z.object({
   freePreview: z.boolean().optional().default(false),
   status: z.enum([ExpertSessionStatus.DRAFT, ExpertSessionStatus.SCHEDULED]).optional().default(ExpertSessionStatus.SCHEDULED),
   meetingPlatform: z.nativeEnum(SessionMeetingPlatform).optional(),
+  deliveryMode: z.enum(['ONLINE', 'OFFLINE', 'HYBRID']).optional().default('ONLINE'),
+  venue: z.string().trim().max(300).nullable().optional(),
   meetingLink: z.string().url().nullable().optional(),
   meetingUrl: z.string().url().nullable().optional(),
   meetingId: z.string().trim().max(120).nullable().optional(),
@@ -54,6 +56,11 @@ const sessionFieldsSchema = z.object({
 });
 
 export const createSessionSchema = sessionFieldsSchema.superRefine((session, context) => {
+  const mode = session.deliveryMode ?? 'ONLINE';
+  if ((mode === 'OFFLINE' || mode === 'HYBRID') && !session.venue?.trim()) {
+    context.addIssue({ code: 'custom', path: ['venue'], message: 'Venue is required for offline or hybrid sessions' });
+  }
+  if (mode === 'OFFLINE') return;
   const platform = session.meetingPlatform ?? (session.meetingUrl ? SessionMeetingPlatform.GOOGLE_MEET : SessionMeetingPlatform.PLATFORM_ROOM);
   const link = session.meetingLink ?? session.meetingUrl ?? null;
   if (platform === SessionMeetingPlatform.PLATFORM_ROOM) {
@@ -96,6 +103,8 @@ export const createLibraryItemSchema = z.object({
   category: z.string().trim().min(2).max(80),
   subject: z.string().trim().max(80).optional(),
   title: z.string().trim().min(2).max(160),
+  authorName: z.string().trim().max(120).optional(),
+  materialSubType: z.enum(['SYLLABUS', 'TEXTBOOK', 'PRESENTATION', 'WORKBOOK', 'PRACTICAL', 'REFERENCE_BOOK', 'OTHER']).optional(),
   description: z.string().trim().max(4000).default(''),
   published: z.preprocess((value) => value === 'true' ? true : value === 'false' ? false : value, z.boolean()).optional().default(false),
   contentText: z.string().trim().max(100_000).optional(),
@@ -110,6 +119,8 @@ export const updateLibraryItemSchema = z.object({
   published: z.boolean().optional(),
   freePreview: z.preprocess((value) => value === 'true' ? true : value === 'false' ? false : value, z.boolean()).optional(),
   title: z.string().trim().min(2).max(160).optional(),
+  authorName: z.string().trim().max(120).nullable().optional(),
+  materialSubType: z.enum(['SYLLABUS', 'TEXTBOOK', 'PRESENTATION', 'WORKBOOK', 'PRACTICAL', 'REFERENCE_BOOK', 'OTHER']).nullable().optional(),
   description: z.string().trim().max(4000).optional(),
   category: z.string().trim().min(2).max(80).optional(),
   subject: z.string().trim().max(80).nullable().optional(),

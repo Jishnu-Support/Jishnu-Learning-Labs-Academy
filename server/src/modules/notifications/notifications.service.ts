@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import { EventEmitter } from 'node:events';
 import { NotificationType, Role } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
@@ -320,6 +321,6 @@ export async function updateNotificationPreferences(
 }
 
 function requireScope(organizationId: string | null, role: Role) {
-  if (!organizationId && role !== Role.SUPER_ADMIN) throw new HttpError(403, 'An organization-scoped account is required');
+  if (!organizationId && !isPlatformRole(role)) throw new HttpError(403, 'An organization-scoped account is required');
   return organizationId;
 }

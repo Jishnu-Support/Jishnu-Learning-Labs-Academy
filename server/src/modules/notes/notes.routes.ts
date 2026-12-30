@@ -25,7 +25,7 @@ notesRouter.post('/:noteId/unpublish', requireRoles(...noteEditors), validatePar
 notesRouter.delete('/:noteId', requireRoles(...noteEditors), validateParams(noteParamSchema), controller.remove);
 
 export const superAdminNotesRouter = Router({ mergeParams: true });
-superAdminNotesRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN), selectActiveOrganizationForSuperAdmin);
+superAdminNotesRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN), selectActiveOrganizationForSuperAdmin);
 superAdminNotesRouter.get('/', controller.list);
 superAdminNotesRouter.post('/', upload.single('file'), validateBody(createNoteSchema), controller.create);
 superAdminNotesRouter.get('/:noteId/view', validateParams(noteParamSchema), controller.view);

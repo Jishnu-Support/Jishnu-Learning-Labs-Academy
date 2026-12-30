@@ -1,3 +1,4 @@
+import { isPlatformRole } from '../../utils/roles.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, extname } from 'node:path';
 import type { Express } from 'express';
@@ -28,7 +29,7 @@ function tenantId(actor: Actor) {
 }
 
 function requireManager(role: Role) {
-  if (role !== Role.ORG_ADMIN && role !== Role.TUTOR && role !== Role.SUPER_ADMIN) {
+  if (role !== Role.ORG_ADMIN && role !== Role.TUTOR && !isPlatformRole(role)) {
     throw new HttpError(403, 'Tutor, Org Admin, or Super Admin access is required');
   }
 }
@@ -270,12 +271,16 @@ type SessionInput = {
   courseId: string;
   batchId?: string | null;
   title: string;
+  authorName?: string;
+  materialSubType?: string;
   description: string;
   startsAt: string;
   durationMinutes: number;
   freePreview?: boolean;
   status?: 'DRAFT' | 'SCHEDULED';
   meetingPlatform?: SessionMeetingPlatform;
+  deliveryMode?: 'ONLINE' | 'OFFLINE' | 'HYBRID';
+  venue?: string | null;
   meetingLink?: string | null;
   meetingUrl?: string | null;
   meetingId?: string | null;
@@ -341,6 +346,8 @@ export async function createSession(actor: Actor, input: SessionInput) {
         status,
         batchId: input.batchId ?? null,
         meetingPlatform,
+        deliveryMode: input.deliveryMode ?? 'ONLINE',
+        venue: input.venue?.trim() || null,
         meetingLink: input.meetingLink ?? input.meetingUrl ?? null,
         meetingUrl: input.meetingLink ?? input.meetingUrl ?? null,
         meetingId: input.meetingId ?? null,
@@ -627,7 +634,7 @@ export async function hostSession(actor: Actor, sessionId: string) {
 }
 
 export async function markSessionHostJoined(actor: Actor, sessionId: string) {
-  if (actor.role !== Role.TUTOR && actor.role !== Role.SUPER_ADMIN) {
+  if (actor.role !== Role.TUTOR && !isPlatformRole(actor.role)) {
     throw new HttpError(403, 'Only the session tutor or a Super Admin can open the platform room');
   }
   const session = await managedSession(actor, sessionId);
@@ -705,6 +712,14 @@ export async function markAttendance(actor: Actor, sessionId: string, studentId:
   return result;
 }
 
+export async function bulkMarkAttendance(actor: Actor, sessionId: string, studentIds: string[], status: AttendanceMark) {
+  const results = [];
+  for (const studentId of studentIds) {
+    results.push(await markAttendance(actor, sessionId, studentId, status));
+  }
+  return { count: results.length, status };
+}
+
 export async function studentAttendance(actor: Actor, courseId?: string) {
   if (actor.role !== Role.STUDENT) throw new HttpError(403, 'Only students can view their attendance');
   const organizationId = tenantId(actor);
@@ -743,7 +758,7 @@ export async function studentAttendance(actor: Actor, courseId?: string) {
 
 function librarySummary(item: {
   id: string; scope: LibraryItemScope; organizationId: string | null; kind: LibraryKind; category: string; subject: string | null;
-  title: string; description: string; published: boolean; conversionStatus: DocumentConversionStatus; freePreview?: boolean; createdAt: Date;
+  title: string; authorName?: string | null; materialSubType?: string | null; description: string; published: boolean; conversionStatus: DocumentConversionStatus; freePreview?: boolean; createdAt: Date;
   course: { id: string; code: string; title: string } | null; savedBy: Array<{ studentId: string }>;
   coverStorageKey?: string | null; storageKey?: string | null; originalName?: string | null;
   platformCourseAssignments?: Array<{ course: { id: string; code: string; title: string } }>;
@@ -753,6 +768,8 @@ function librarySummary(item: {
   return {
     id: item.id, scope: item.scope, organizationId: item.organizationId, kind: item.kind, category: item.category,
     subject: item.subject, title: item.title,
+    authorName: item.authorName ?? null,
+    materialSubType: item.materialSubType ?? null,
     description: item.description, published: item.published, conversionStatus: item.conversionStatus,
     freePreview: item.freePreview ?? false, createdAt: item.createdAt,
     course: item.course,
@@ -790,7 +807,14 @@ export async function listLibrary(actor: Actor, input: {
         organizationId,
         studentId: actor.userId,
         status: EnrollmentStatus.ACTIVE,
-        ...(studentProfile?.learnerCategory ? { course: { learnerCategory: studentProfile.learnerCategory } } : {}),
+        ...(studentProfile?.learnerCategory ? {
+          course: {
+            OR: [
+              { eligibleLearnerCategories: { has: studentProfile.learnerCategory } },
+              { learnerCategory: studentProfile.learnerCategory },
+            ],
+          },
+        } : {}),
       },
       select: { courseId: true },
     })).map(({ courseId }) => courseId)
@@ -896,7 +920,7 @@ export async function listLibrary(actor: Actor, input: {
   const summaries = items.map((item) => ({
     ...librarySummary({ ...item, savedBy: item.savedBy ?? [] }),
     canManage: item.scope === LibraryItemScope.ORGANIZATION && (
-      actor.role === Role.ORG_ADMIN || actor.role === Role.SUPER_ADMIN ||
+      actor.role === Role.ORG_ADMIN || isPlatformRole(actor.role) ||
       actor.role === Role.TUTOR && item.createdById === actor.userId
     ),
   }));
@@ -949,11 +973,11 @@ async function canAccessLibraryItem(actor: Actor, itemId: string) {
   if (actor.role === Role.STUDENT && item.kind !== LibraryKind.BOOK) {
     throw new HttpError(404, 'Reference book not found');
   }
-  if (item.scope === LibraryItemScope.PLATFORM && actor.role !== Role.SUPER_ADMIN &&
+  if (item.scope === LibraryItemScope.PLATFORM && !isPlatformRole(actor.role) &&
       (!organizationId || !item.platformCourseAssignments.length && !item.tutorAssignments.length && !item.batchAssignments.length)) {
     throw new HttpError(404, 'Library item not found');
   }
-  if (item.scope === LibraryItemScope.PLATFORM && actor.role === Role.SUPER_ADMIN && organizationId &&
+  if (item.scope === LibraryItemScope.PLATFORM && isPlatformRole(actor.role) && organizationId &&
       !item.platformCourseAssignments.length && !item.tutorAssignments.length && !item.batchAssignments.length) {
     throw new HttpError(404, 'Library item not assigned to this organization');
   }
@@ -1018,6 +1042,8 @@ type LibraryCreateInput = {
   category: string;
   subject?: string;
   title: string;
+  authorName?: string;
+  materialSubType?: string;
   description: string;
   contentText?: string;
   externalUrl?: string;
@@ -1090,6 +1116,8 @@ async function createLibraryRecord(
           category: input.category,
           subject: input.subject?.trim() || null,
           title: input.title,
+          authorName: input.authorName?.trim() || null,
+          materialSubType: input.materialSubType ?? null,
           description: input.description,
           contentText: uploadedFile ? null : input.contentText ?? null,
           externalUrl: input.externalUrl ?? null,
@@ -1159,7 +1187,7 @@ export async function createLibraryItem(actor: Actor, input: LibraryCreateInput,
 }
 
 export async function createPlatformLibraryItem(actor: Actor, input: LibraryCreateInput, file?: Express.Multer.File, cover?: Express.Multer.File) {
-  if (actor.role !== Role.SUPER_ADMIN || actor.organizationId !== null) {
+  if (!isPlatformRole(actor.role) || actor.organizationId !== null) {
     throw new HttpError(403, 'Platform materials can only be created by a platform Super Admin');
   }
   return createLibraryRecord(actor, LibraryItemScope.PLATFORM, null, input, file, cover);
@@ -1232,7 +1260,7 @@ export async function getLibraryItem(actor: Actor, itemId: string) {
   return {
     ...librarySummary(item),
     canManage: item.scope === LibraryItemScope.ORGANIZATION && (
-      actor.role === Role.ORG_ADMIN || actor.role === Role.SUPER_ADMIN ||
+      actor.role === Role.ORG_ADMIN || isPlatformRole(actor.role) ||
       actor.role === Role.TUTOR && item.createdById === actor.userId
     ),
     externalUrl: item.kind === LibraryKind.LINK ? item.externalUrl : null,
@@ -1371,7 +1399,7 @@ export async function saveLibraryItem(actor: Actor, itemId: string, saved: boole
 }
 
 function requirePlatformSuperAdmin(actor: Actor) {
-  if (actor.role !== Role.SUPER_ADMIN || actor.organizationId !== null) {
+  if (!isPlatformRole(actor.role) || actor.organizationId !== null) {
     throw new HttpError(403, 'Platform Library management is restricted to Super Admin');
   }
 }
@@ -1441,7 +1469,7 @@ export async function listPlatformLibrary(actor: Actor, input: { search?: string
 }
 
 export async function getLibraryAssignmentTargets(actor: Actor, organizationId: string) {
-  if (actor.role !== Role.SUPER_ADMIN && actor.organizationId !== organizationId) {
+  if (!isPlatformRole(actor.role) && actor.organizationId !== organizationId) {
     throw new HttpError(403, 'You can manage assignments only within your organization');
   }
   if (actor.role === Role.TUTOR) {
@@ -1662,7 +1690,7 @@ export async function setOrganizationLibraryAssignments(actor: Actor, itemId: st
 }
 
 export async function getLibraryUsage(actor: Actor, itemId: string) {
-  if (actor.role !== Role.ORG_ADMIN && actor.role !== Role.SUPER_ADMIN) {
+  if (actor.role !== Role.ORG_ADMIN && !isPlatformRole(actor.role)) {
     throw new HttpError(403, 'Only organization admins and Super Admin can view Library usage');
   }
   const organizationId = actor.organizationId;

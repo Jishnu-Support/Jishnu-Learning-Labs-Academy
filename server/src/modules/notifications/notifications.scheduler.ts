@@ -40,6 +40,7 @@ async function createSessionReminders(now: Date) {
   const ranges = [
     { type: NotificationType.SESSION_REMINDER, key: '24h', start: new Date(now.getTime() + 23 * 60 * 60 * 1000), end: new Date(now.getTime() + 24 * 60 * 60 * 1000), label: 'in one day' },
     { type: NotificationType.SESSION_REMINDER, key: '1h', start: new Date(now.getTime() + 59 * 60 * 1000), end: new Date(now.getTime() + 60 * 60 * 1000), label: 'in one hour' },
+    { type: NotificationType.SESSION_REMINDER, key: '15m', start: new Date(now.getTime() + 14 * 60 * 1000), end: new Date(now.getTime() + 15 * 60 * 1000), label: 'in 15 minutes' },
     { type: NotificationType.SESSION_REMINDER, key: 'start', start: new Date(now.getTime() - 60_000), end: new Date(now.getTime() + 60_000), label: 'now' },
   ];
   const scheduledSessions = await prisma.expertSession.findMany({

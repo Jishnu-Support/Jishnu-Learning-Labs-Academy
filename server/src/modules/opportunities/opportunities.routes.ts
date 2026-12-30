@@ -75,7 +75,7 @@ orgAdminOpportunitiesRouter.patch(
 );
 
 export const superAdminOpportunitiesRouter = Router();
-superAdminOpportunitiesRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN));
+superAdminOpportunitiesRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN));
 superAdminOpportunitiesRouter.get('/', controller.listManaged);
 superAdminOpportunitiesRouter.post('/', validateBody(createOpportunitySchema), controller.create);
 superAdminOpportunitiesRouter.get('/export-applications.csv', controller.exportApplications);

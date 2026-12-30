@@ -6,7 +6,7 @@ import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
 import { Button } from '../components/ui/button';
 import { api, apiBlob, downloadBlob } from '../lib/api';
-import type { Role } from '../types';
+import { isPlatformRole, type  Role  } from '../types';
 
 type PaymentRecord = {
   id: string;
@@ -145,7 +145,7 @@ const emptySettings: SettingsForm = {
 };
 
 function dashboardPath(role: Role) {
-  return role === 'SUPER_ADMIN' ? '/super-admin/dashboard' : role === 'ORG_ADMIN' ? '/org-admin' : '/tutor';
+  return isPlatformRole(role) ? '/super-admin/dashboard' : role === 'ORG_ADMIN' ? '/org-admin' : '/tutor';
 }
 
 function filterQuery(filters: Filters) {
@@ -181,7 +181,7 @@ export function PaymentsManagementPage() {
   const queryClient = useQueryClient();
   const isTutor = role === 'TUTOR';
   const isOrgAdmin = role === 'ORG_ADMIN';
-  const isSuperAdmin = role === 'SUPER_ADMIN';
+  const isSuperAdmin = isPlatformRole(role);
   const [filters, setFilters] = useState(initialFilters);
   const [settings, setSettings] = useState(emptySettings);
   const [courseId, setCourseId] = useState('');

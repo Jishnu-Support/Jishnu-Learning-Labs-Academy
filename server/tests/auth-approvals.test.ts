@@ -1128,8 +1128,8 @@ describe('multi-organization authentication and approvals', () => {
     expect(firstLogin.status).toBe(200);
     const secondLogin = await studentLogin(organization.code!, 'SINGLE-ID');
     expect(secondLogin.status).toBe(200);
-    expect((await request(app).get('/api/auth/me').set('Cookie', oldCookie)).status).toBe(401);
-    expect(await prisma.session.count({ where: { userId: active.id, revokedAt: null } })).toBe(1);
+    expect((await request(app).get('/api/auth/me').set('Cookie', oldCookie)).status).toBe(200);
+    expect(await prisma.session.count({ where: { userId: active.id, revokedAt: null } })).toBe(2);
   });
 
   it('returns a safe current-user profile for every role and rejects invalid, expired, and revoked sessions', async () => {

@@ -1,16 +1,21 @@
 import { Router, type RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import multer from 'multer';
-import { authenticate } from '../../middleware/authenticate.js';
+import { Role } from '@prisma/client';
+import { authenticate, requireOrganization, requireRoles } from '../../middleware/authenticate.js';
 import { validateBody } from '../../middleware/validate.js';
 import { env } from '../../config/env.js';
 import { HttpError } from '../../utils/http-error.js';
 import { mapStudentRegistrationUploadError, studentRegistrationUpload } from '../students/registration-documents.upload.js';
 import * as controller from './auth.controller.js';
 import {
+  adminStudentRegistrationSchema,
   changePasswordSchema,
+  createInviteSchema,
+  individualTutorRegistrationSchema,
   portalLoginSchema,
   tutorLoginSchema,
+  tutorOrganizationLinkSchema,
   tutorRegistrationSchema,
   studentLoginSchema,
   studentRegistrationSchema,
@@ -72,10 +77,32 @@ authRouter.get('/registration-options', registrationOptionsLimiter, controller.r
 authRouter.post('/students/registration-status', registrationStatusLimiter, validateBody(registrationStatusSchema), controller.studentRegistrationStatus);
 authRouter.post('/instructors/register', authLimiter, controller.deprecatedInstructorRegistration);
 authRouter.post('/tutors/register', authLimiter, registrationReceiptUpload, validateBody(tutorRegistrationSchema), controller.registerTutor);
+authRouter.post('/tutors/individual', authLimiter, validateBody(individualTutorRegistrationSchema), controller.registerIndividualTutor);
+authRouter.get('/tutors/organization-links', authenticate, requireRoles(Role.TUTOR), controller.listTutorOrgLinks);
+authRouter.post('/tutors/organization-links', authenticate, requireRoles(Role.TUTOR), validateBody(tutorOrganizationLinkSchema), controller.requestTutorOrgLink);
+authRouter.post('/tutors/organization-links/:linkId/activate', authenticate, requireRoles(Role.TUTOR), controller.activateTutorOrgLink);
+authRouter.post(
+  '/tutors/students/register',
+  authenticate,
+  requireOrganization,
+  requireRoles(Role.TUTOR),
+  studentRegistrationUpload,
+  mapStudentRegistrationUploadError,
+  validateBody(adminStudentRegistrationSchema),
+  controller.registerStudentByTutor,
+);
+authRouter.get('/invites/:token', registrationStatusLimiter, controller.resolveInvite);
+authRouter.get('/invites', authenticate, requireOrganization, requireRoles(Role.ORG_ADMIN, Role.TUTOR, Role.SUPER_ADMIN, Role.COMPANY_ADMIN), controller.listInvites);
+authRouter.post('/invites', authenticate, requireOrganization, requireRoles(Role.ORG_ADMIN, Role.TUTOR, Role.SUPER_ADMIN, Role.COMPANY_ADMIN), validateBody(createInviteSchema), controller.createInvite);
+authRouter.delete('/invites/:inviteId', authenticate, requireOrganization, requireRoles(Role.ORG_ADMIN, Role.TUTOR, Role.SUPER_ADMIN, Role.COMPANY_ADMIN), controller.revokeInvite);
+authRouter.get('/org-admin/tutor-links', authenticate, requireOrganization, requireRoles(Role.ORG_ADMIN), controller.listOrgTutorLinks);
+authRouter.post('/org-admin/tutor-links/:linkId/approve', authenticate, requireOrganization, requireRoles(Role.ORG_ADMIN), controller.approveOrgTutorLink);
+authRouter.post('/org-admin/tutor-links/:linkId/reject', authenticate, requireOrganization, requireRoles(Role.ORG_ADMIN), controller.rejectOrgTutorLink);
 authRouter.post('/students/login', loginLimiter, validateBody(studentLoginSchema), controller.studentLogin);
 authRouter.post('/instructors/login', authLimiter, controller.deprecatedInstructorLogin);
 authRouter.post('/tutors/login', loginLimiter, validateBody(tutorLoginSchema), controller.tutorLogin);
 authRouter.post('/org-admin/login', loginLimiter, validateBody(portalLoginSchema), controller.orgAdminLogin);
+authRouter.post('/company/login', loginLimiter, validateBody(portalLoginSchema), controller.companyPartnerLogin);
 authRouter.post('/super-admin/login', loginLimiter, validateBody(superAdminLoginSchema), controller.superAdminLogin);
 authRouter.post('/refresh', authLimiter, controller.refresh);
 authRouter.post('/logout', authenticate, controller.logout);

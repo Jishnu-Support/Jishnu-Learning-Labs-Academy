@@ -41,7 +41,7 @@ const fieldTypes: Record<RegistrationDocumentField, StudentRegistrationDocumentT
 
 function requiredFields(category: LearnerCategory): RegistrationDocumentField[] {
   const categoryFields = category === LearnerCategory.SCHOOL
-    ? ['schoolTenthMarksheet', 'schoolStudentIdCard']
+    ? ['schoolStudentIdCard']
     : category === LearnerCategory.COLLEGE
       ? ['collegeTenthMarksheet', 'collegeTwelfthMarksheet', 'collegeIdCard']
       : ['professionalTenthCertificate', 'professionalTwelfthCertificate', 'professionalDegreeCertificate'];
@@ -65,7 +65,7 @@ export async function saveStudentRegistrationDocuments(
 ): Promise<StoredRegistrationDocument[]> {
   const allowedFields = new Set<RegistrationDocumentField>([
     ...requiredFields(category),
-    ...(category === LearnerCategory.SCHOOL ? ['schoolCourseCertificate' as const] : []),
+    ...(category === LearnerCategory.SCHOOL ? ['schoolTenthMarksheet' as const, 'schoolCourseCertificate' as const] : []),
   ]);
   for (const field of registrationDocumentFields) {
     if (files[field] && !allowedFields.has(field)) {

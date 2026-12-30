@@ -137,7 +137,7 @@ export function StudentMediaPage() {
                       )}
                       <div className="media-actions">
                         {item.locked
-                          ? <Link className="button" to="/student/payments">Pay My Fee</Link>
+                          ? <Link className="button" to={`/student/payments?courseId=${encodeURIComponent(item.course.id)}`}>Pay My Fee</Link>
                           : <Link className="button button-secondary" to={`/student/courses/${item.course.id}/media/${item.id}`}>{item.completed ? 'Replay' : 'Continue watching'}</Link>}
                         <span className="media-status">{item.completed ? 'Completed' : 'In progress'}</span>
                       </div>
@@ -281,7 +281,7 @@ export function StudentMediaPlayerPage() {
         <section className="portal-content">
           <PageHeader title="Media unavailable" backTo={coursePath} breadcrumbs={['My Course', 'Videos & Audios']} />
           <p role="alert" className="notice notice-error">{mediaQuery.error instanceof ApiError ? mediaQuery.error.message : 'Could not open this media.'}</p>
-          <Link className="button" to="/student/payments">Pay My Fee</Link>
+          <Link className="button" to={courseId ? `/student/payments?courseId=${encodeURIComponent(courseId)}` : '/student/payments'}>Pay My Fee</Link>
         </section>
       </div>
     );

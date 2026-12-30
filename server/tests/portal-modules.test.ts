@@ -606,8 +606,8 @@ describe('Checkpoint 1B protected notes', () => {
       request(app).get(`/api/notes/${tutorNoteId}/download`).set('Cookie', studentCookie),
     ]);
     expect(deniedStudentMutations.map(({ status }) => status)).toEqual([403, 403, 403, 403, 403, 403]);
-    expect((await request(app).get(`/api/notes/${otherNoteId}/download`).set('Cookie', tutorCookie)).status).toBe(404);
-    expect((await request(app).get(`/api/notes/${tutorNoteId}/download`).set('Cookie', tutorCookie)).headers['content-disposition']).toContain('attachment');
+    expect((await request(app).get(`/api/notes/${otherNoteId}/download`).set('Cookie', tutorCookie)).status).toBe(403);
+    expect((await request(app).get(`/api/notes/${tutorNoteId}/download`).set('Cookie', tutorCookie)).status).toBe(403);
 
     expect((await request(app).post(`/api/notes/${tutorNoteId}/unpublish`).set('Cookie', tutorCookie)).status).toBe(200);
     expect((await request(app).post(`/api/notes/${tutorNoteId}/publish`).set('Cookie', tutorCookie)).status).toBe(200);

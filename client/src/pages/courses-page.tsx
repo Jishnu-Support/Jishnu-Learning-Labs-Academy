@@ -7,7 +7,7 @@ import { PageHeader } from '../components/page-header';
 import { PortalSidebar } from '../components/portal-sidebar';
 import { Button } from '../components/ui/button';
 import { ApiError, api } from '../lib/api';
-import type { Role } from '../types';
+import { isPlatformRole, type  Role  } from '../types';
 
 type Status = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
 type LearnerCategory = 'SCHOOL' | 'COLLEGE' | 'PROFESSIONAL';
@@ -40,6 +40,7 @@ type Course = {
   status: Status;
   minimumAttendancePercent: number;
   requiresAssessmentPass: boolean;
+  requirePaymentBeforeAccess?: boolean;
   instructors: Array<{ instructor: Instructor }>;
   topics: Array<{ id: string; plannedHours: number }>;
   _count: { enrollments: number; notes: number };
@@ -70,6 +71,7 @@ type CourseForm = {
   endDate: string;
   minimumAttendancePercent: string;
   requiresAssessmentPass: boolean;
+  requirePaymentBeforeAccess: boolean;
   instructorIds: string[];
 };
 const noInstructors: Instructor[] = [];
@@ -87,7 +89,7 @@ function safeReturnTo(value: string | null, base: string) {
 }
 
 function roleDashboard(role: Role) {
-  return role === 'ORG_ADMIN' ? '/org-admin' : role === 'SUPER_ADMIN' ? '/super-admin/organizations' : '/tutor';
+  return role === 'ORG_ADMIN' ? '/org-admin' : isPlatformRole(role) ? '/super-admin/organizations' : '/tutor';
 }
 
 function emptyForm(instructors: Instructor[], role: Role, userId?: string): CourseForm {
@@ -104,21 +106,22 @@ function emptyForm(instructors: Instructor[], role: Role, userId?: string): Cour
     endDate: '',
     minimumAttendancePercent: '75',
     requiresAssessmentPass: true,
+    requirePaymentBeforeAccess: false,
     instructorIds: role === 'TUTOR' && userId ? [userId] : instructors.slice(0, 1).map(({ id }) => id),
   };
 }
 
 export function CoursesPage() {
   const { user } = useAuth();
-  const role: Role = user?.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : user?.role === 'ORG_ADMIN' ? 'ORG_ADMIN' : 'TUTOR';
+  const role: Role = isPlatformRole(user?.role) ? 'SUPER_ADMIN' : user?.role === 'ORG_ADMIN' ? 'ORG_ADMIN' : 'TUTOR';
   const { organizationId } = useParams();
-  const isPlatformScope = role === 'SUPER_ADMIN' && !organizationId;
+  const isPlatformScope = isPlatformRole(role) && !organizationId;
   const base = isPlatformScope
     ? '/super-admin/courses'
-    : role === 'SUPER_ADMIN'
+    : isPlatformRole(role)
     ? `/super-admin/organizations/${encodeURIComponent(organizationId ?? '')}/courses`
     : routeForRole(role);
-  const apiBase = role === 'SUPER_ADMIN' ? base : '/courses';
+  const apiBase = isPlatformRole(role) ? base : '/courses';
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [showOrganizationPicker, setShowOrganizationPicker] = useState(false);
@@ -253,7 +256,7 @@ export function CoursesPage() {
             <Button type="button" onClick={() => { setCourseDialog('create'); setCourseFormError(''); }}>+ Add Course</Button>
             <Link className="button button-secondary" to={`${base}/new?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Add New Course</Link>
           </>}
-          {role === 'SUPER_ADMIN' && (isPlatformScope
+          {isPlatformRole(role) && (isPlatformScope
             ? <Button type="button" onClick={() => setShowOrganizationPicker(true)}>Add New Course</Button>
             : <Link className="button button-primary" to={`${base}/new?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Add New Course</Link>)}
         </div>
@@ -261,7 +264,7 @@ export function CoursesPage() {
         {query.error && <p className="notice notice-error" role="alert">{query.error instanceof ApiError ? query.error.message : 'Courses could not be loaded.'}</p>}
         {actionError && <p className="notice notice-error" role="alert">{actionError}</p>}
         {query.data && courses.length === 0 && <div className="card empty-state">
-          <h2>{!search && !status && !category && role === 'SUPER_ADMIN' && organizationId ? 'No courses added yet.' : 'No courses found'}</h2>
+          <h2>{!search && !status && !category && isPlatformRole(role) && organizationId ? 'No courses added yet.' : 'No courses found'}</h2>
           <p>{search || status || category ? 'Adjust your search or filters.' : 'Create a course to get started.'}</p>
         </div>}
         {courses.length > 0 && <div className="table-scroll card course-management-table-scroll">
@@ -282,7 +285,7 @@ export function CoursesPage() {
                 {(role !== 'TUTOR' || course.instructors.some(({ instructor }) => instructor.id === user?.id)) && <Link className="button button-secondary" to={`${isPlatformScope
                   ? `/super-admin/organizations/${encodeURIComponent(course.organization.id ?? '')}/courses`
                   : base}/${course.id}?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>View course</Link>}
-                {course.status !== 'ARCHIVED' && (role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <>
+                {course.status !== 'ARCHIVED' && (role === 'ORG_ADMIN' || isPlatformRole(role)) && <>
                   <Link className="button button-ghost" to={`${isPlatformScope
                     ? `/super-admin/organizations/${encodeURIComponent(course.organization.id ?? '')}/courses`
                     : base}/${course.id}/edit?returnTo=${encodeURIComponent(`${base}${window.location.search}`)}`}>Edit</Link>
@@ -397,15 +400,15 @@ export function CoursesPage() {
 
 export function CourseFormPage() {
   const { user } = useAuth();
-  const role: Role = user?.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : user?.role === 'ORG_ADMIN' ? 'ORG_ADMIN' : 'TUTOR';
+  const role: Role = isPlatformRole(user?.role) ? 'SUPER_ADMIN' : user?.role === 'ORG_ADMIN' ? 'ORG_ADMIN' : 'TUTOR';
   const navigate = useNavigate();
   const params = useParams();
   const [searchParams] = useSearchParams();
   const organizationId = params.organizationId;
-  const apiBase = role === 'SUPER_ADMIN'
+  const apiBase = isPlatformRole(role)
     ? `/super-admin/organizations/${encodeURIComponent(organizationId ?? '')}/courses`
     : '/courses';
-  const base = role === 'SUPER_ADMIN'
+  const base = isPlatformRole(role)
     ? `/super-admin/organizations/${encodeURIComponent(organizationId ?? '')}/courses`
     : routeForRole(role);
   const courseId = params.courseId;
@@ -440,6 +443,7 @@ export function CourseFormPage() {
         endDate: course.endDate.slice(0, 10),
         minimumAttendancePercent: String(course.minimumAttendancePercent),
         requiresAssessmentPass: course.requiresAssessmentPass,
+        requirePaymentBeforeAccess: course.requirePaymentBeforeAccess ?? false,
         instructorIds: course.instructors.map(({ instructor }) => instructor.id),
       };
       setForm(values);
@@ -463,11 +467,11 @@ export function CourseFormPage() {
         minimumAttendancePercent: Number(form.minimumAttendancePercent),
         description: form.description || null,
         thumbnailUrl: form.thumbnailUrl || null,
-        ...((role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') ? {
+        ...((role === 'ORG_ADMIN' || isPlatformRole(role)) ? {
           learnerCategory: form.eligibleLearnerCategories[0] ?? 'PROFESSIONAL',
           eligibleLearnerCategories: form.eligibleLearnerCategories,
         } : {}),
-        ...(role === 'ORG_ADMIN' || role === 'SUPER_ADMIN'
+        ...(role === 'ORG_ADMIN' || isPlatformRole(role)
           ? { registrationMonthlyFee: form.registrationMonthlyFee.trim() ? Number(form.registrationMonthlyFee) : null }
           : {}),
       };
@@ -508,9 +512,9 @@ export function CourseFormPage() {
             <Field label="Start date" type="date" value={form.startDate} onChange={(event) => update('startDate', event.target.value)} required />
             <Field label="End date" type="date" value={form.endDate} onChange={(event) => update('endDate', event.target.value)} required />
             <Field label="Minimum attendance (%)" type="number" min={0} max={100} value={form.minimumAttendancePercent} onChange={(event) => update('minimumAttendancePercent', event.target.value)} required />
-            {(role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <Field label="First-month registration fee (organization currency)" type="number" min={0.01} step="0.01" value={form.registrationMonthlyFee} onChange={(event) => update('registrationMonthlyFee', event.target.value)} />}
+            {(role === 'ORG_ADMIN' || isPlatformRole(role)) && <Field label="First-month registration fee (organization currency)" type="number" min={0.01} step="0.01" value={form.registrationMonthlyFee} onChange={(event) => update('registrationMonthlyFee', event.target.value)} />}
           </div>
-          {(role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <fieldset className="course-instructor-list">
+          {(role === 'ORG_ADMIN' || isPlatformRole(role)) && <fieldset className="course-instructor-list">
             <legend>Available to learner categories</legend>
             <p className="muted">Students see this course only when their registration category is selected.</p>
             {learnerCategoryOptions.map(([value, label]) => (
@@ -526,10 +530,11 @@ export function CourseFormPage() {
               </label>
             ))}
           </fieldset>}
-          {(role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && <p className="muted">This fee is collected for the registration period only. Future renewals continue through Pay My Fee using the selected Tutor’s plan.</p>}
+          {(role === 'ORG_ADMIN' || isPlatformRole(role)) && <p className="muted">This fee is collected for the registration period only. Future renewals continue through Pay My Fee using the selected Tutor’s plan.</p>}
           <label className="field"><span>Description</span><textarea className="input textarea" value={form.description} onChange={(event) => update('description', event.target.value)} maxLength={5000} /></label>
           <Field label="Course thumbnail URL (HTTPS)" type="url" value={form.thumbnailUrl} onChange={(event) => update('thumbnailUrl', event.target.value)} maxLength={2000} />
           <label className="course-instructor-option"><input type="checkbox" checked={form.requiresAssessmentPass} onChange={(event) => update('requiresAssessmentPass', event.target.checked)} /><span>Require passing the course assessment for completion</span></label>
+          <label className="course-instructor-option"><input type="checkbox" checked={form.requirePaymentBeforeAccess} onChange={(event) => update('requirePaymentBeforeAccess', event.target.checked)} /><span>Require payment before course content displays (payment-gated)</span></label>
           <fieldset className="course-instructor-list"><legend>Assign Tutors</legend>
             {instructorQuery.isLoading && <p className="loading" role="status">Loading approved Tutors…</p>}
             {!instructorQuery.isLoading && instructors.length === 0 && <p className="muted">No approved Tutors are available.</p>}
@@ -561,7 +566,7 @@ export function CourseFormPage() {
           {invalidDateOrder && <p className="notice notice-error" role="alert">End date must be on or after the start date.</p>}
           {error && <p className="notice notice-error" role="alert">{error}</p>}
           <div className="row-actions">
-            <Button type="submit" disabled={mutation.isPending || !form.instructorIds.length || invalidDateOrder || ((role === 'ORG_ADMIN' || role === 'SUPER_ADMIN') && !form.eligibleLearnerCategories.length)}>{mutation.isPending ? 'Saving…' : courseId ? 'Save changes' : 'Create course'}</Button>
+            <Button type="submit" disabled={mutation.isPending || !form.instructorIds.length || invalidDateOrder || ((role === 'ORG_ADMIN' || isPlatformRole(role)) && !form.eligibleLearnerCategories.length)}>{mutation.isPending ? 'Saving…' : courseId ? 'Save changes' : 'Create course'}</Button>
             <Button type="button" variant="secondary" onClick={() => {
               if (!dirty || window.confirm('Discard changes? You have unsaved changes.')) navigate(backTo);
             }} disabled={mutation.isPending}>Cancel</Button>

@@ -15,7 +15,7 @@ import {
   verificationCodeSchema,
 } from './student-portal.schemas.js';
 
-const managers = [Role.TUTOR, Role.ORG_ADMIN, Role.SUPER_ADMIN] as const;
+const managers = [Role.TUTOR, Role.ORG_ADMIN, Role.SUPER_ADMIN, Role.COMPANY_ADMIN] as const;
 const libraryUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 2 } }).fields([
   { name: 'file', maxCount: 1 },
   { name: 'cover', maxCount: 1 },
@@ -65,6 +65,7 @@ managerRoutes.post('/sessions/:sessionId/host', validateParams(sessionIdSchema),
 managerRoutes.post('/sessions/:sessionId/host-joined', validateParams(sessionIdSchema), controller.markSessionHostJoined);
 managerRoutes.get('/sessions/:sessionId/attendees', validateParams(sessionIdSchema), controller.attendees);
 managerRoutes.put('/sessions/:sessionId/attendance/:studentId', validateParams(sessionAttendanceParamsSchema), controller.markAttendance);
+managerRoutes.post('/sessions/:sessionId/attendance/bulk', validateParams(sessionIdSchema), controller.bulkMarkAttendance);
 managerRoutes.get('/library', controller.listLibrary);
 managerRoutes.get('/library/targets', controller.libraryAssignmentTargets);
 managerRoutes.post('/library', libraryUploadLimiter, libraryUpload, validateBody(createLibraryItemSchema), controller.createLibraryItem);
@@ -105,13 +106,13 @@ studentPortalRouter.use('/manage', manager);
 export const superAdminStudentPortalRouter = Router({ mergeParams: true });
 superAdminStudentPortalRouter.use(
   authenticate,
-  requireRoles(Role.SUPER_ADMIN),
+  requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN),
   selectActiveOrganizationForSuperAdmin,
 );
 superAdminStudentPortalRouter.use('/manage', managerRoutes);
 
 export const superAdminPlatformLibraryRouter = Router();
-superAdminPlatformLibraryRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN));
+superAdminPlatformLibraryRouter.use(authenticate, requireRoles(Role.SUPER_ADMIN, Role.COMPANY_ADMIN));
 superAdminPlatformLibraryRouter.get('/', controller.listPlatformLibrary);
 superAdminPlatformLibraryRouter.post('/', libraryUploadLimiter, libraryUpload, validateBody(createLibraryItemSchema), controller.createPlatformLibraryItem);
 superAdminPlatformLibraryRouter.get('/organizations/:organizationId/targets', validateParams(organizationIdSchema), controller.platformLibraryAssignmentTargets);

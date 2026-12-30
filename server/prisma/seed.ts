@@ -1857,6 +1857,36 @@ async function main() {
     passwordHash: superAdminPasswordHash,
     syncPassword: true,
   });
+  await seedUser({
+    organizationId: null,
+    username: 'JIT_Admin_2',
+    email: 'admin2@jishnu.local',
+    name: 'Secondary Super Admin',
+    role: Role.SUPER_ADMIN,
+    status: AccountStatus.APPROVED,
+    passwordHash: superAdminPasswordHash,
+    syncPassword: true,
+  });
+  await seedUser({
+    organizationId: null,
+    username: 'COMP_Admin_1',
+    email: 'companyadmin1@jishnu.local',
+    name: 'Company Operations Admin',
+    role: Role.COMPANY_ADMIN,
+    status: AccountStatus.APPROVED,
+    passwordHash,
+    syncPassword: true,
+  });
+  await seedUser({
+    organizationId: null,
+    username: 'COMP_Admin_2',
+    email: 'companyadmin2@jishnu.local',
+    name: 'Company Academic Admin',
+    role: Role.COMPANY_ADMIN,
+    status: AccountStatus.APPROVED,
+    passwordHash,
+    syncPassword: true,
+  });
 
   const primaryOrganization = await seedOrganization({
     name: 'Jishnu Learning Labs Demo',
@@ -1864,6 +1894,15 @@ async function main() {
     headName: 'Demo Organization Head',
     email: 'orgadmin@jll-demo.local',
     status: OrganizationStatus.ACTIVE,
+  });
+  await seedUser({
+    organizationId: primaryOrganization.id,
+    email: 'orgadmin2@jll-demo.local',
+    name: 'Demo Co-Admin',
+    role: Role.ORG_ADMIN,
+    status: AccountStatus.APPROVED,
+    passwordHash,
+    syncPassword: true,
   });
   const secondOrganization = await seedOrganization({
     name: 'Northstar Academy',
@@ -1961,8 +2000,11 @@ async function main() {
   console.log('\n=== DEVELOPMENT-ONLY SEED CREDENTIALS ===');
   console.log(`Password for all seeded accounts: ${developmentPassword}`);
   console.log(`SUPER_ADMIN: ${superAdminUsername} / ${superAdminPassword} (email ${superAdminEmail}, no organization code)`);
+  console.log(`SUPER_ADMIN 2: JIT_Admin_2 / ${superAdminPassword} (email admin2@jishnu.local, no organization code)`);
+  console.log(`COMPANY_ADMIN: COMP_Admin_1 / ${developmentPassword} (email companyadmin1@jishnu.local, no organization code)`);
+  console.log(`COMPANY_ADMIN 2: COMP_Admin_2 / ${developmentPassword} (email companyadmin2@jishnu.local, no organization code)`);
   console.log('Jishnu Learning Labs Demo organization code: jll-demo');
-  console.log('ORG_ADMIN: orgadmin@jll-demo.local');
+  console.log('ORG_ADMIN: orgadmin@jll-demo.local, orgadmin2@jll-demo.local');
   console.log('TUTOR accounts: tutor-a@jll-demo.local (TUT-0101), tutor-b@jll-demo.local (TUT-0102)');
   console.log('PENDING TUTOR: pending-tutor-a@jll-demo.local (TUT-0103)');
   console.log('TUTOR: STF-1001 (tutor1@jll-demo.local), STF-1002 (tutor2@jll-demo.local), pending STF-1003 (pending-tutor@jll-demo.local)');

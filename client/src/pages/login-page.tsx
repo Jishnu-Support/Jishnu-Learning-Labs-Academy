@@ -16,7 +16,7 @@ const loginSchema = z.object({
   identifier: z.string().optional(),
   password: z.string().min(1, 'Enter your password'),
 });
-type Portal = 'student' | 'tutor' | 'org-admin' | 'super-admin';
+type Portal = 'student' | 'tutor' | 'org-admin' | 'company' | 'super-admin';
 type Props = { portal: Portal };
 
 const portalDetails: Record<Portal, {
@@ -50,9 +50,16 @@ const portalDetails: Record<Portal, {
     role: 'ORG_ADMIN',
     identifierLabel: 'Email address',
   },
+  company: {
+    title: 'Hire certified talent.',
+    subtitle: 'Sign in with your organization code and recruiter email.',
+    endpoint: '/auth/company/login',
+    role: 'COMPANY_PARTNER',
+    identifierLabel: 'Email address',
+  },
   'super-admin': {
-    title: 'Platform administration.',
-    subtitle: 'Sign in with your Super Admin username or email.',
+    title: 'Company administration.',
+    subtitle: 'Sign in with your Company Super Admin or Company Admin username or email.',
     endpoint: '/auth/super-admin/login',
     role: 'SUPER_ADMIN',
     identifierLabel: 'Username or email',
@@ -63,6 +70,7 @@ const demoAccounts: Record<Portal, { identifier: string; organizationCode?: stri
   student: { identifier: 'STU-1003', organizationCode: 'jll-demo' },
   tutor: { identifier: 'STF-1001', organizationCode: 'jll-demo' },
   'org-admin': { identifier: 'orgadmin@jll-demo.local', organizationCode: 'jll-demo' },
+  company: { identifier: 'hr@partner.local', organizationCode: 'jll-demo' },
   'super-admin': {
     identifier: import.meta.env.VITE_DEMO_SUPER_ADMIN_USERNAME
       ?? import.meta.env.VITE_DEMO_SUPER_ADMIN_EMAIL
@@ -71,8 +79,9 @@ const demoAccounts: Record<Portal, { identifier: string; organizationCode?: stri
 };
 
 function routeForRole(role: Role): string {
-  if (role === 'SUPER_ADMIN') return '/super-admin/dashboard';
+  if (role === 'SUPER_ADMIN' || role === 'COMPANY_ADMIN') return '/super-admin/dashboard';
   if (role === 'ORG_ADMIN') return '/org-admin';
+  if (role === 'COMPANY_PARTNER') return '/company';
   if (role === 'TUTOR') return '/tutor';
   return `/${role.toLowerCase()}`;
 }
@@ -94,7 +103,7 @@ export function LoginPage({ portal }: Props) {
     && Boolean(demoPassword);
   const form = useForm<z.infer<typeof loginSchema>>({
     resolver: zodResolver(loginSchema.superRefine((values, context) => {
-      if (portal !== 'super-admin' && !selfStudentLogin && !values.organizationCode?.trim()) {
+      if (portal !== 'super-admin' && portal !== 'tutor' && !selfStudentLogin && !values.organizationCode?.trim()) {
         context.addIssue({ code: 'custom', path: ['organizationCode'], message: 'Enter your organization code' });
       }
       if (!values.identifier?.trim()) {
@@ -117,6 +126,15 @@ export function LoginPage({ portal }: Props) {
     if (stateTarget && stateTarget.startsWith('/')) return stateTarget;
     return null;
   })();
+  const [sessionNotice, setSessionNotice] = useState<string | null>(() => {
+    try {
+      const value = window.sessionStorage.getItem('jll:session-expired-reason');
+      if (value) window.sessionStorage.removeItem('jll:session-expired-reason');
+      return value;
+    } catch {
+      return null;
+    }
+  });
   const mutation = useMutation({
     mutationFn: (values: z.infer<typeof loginSchema>) => {
       const body: Record<string, string> = { password: values.password };
@@ -135,9 +153,11 @@ export function LoginPage({ portal }: Props) {
           // Remembering an organization is optional when storage is unavailable.
         }
       }
+      await queryClient.setQueryData(['me'], data.user);
+      setSessionNotice(null);
       await queryClient.invalidateQueries({ queryKey: ['me'] });
       window.dispatchEvent(new Event(INTRO_LOGIN_SUCCESS_EVENT));
-      const destination = data.user.mustChangePassword ? '/change-password' : (returnTo ?? routeForRole(data.user.role));
+      const destination = data.user.mustChangePassword ? '/change-password' : routeForRole(data.user.role);
       navigate(destination, { replace: true });
     },
   });
@@ -153,50 +173,82 @@ export function LoginPage({ portal }: Props) {
         <p className="story-note">A focused place to learn, practice, and move forward.</p>
       </div>
       <form className="card auth-card" onSubmit={submit}>
-        <div><p className="eyebrow">{portal.toUpperCase().replace('-', ' ')} PORTAL</p><h2>Sign in</h2></div>
+        <nav className="portal-switcher" aria-label="Choose portal">
+          <Link className={portal === 'student' ? 'active' : ''} to={`/student/login${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ''}`}>Student</Link>
+          <Link className={portal === 'tutor' ? 'active' : ''} to={`/tutor/login${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ''}`}>Tutor</Link>
+          <Link className={portal === 'org-admin' ? 'active' : ''} to={`/org-admin/login${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ''}`}>Org Admin</Link>
+          <Link className={portal === 'company' ? 'active' : ''} to={`/company/login${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ''}`}>Recruiters</Link>
+          <Link className={portal === 'super-admin' ? 'active' : ''} to={`/super-admin/login${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ''}`}>Company</Link>
+        </nav>
+        <div>
+          <p className="eyebrow">{portal === 'super-admin' ? 'COMPANY PORTAL' : portal === 'company' ? 'RECRUITERS PORTAL' : `${portal.toUpperCase().replace('-', ' ')} PORTAL`}</p>
+          <h2>Sign in</h2>
+        </div>
+        {sessionNotice && <p className="notice notice-warning" role="status">{sessionNotice}</p>}
         {showDemoCredentials && (
-          <section className="demo-credentials" aria-label="Development demo credentials">
-            <h3>Development demo account</h3>
-            {portal !== 'super-admin' && <p><strong>Organization code:</strong> {demoAccount.organizationCode}</p>}
-            <p><strong>{identifierLabel}:</strong> {demoAccount.identifier}</p>
-            <p><strong>Password:</strong> {demoPassword}</p>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                if (portal === 'student') setStudentLoginType('organization');
-                form.setValue('organizationCode', demoAccount.organizationCode ?? '');
-                form.setValue('identifier', demoAccount.identifier);
-                form.setValue('password', demoPassword);
-              }}
-            >
-              Fill demo credentials
-            </Button>
-          </section>
+          <details className="demo-credentials" aria-label="Development demo credentials">
+            <summary className="demo-credentials-summary">
+              <span>Demo account ({demoAccount.identifier})</span>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={(event) => {
+                  event.preventDefault();
+                  if (portal === 'student') setStudentLoginType('organization');
+                  form.setValue('organizationCode', demoAccount.organizationCode ?? '');
+                  form.setValue('identifier', demoAccount.identifier);
+                  form.setValue('password', demoPassword);
+                }}
+              >
+                Fill demo credentials
+              </Button>
+            </summary>
+            <div className="demo-credentials-body">
+              {portal !== 'super-admin' && <p><strong>Organization code:</strong> {demoAccount.organizationCode}</p>}
+              <p><strong>{identifierLabel}:</strong> {demoAccount.identifier}</p>
+              <p><strong>Password:</strong> {demoPassword}</p>
+            </div>
+          </details>
         )}
         {portal === 'student' && (
-          <label className="field">
-            <span>Student account type</span>
-            <select
-              className="input"
-              value={studentLoginType}
-              onChange={(event) => {
-                const nextType = event.target.value === 'self' ? 'self' : 'organization';
-                setStudentLoginType(nextType);
-                form.setValue('organizationCode', nextType === 'self' ? 'SELF' : '', { shouldValidate: true });
+          <div className="login-mode-toggle" role="group" aria-label="Student account type">
+            <button
+              type="button"
+              className={`tab-button${studentLoginType === 'organization' ? ' active' : ''}`}
+              onClick={() => {
+                setStudentLoginType('organization');
+                form.setValue('organizationCode', '', { shouldValidate: true });
               }}
             >
-              <option value="organization">Organization</option>
-              <option value="self">Self / Independent</option>
-            </select>
-          </label>
+              Organization Student
+            </button>
+            <button
+              type="button"
+              className={`tab-button${studentLoginType === 'self' ? ' active' : ''}`}
+              onClick={() => {
+                setStudentLoginType('self');
+                form.setValue('organizationCode', 'SELF', { shouldValidate: true });
+              }}
+            >
+              Independent Learner
+            </button>
+          </div>
         )}
         {portal !== 'super-admin' && !selfStudentLogin && (
-          <Field label="Organization Code" autoComplete="organization" {...form.register('organizationCode')} error={form.formState.errors.organizationCode?.message} />
+          <Field
+            label={portal === 'tutor' ? 'Organization Code (optional for independent tutors)' : 'Organization Code'}
+            placeholder="e.g. jll-demo"
+            autoComplete="organization"
+            {...form.register('organizationCode')}
+            error={form.formState.errors.organizationCode?.message}
+          />
+        )}
+        {selfStudentLogin && (
+          <p className="muted login-helper-note">Signing in as an independent learner — no organization code required.</p>
         )}
         <Field
           label={identifierLabel}
-          type={portal === 'org-admin' ? 'email' : 'text'}
+          type={portal === 'org-admin' || portal === 'company' ? 'email' : 'text'}
           autoComplete="username"
           {...form.register('identifier')}
           error={form.formState.errors.identifier?.message}
@@ -205,13 +257,7 @@ export function LoginPage({ portal }: Props) {
         {mutation.error && <p className="notice notice-error" role="alert">{mutation.error instanceof ApiError ? mutation.error.message : 'Unable to sign in. Please try again.'}</p>}
         <Button type="submit" disabled={mutation.isPending}>{mutation.isPending ? 'Signing in…' : 'Sign in'}</Button>
         {details.registration && !selfStudentLogin && <p className="form-foot">New to the organization? <Link to={details.registration}>Register as {portal}</Link></p>}
-        <p className="form-foot"><Link to="/organizations/register">Register an organization</Link></p>
-        <div className="portal-links">
-          <Link to="/student/login">Student</Link>
-          <Link to="/tutor/login">Tutor</Link>
-          <Link to="/org-admin/login">Org Admin</Link>
-          <Link to="/super-admin/login">Super Admin</Link>
-        </div>
+        <p className="form-foot"><Link to="/organizations/register">Register a new organization</Link> · <Link to="/companies/register">Company registration</Link> · <Link to="/recruiters/register">Recruiter registration</Link></p>
       </form>
     </section>
   );

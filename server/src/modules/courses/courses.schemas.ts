@@ -16,8 +16,13 @@ const courseFields = {
   endDate: z.iso.date(),
   minimumAttendancePercent: z.number().int().min(0).max(100),
   requiresAssessmentPass: z.boolean(),
+  requirePaymentBeforeAccess: z.boolean().optional(),
   instructorIds: z.array(z.string().cuid()).min(1).max(20),
 };
+
+export const enrollCourseSchema = z.object({
+  selectedTutorId: z.string().cuid().optional(),
+}).optional();
 
 export const courseIdSchema = z.object({ courseId: z.string().cuid() });
 export const topicIdSchema = z.object({ courseId: z.string().cuid(), topicId: z.string().cuid() });

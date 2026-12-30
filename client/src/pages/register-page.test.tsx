@@ -42,7 +42,7 @@ function renderAdminRegistration() {
 
 function uploadRequiredDocuments(category: 'SCHOOL' | 'COLLEGE' | 'PROFESSIONAL') {
   const labels = category === 'SCHOOL'
-    ? ['Aadhaar Card *', '10th Marksheet *', 'Student ID Card *']
+    ? ['Aadhaar Card *', 'Student ID Card *']
     : category === 'COLLEGE'
       ? ['Aadhaar Card *', '10th Marksheet *', '12th Marksheet *', 'College ID Card *']
       : ['Aadhaar Card *', '10th Marksheet *', '12th Marksheet *', 'Degree Certificate *'];
@@ -77,6 +77,13 @@ function mockRegistrationApi(
 ) {
   const registerRequest = vi.fn();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes('/organizations/public')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ data: { organizations: [], defaultOrganization: null } }),
+      };
+    }
     if (String(input).includes('/auth/registration-options') || String(input).includes('/auth/registration-courses')) {
       const requestedCategory = new URL(String(input), 'http://localhost').searchParams.get('category');
       const courses = [
@@ -108,8 +115,6 @@ async function fillValidStudentRegistration(completePayment = true, acceptTerms 
   fireEvent.change(screen.getByLabelText('Contact'), { target: { value: '9876543210' } });
   fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'sample.registration@example.test' } });
   fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'SamplePass!2026' } });
-  fireEvent.change(screen.getByLabelText('Mother’s Name'), { target: { value: 'Sample Mother' } });
-  fireEvent.change(screen.getByLabelText('Father’s Name'), { target: { value: 'Sample Father' } });
   fireEvent.change(screen.getByLabelText('I am a'), { target: { value: 'PROFESSIONAL' } });
   fireEvent.change(screen.getByLabelText('Passed Out Year'), { target: { value: '2021' } });
   fireEvent.change(screen.getByLabelText('Current Role'), { target: { value: 'EMPLOYEE' } });
@@ -150,8 +155,13 @@ describe('registration forms', () => {
     expect(screen.getByLabelText(role === 'STUDENT' ? 'Student Name' : 'Full name')).toBeInTheDocument();
     expect(screen.getByLabelText('Contact')).toBeInTheDocument();
     expect(screen.getByLabelText('Email')).toBeInTheDocument();
-    expect(screen.getByLabelText('Mother’s Name')).toBeInTheDocument();
-    expect(screen.getByLabelText('Father’s Name')).toBeInTheDocument();
+    if (role === 'TUTOR') {
+      expect(screen.getByLabelText('Mother’s Name')).toBeInTheDocument();
+      expect(screen.getByLabelText('Father’s Name')).toBeInTheDocument();
+    } else {
+      expect(screen.queryByLabelText('Mother’s Name')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('Father’s Name')).not.toBeInTheDocument();
+    }
     expect(screen.getByLabelText('Aadhaar Number (optional)')).toBeInTheDocument();
     expect(screen.getByLabelText('APAAR Card (ABC ID) (optional)')).toBeInTheDocument();
     expect(screen.getByLabelText('Aadhaar Number (optional)')).toHaveAttribute('type', 'password');
@@ -197,8 +207,6 @@ describe('registration forms', () => {
     fireEvent.change(screen.getByLabelText('Contact'), { target: { value: '9876543210' } });
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'sample.registration@example.test' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'SamplePass!2026' } });
-    fireEvent.change(screen.getByLabelText('Mother’s Name'), { target: { value: 'Sample Mother' } });
-    fireEvent.change(screen.getByLabelText('Father’s Name'), { target: { value: 'Sample Father' } });
     fireEvent.change(screen.getByLabelText('I am a'), { target: { value: 'PROFESSIONAL' } });
     fireEvent.change(screen.getByLabelText('Passed Out Year'), { target: { value: '2021' } });
     fireEvent.change(screen.getByLabelText('Current Role'), { target: { value: 'EMPLOYEE' } });
@@ -265,9 +273,9 @@ describe('registration forms', () => {
     mockRegistrationApi();
     renderRegistration('STUDENT');
     fireEvent.change(screen.getByLabelText('I am a'), { target: { value: 'SCHOOL' } });
-    expect(await screen.findByLabelText('10th Marksheet *')).toBeInTheDocument();
-    expect(screen.getByLabelText('Student ID Card *')).toBeInTheDocument();
-    expect(screen.getByLabelText('Successfully Completed Course Certificate (optional)')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Student ID Card *')).toBeInTheDocument();
+    expect(screen.queryByLabelText('10th Marksheet *')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Successfully Completed Course Certificate (optional)')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('College Name')).not.toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'Male' })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Aadhaar Card *'), {
